@@ -14,9 +14,9 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 - Report real FPS, draw calls and load time before calling anything done.
 
 ## Phases
-1. **Downtown (now):** map, on-foot movement, car / boat / helicopter, traffic, pedestrians, rideable L train with stations, NPCs you can talk to, landmarks, first missions.
+1. **Downtown (now):** map, on-foot movement, car / boat / helicopter, traffic, pedestrians, rideable CTA (five elevated lines, stations, buses), NPCs you can talk to, landmarks, first missions.
 2. **Action:** police and chases, combat if wanted, more missions.
-3. **Depth:** Lower Wacker and other stacked streets, opening bridges, subway stations.
+3. **Depth:** Lower Wacker and other stacked streets, opening bridges, Red/Blue subway.
 4. **Whole city:** more tile files streamed around the player.
 
 ## World
@@ -33,7 +33,7 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 ## Files and interfaces (one owner each; do not edit another owner's file)
 | File | Owner | Exports |
 |---|---|---|
-| tools/*.py, public/city.bin, src/landmarks.js, src/stations.js | MAP | `addLandmarks(scene)`, `STATIONS` |
+| tools/*.py, public/city.bin, src/landmarks.js, src/cta.js | MAP | `addLandmarks(scene)`, `STATIONS, LINES` |
 | index.html, vite.config.js, src/main.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
 | src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js | MOVE | below |
 | src/traffic.js, src/people.js, src/npc.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
@@ -70,13 +70,18 @@ Wall jump. Mantle ledges up to 2.4 m above feet. Swim; Space near the river wall
 **Boat:** planing hull, drift, bob, wake. **Helicopter:** W/S pitch, A/D yaw, Q/E strafe, Space/Ctrl up/down, self-levelling, lands on roofs.
 F enters/exits anything, including traffic cars.
 
-## L train system
-- The 8 real Loop stations, in real positions: Clark/Lake, State/Lake, Washington/Wabash, Adams/Wabash, Harold Washington Library, LaSalle/Van Buren, Quincy, Washington/Wells.
-- MAP builds platforms (top y=7.6, both sides clear of the train), canopies and walkable stairs down to the sidewalk as ordinary boxes in `city.bin`, so
-  rendering and collision come for free, and writes `src/stations.js`: `STATIONS = [{name, x, z, dirx, dirz, stairs:[{x,z}..]}]`.
-- LIFE runs the trains: 3 trains, timetable, spacing, braking, doors that open, ~12 s dwell, next-train countdown in the HUD, station announcements.
-- Riding: walk in through open doors (or F at the doors), stand or walk inside while the train carries you, get off at any stop, ride the roof. Third-person camera throughout.
-- `train.floorAt(x,z,yMax)`, `train.velAt(x,z)`, `train.push(p,r,y0,y1)` (car sides, open where doors are open); Player combines these with `col`.
+## CTA system
+- **Lines (elevated, phase 1):** Brown, Orange, Pink, Purple Express and Green on their real tracks and in their real directions: Brown runs the Loop
+  counter-clockwise; Orange, Pink and Purple clockwise; Green passes through both ways via Lake and Wabash. Lines enter and leave at the map edge.
+- **Stations:** every real elevated station inside the map (the 8 Loop stations plus the ones on the approaches, such as Merchandise Mart, Chicago, Clinton,
+  Roosevelt), at real positions. MAP builds platforms (top y=7.6, clear of trains), canopies and walkable stairs as ordinary boxes in `city.bin`, so rendering and collision are free.
+- **`src/cta.js`** (written by build_map.py): `STATIONS = [{name, x, z, lines, platforms:[{x,z,dirx,dirz,len}], stairs:[{x,z}]}]`,
+  `LINES = [{name, color, closed, pts:[x,z,..], stops:[{station, s}]}]` (s = metres along pts; one entry per direction where needed).
+- **Trains (LIFE):** simulated on shared track with spacing so they never overlap at junctions, braking, opening doors, ~12 s dwell, coloured line signs, next-train countdown and announcements.
+- **Riding:** walk through open doors (or F), stand or walk inside while carried, get off at any stop, ride the roof. `train.floorAt(x,z,yMax)`, `train.velAt(x,z)`, `train.push(p,r,y0,y1)`; Player combines these with `col`.
+- **Buses:** CTA buses on a few real routes (Michigan Ave, State, Madison/Washington), stops with shelters, board and ride as a passenger.
+- **Map:** CTA lines in their colours and station names on the minimap and a full-screen map (M).
+- **Later (phase 3):** Red and Blue line subways, which need an underground level.
 
 ## NPCs
 - **Crowd:** instanced pedestrians with states: walk, wait at crossings, stand and chat, sit, look at phone, run from danger, get knocked down and get up, wait on platforms, board and leave trains.
