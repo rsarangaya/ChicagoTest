@@ -171,7 +171,25 @@ def style(nm, h, area, color, rnd):
     return (c if c is not None else rnd.choice(pal), st)
 # src/landmarks.js builds these by hand: the data's boxes go, plain boxes hidden inside the models stay for collision
 REPLACED = {"875 N Michigan", "Marina City 1", "Marina City 2", "Chicago Water Tower", "Centennial Wheel"}
-HEIGHT = {"Field Museum": 26, "The Art Institute of Chicago": 18}   # real roofs the data has far too low
+HEIGHT = {"Field Museum": 26, "The Art Institute of Chicago": 18,   # real roofs the data has far too low
+          "Legal Sea Foods": 5, "Assumption Roman Catholic Church": 20}   # ...or far too high
+def narrow(g):
+    c = list(g.minimum_rotated_rectangle.exterior.coords)
+    return min(math.dist(c[0], c[1]), math.dist(c[1], c[2]))
+def sane(r, g, h):   # heights the data (or the neighbour guess) cannot be right about
+    cls, floors = r["class"], r["num_floors"]
+    if not (r["height"] or floors):
+        if cls in ("roof", "shelter", "kiosk", "service", "shed", "garage", "toilets"): return min(h, 5)
+        if g.area < 200: return min(h, 6)
+    if g.area < 200 and h > 12 and cls in ("roof", "shelter", "kiosk", "service", "shed", "garage", "toilets"): return 4
+    if g.area < 150 and h > 12 and h > 6 * narrow(g): return 8                  # needle thin
+    if floors and g.area < 500 and h > 30 and h > 9 * floors: return max(6, 4 * floors)
+    return h
+fixed = []
+for q in raw:
+    h = 10 if "Bridgehouse" in q[1] else q[3] if q[1] in HEIGHT else sane(q[0], q[2], q[3])
+    if h != q[3] and q[3] - h > 10: fixed.append((q[1], q[0]["class"], round(q[2].centroid.x), round(q[2].centroid.y), round(q[3]), round(h)))
+    q[3] = h
 replaced = [q[2] for q in raw if q[1] in REPLACED]
 for q in raw:
     q[3] = HEIGHT.get(q[1], q[3])
@@ -325,4 +343,4 @@ data = (a & 0xFFFF).astype("<u2").tobytes()
 gz = gzip.compress(data, 9, mtime=0)
 open("public/city.bin", "wb").write(gz)
 print(dict(stat), "edges", len(edges), "nodes", len(ids), "guessed heights", guessed, "of", len(raw), "parts", nparts, "far", len(fb),
-      "loop m", round(LineString(loop).length), "raw KB", len(data) // 1000, "gz KB", len(gz) // 1000)
+      "loop m", round(LineString(loop).length), "heights cut by >10 m", len(fixed), fixed, "raw KB", len(data) // 1000, "gz KB", len(gz) // 1000)

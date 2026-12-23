@@ -203,6 +203,16 @@ function crowd() {
   check(bad === 0 && live > 100, 'crowd is healthy', `${live} people, mean ${(ms / n).toFixed(2)} ms, states seen: ${[...states].sort().join(' ')}`);
   check(['walk', 'board', 'ride', 'pwait', 'leave'].every(s => states.has(s)), 'people wait for, board and leave trains');
 
+  // walkers belong on the pavement; only signed crossings may be on the road
+  let road = 0, walkers = 0, close = 0;
+  for (const p of game.people.list) {
+    if (p.state !== 'walk' || p.crossing) continue;
+    walkers++;
+    if (col.floor(p.x, p.z, 0.6) < 0.08) road++;
+    if (game.people.list.filter(o => o !== p && o.state && Math.hypot(o.x - p.x, o.z - p.z) < 4).length > 5) close++;
+  }
+  check(road / walkers < 0.04, 'walkers stay off the road', `${road} of ${walkers} walkers on the carriageway`);
+  check(close / walkers < 0.05, 'no crowd clumps', `${close} of ${walkers} walkers with more than 5 neighbours in 4 m`);
   const M = game.missions, G = map.graph, problems = [];
   for (const m of M.list) for (const p of [m.start, ...m.points]) {
     M._snap(p);

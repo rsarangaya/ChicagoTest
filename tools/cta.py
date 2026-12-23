@@ -184,7 +184,8 @@ def build(elev, walk, grass, footprints):
                 continue
             taken.append(shapely.union(foot, over)); stair_area.append(foot); gaps.append((g0, g1))
             for i in range(20):
-                box_(0, round(0.12 + (FLOOR - 0.12) * (i + 1) / 20, 1), 0x6E6A64, rect(RUN * (i - 20), RUN * (i - 19)))
+                top = round(0.12 + (FLOOR - 0.12) * (i + 1) / 20, 1)   # thin slabs, open underneath
+                box_(round(top - 0.5, 1) if top > 1.3 else 0, top, 0x6E6A64, rect(RUN * (i - 20), RUN * (i - 19)))
             box_(7.2, FLOOR, 0x8F8A80, over)
             if way:   # rails on the two closed sides of the landing
                 box_(FLOOR, FLOOR + 1, 0x3F4A4C, rect(2.2, 2.35))
