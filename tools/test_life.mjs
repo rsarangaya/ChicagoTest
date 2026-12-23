@@ -1,8 +1,7 @@
 // Headless checks for the LIFE systems on the real map: node tools/test_life.mjs
 import fs from 'node:fs';
-import zlib from 'node:zlib';
 import { Vector3, Scene, PerspectiveCamera } from 'three/webgpu';
-import { decode, meshTile } from '../src/city.worker.js';
+import { decode, meshTile, unpackCity } from '../src/city.worker.js';
 import { Collision } from '../src/collision.js';
 import { City } from '../src/city.js';
 import { Traffic, CARS } from '../src/traffic.js';
@@ -13,8 +12,7 @@ import { Train, FLOOR, DOOR_V, HALF_W, CARS_PER } from '../src/train.js';
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
 
-const raw = zlib.gunzipSync(fs.readFileSync(new URL('../public/city.bin', import.meta.url)));
-const map = decode(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
+const map = decode(await unpackCity(fs.readFileSync(new URL('../public/city.json', import.meta.url), 'utf8')));
 const col = new Collision();
 for (const t of map.tiles) col.addTile(meshTile(t, map).col);
 

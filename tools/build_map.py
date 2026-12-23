@@ -1,8 +1,8 @@
-"""Turn Overture layers into public/city.bin, the one map file the game loads.
+"""Turn Overture layers into public/city.json, the one map file the game loads.
 Usage: python tools/build_map.py <data_dir>   needs: pyarrow shapely numpy
 World: metres, x = east, z = south, origin at the river by Michigan Ave. Everything is int16, 0.1 m units
-(0.4 m in the far ring), then gzip."""
-import sys, gzip, collections, math, random
+(0.4 m in the far ring), then gzip, base64 and wrap in a JSON array (the page host does not serve .bin)."""
+import sys, gzip, base64, json, collections, math, random
 import cta
 import numpy as np, pyarrow.parquet as pq, shapely
 from shapely import wkb, ops
@@ -341,6 +341,7 @@ a = np.array(out, dtype=np.int64)
 assert a.min() >= -32768 and a.max() < 65536, (a.min(), a.max())
 data = (a & 0xFFFF).astype("<u2").tobytes()
 gz = gzip.compress(data, 9, mtime=0)
-open("public/city.bin", "wb").write(gz)
+with open("public/city.json", "w") as f:
+    json.dump([base64.b64encode(gz).decode()], f)
 print(dict(stat), "edges", len(edges), "nodes", len(ids), "guessed heights", guessed, "of", len(raw), "parts", nparts, "far", len(fb),
       "loop m", round(LineString(loop).length), "heights cut by >10 m", len(fixed), fixed, "raw KB", len(data) // 1000, "gz KB", len(gz) // 1000)

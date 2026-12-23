@@ -1,17 +1,16 @@
 // DOM overlay: minimap and full map (painted once in a worker), stamina, speed, prompts, toasts, missions,
 // dialogue, and the pause-menu settings. The DOM is only touched when a value changes.
 // This module doubles as its own map-painting worker.
-import { decode } from './city.worker.js';
+import { decode, fetchCity } from './city.worker.js';
 import { LINES, STATIONS } from './cta.js';
 
 const MAP_S = 0.5, MX = -1792, MZ = -2560, MW = 1792, MH = 2560; // pixels per metre, world origin, bitmap size
 
 // ---------------------------------------------------------------- map painting (worker)
 async function paintMap(url) {
-  let buf = await (await fetch(url)).arrayBuffer();
-  const head = new Uint8Array(buf, 0, 2);
-  if (head[0] === 0x1f && head[1] === 0x8b) buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  const city = decode(buf);
+  // the game has just downloaded this file, so take it from the browser cache
+  const { buffer } = await fetchCity(url, null, { cache: 'force-cache' });
+  const city = decode(buffer);
   const canvas = new OffscreenCanvas(MW, MH), g = canvas.getContext('2d');
   g.fillStyle = '#4f86a6';
   g.fillRect(0, 0, MW, MH);
@@ -131,7 +130,7 @@ export class Hud {
       const w = new Worker(new URL('./hud.js', import.meta.url), { type: 'module' });
       w.onmessage = e => { this.mapImage = e.data; this.acc = 1; w.terminate(); };
       w.onerror = e => console.warn('map painting failed', e.message);
-      w.postMessage(new URL('city.bin', document.baseURI).href);
+      w.postMessage(new URL('city.json', document.baseURI).href);
     } catch (err) { console.warn('no map', err); }
   }
 

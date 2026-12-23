@@ -1,7 +1,6 @@
-// node tools/test_collision.mjs : collision queries on a synthetic tile and on the real city.bin
+// node tools/test_collision.mjs : collision queries on a synthetic tile and on the real city.json
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
 import { Collision } from '../src/collision.js';
 import * as W from '../src/city.worker.js';
 
@@ -13,7 +12,7 @@ const near = (a, b, msg, eps = 1e-3) => ok(Math.abs(a - b) < eps, `${msg}: ${a} 
 {
   const b = new W.ColBuilder();
   b.tri(0, 0, 0, 0, 0, 100, 100, 0, 100); b.tri(0, 0, 0, 100, 0, 100, 100, 0, 0);
-  const ring = [20, 20, 30, 20, 30, 30, 20, 30]; // same orientation as city.bin
+  const ring = [20, 20, 30, 20, 30, 30, 20, 30]; // same orientation as city.json
   for (let i = 0; i < 4; i++) {
     const j = (i + 1) % 4;
     b.wall(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1], 0, 8);
@@ -60,11 +59,11 @@ const near = (a, b, msg, eps = 1e-3) => ok(Math.abs(a - b) < eps, `${msg}: ${a} 
 }
 
 // ---- the real map
-const file = new URL('../public/city.bin', import.meta.url);
+const file = new URL('../public/city.json', import.meta.url);
 if (existsSync(file)) {
-  const raw = gunzipSync(readFileSync(file));
+  const raw = await W.unpackCity(readFileSync(file, 'utf8'));
   let t = performance.now();
-  const city = W.decode(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+  const city = W.decode(raw);
   const decodeMs = performance.now() - t;
   const roads = W.prepareRoads(city);
   const col = new Collision();

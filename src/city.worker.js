@@ -75,7 +75,7 @@ export function decode(buf) {
     const h = i16() * 0.4, a = n(), b = n();
     return { lo: 0, hi: h, apex: 0, r: a >> 8, g: a & 255, b: b >> 8, style: b & 255, ring: ring(0.4) };
   });
-  if (i !== u.length) throw new Error(`city.bin: read ${i} of ${u.length} words`);
+  if (i !== u.length) throw new Error(`city.json: read ${i} of ${u.length} words`);
   return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, sig, edges, out }, loop, lLines, farLand, farBuildings };
 }
 
@@ -809,9 +809,22 @@ export function tileOrder(city, x, z) {
   return city.tiles.slice().sort((a, b) => d(a) - d(b));
 }
 
-async function fetchCity(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`city.bin: HTTP ${res.status}`);
+/** The text of city.json (a one-element JSON array: the gzipped map as base64) to the raw map bytes. */
+export async function unpackCity(text) {
+  const b64 = JSON.parse(text)[0];
+  let gz = Uint8Array.fromBase64?.(b64);
+  if (!gz) {
+    const bin = atob(b64);
+    gz = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) gz[i] = bin.charCodeAt(i);
+  }
+  return new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+/** Downloads and unpacks the map inside a worker. */
+export async function fetchCity(url, onProgress, init) {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(`city.json: HTTP ${res.status}`);
   const total = +res.headers.get('content-length') || 0;
   const reader = res.body.getReader(), chunks = [];
   let loaded = 0, last = 0;
@@ -819,14 +832,10 @@ async function fetchCity(url) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value); loaded += value.length;
-    if (performance.now() - last > 60) { last = performance.now(); self.postMessage({ type: 'progress', loaded, total }); }
+    if (onProgress && performance.now() - last > 60) { last = performance.now(); onProgress(loaded, total); }
   }
-  self.postMessage({ type: 'progress', loaded, total: loaded });
-  let blob = new Blob(chunks);
-  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
-  // some servers send the file with Content-Encoding: gzip, then it arrives already unpacked
-  if (head[0] === 0x1f && head[1] === 0x8b) blob = await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).blob();
-  return { buffer: await blob.arrayBuffer(), bytes: loaded };
+  onProgress?.(loaded, loaded);
+  return { buffer: await unpackCity(await new Blob(chunks).text()), bytes: loaded };
 }
 
 const buffers = (o, list = []) => {
@@ -840,7 +849,7 @@ const buffers = (o, list = []) => {
 
 async function run({ url, x, z }) {
   const t0 = performance.now();
-  const { buffer, bytes } = await fetchCity(url);
+  const { buffer, bytes } = await fetchCity(url, (loaded, total) => self.postMessage({ type: 'progress', loaded, total }));
   const t1 = performance.now();
   const city = decode(buffer);
   const roads = prepareRoads(city);

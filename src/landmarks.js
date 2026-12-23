@@ -1,6 +1,6 @@
 // Hand-made low-poly landmarks: what footprint extrusion cannot show. Positions come from the Overture data.
 // One static mesh, plus Cloud Gate and the Navy Pier wheel. Collision for the replaced buildings is plain
-// boxes hidden inside these shapes, written into city.bin by tools/build_map.py.
+// boxes hidden inside these shapes, written into city.json by tools/build_map.py.
 import * as THREE from 'three/webgpu';
 import { attribute, cameraPosition, color, float, floor, hash, atan, mix, normalWorld, positionLocal, positionWorld,
   reflect, smoothstep, step, time, vec3 } from 'three/tsl';

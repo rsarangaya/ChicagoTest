@@ -29,7 +29,7 @@ let receive = (msg) => queue.push(msg);
 worker.onmessage = (e) => receive(e.data);
 worker.onerror = (e) => fail(e.message || 'worker failed');
 const start = view ? { x: view[0] || 0, z: view[2] || 0 } : SPAWN;
-worker.postMessage({ url: new URL('city.bin', document.baseURI).href, x: start.x, z: start.z });
+worker.postMessage({ url: new URL('city.json', document.baseURI).href, x: start.x, z: start.z });
 
 // optional modules of the other owners; view mode works without them
 const modules = import.meta.glob(['./input.js', './camera.js', './player.js', './vehicles.js', './traffic.js', './people.js',

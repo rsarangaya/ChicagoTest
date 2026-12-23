@@ -26,7 +26,7 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
 - Playable box x -1792..1792, z -2560..2560, 7 x 10 tiles of 512 m. Player is kept 10 m inside it.
 - Road y=0, sidewalk/grass y=0.12, bridge underside y=-0.9, water surface `WATER_Y=-5`, L deck 5.6..6.6.
-- `tools/fetch.py` -> `tools/build_map.py` -> `public/city.bin` (gzip of little-endian int16). The "write" section of
+- `tools/fetch.py` -> `tools/build_map.py` -> `public/city.json` (a one-element JSON array holding the base64 of gzipped little-endian int16; the page host does not serve .bin). The "write" section of
   build_map.py is the format's source of truth. 0.1 m units, 0.4 m in the far ring. Rings: first point absolute, then deltas.
   Order: header; per tile (z outer, x inner): buildings, 6 ground layers (road, walk, grass, sand, rail, bridge underside),
   shore lines, bridge railing lines, trees; then graph nodes, edges, L loop, L track lines, far land, far buildings.
@@ -36,7 +36,7 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 ## Files and interfaces (one owner each; do not edit another owner's file)
 | File | Owner | Exports |
 |---|---|---|
-| tools/*.py, public/city.bin, src/landmarks.js, src/cta.js | MAP | `addLandmarks(scene)`, `STATIONS, LINES` |
+| tools/*.py, public/city.json, src/landmarks.js, src/cta.js | MAP | `addLandmarks(scene)`, `STATIONS, LINES` |
 | index.html, vite.config.js, src/main.js, src/gpu.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
 | src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js | MOVE | below |
 | src/traffic.js, src/people.js, src/npc.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
@@ -77,7 +77,7 @@ F enters/exits anything, including traffic cars.
 - **Lines (elevated, phase 1):** Brown, Orange, Pink, Purple Express and Green on their real tracks and in their real directions: Brown runs the Loop
   counter-clockwise; Orange, Pink and Purple clockwise; Green passes through both ways via Lake and Wabash. Lines enter and leave at the map edge.
 - **Stations:** every real elevated station inside the map (the 8 Loop stations plus the ones on the approaches, such as Merchandise Mart, Chicago, Clinton,
-  Roosevelt), at real positions. MAP builds platforms (top y=7.6, clear of trains), canopies and walkable stairs as ordinary boxes in `city.bin`, so rendering and collision are free.
+  Roosevelt), at real positions. MAP builds platforms (top y=7.6, clear of trains), canopies and walkable stairs as ordinary boxes in `city.json`, so rendering and collision are free.
 - **`src/cta.js`** (written by build_map.py): `STATIONS = [{name, x, z, lines, platforms:[{x,z,dirx,dirz,len}], stairs:[{x,z}]}]`,
   `LINES = [{name, color, closed, pts:[x,z,..], stops:[{station, s}]}]` (s = metres along pts; one entry per direction where needed).
 - **Trains (LIFE):** simulated on shared track with spacing so they never overlap at junctions, braking, opening doors, ~12 s dwell, coloured line signs, next-train countdown and announcements.
