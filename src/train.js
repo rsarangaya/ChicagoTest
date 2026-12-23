@@ -24,7 +24,10 @@ export function destination(L, s, alt) {
   return s < L.switchS ? 'Loop' : OUTBOUND[L.name] ?? 'Loop';
 }
 
-const PANELS = 9; // lit panels and lettering per car
+const PANELS = 26; // lit panels and lettering per car
+
+// line colours brightened to read as LEDs on black
+const LED = { Brown: '#d9995a', Purple: '#b48cff', Orange: '#ff7a3c', Pink: '#ff9ec4', Green: '#35e06f' };
 
 const hex = c => typeof c === 'string' ? parseInt(c.replace('#', ''), 16) : c;
 
@@ -214,45 +217,62 @@ export class Train {
 
   // ---------- meshes ----------
   _meshes() {
-    const steel = 0xc6ccd2, shine = 0xe3e7eb, groove = 0x8f969d, black = 0x141518, dark = 0x26282c, seat = 0x2f5b8f, pole = 0xe2b33a, floor = 0x4a4744, roof = 0xaeb4ba;
+    const steel = 0xc3c9cf, shine = 0xe1e5e9, groove = 0x8b9299, black = 0x121316, dark = 0x26282c, seat = 0x2f5b8f, pole = 0xe2b33a, floor = 0x4a4744, roof = 0xaab0b6;
     const b = [], tris = [];
-    // a flat strip on a side wall, facing s (±1): two triangles where a box would be twelve
-    const plate = (list, s, x, y0, y1, z0, z1, hex) => {
-      const p = [x, y0, z0], q = [x, y0, z1], r = [x, y1, z1], t = [x, y1, z0];
-      if (s > 0) list.push([p, t, r, hex], [p, r, q, hex]); else list.push([p, r, t, hex], [p, q, r, hex]);
-    };
     const e = DOOR_V + DOOR_W / 2, m = DOOR_V - DOOR_W / 2;
-    const walls = [[-HALF_L, -e], [-m, m], [e, HALF_L]];
+    const walls = [[-HALF_L, -e, 2], [-m, m, 4], [e, HALF_L, 2]]; // from, to, windows
+    // flat pieces on a side wall facing s (±1) or on an end facing end (±1): two triangles where a box would be twelve
+    const quad = (list, a, b_, c, d, hex, flip) => flip ? list.push([a, c, b_, hex], [a, d, c, hex]) : list.push([a, b_, c, hex], [a, c, d, hex]);
+    const plate = (list, s, x, y0, y1, z0, z1, hex) => quad(list, [x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1], hex, s < 0);
+    const face = (end, z, x0, x1, y0, y1, hex) => quad(tris, [x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z], hex, end < 0);
+    const disc = (end, z, x, y, r, hex) => {
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * Math.PI * 2, c = (i + 1) / 8 * Math.PI * 2;
+        const p = [x + Math.cos(a) * r, y + Math.sin(a) * r, z], q = [x + Math.cos(c) * r, y + Math.sin(c) * r, z];
+        tris.push(end > 0 ? [[x, y, z], p, q, hex] : [[x, y, z], q, p, hex]);
+      }
+    };
+    /** Black rubber surround with rounded corners, around the opening z0..z1, y0..y1 of a side wall. */
+    const rounded = (list, s, x, y0, y1, z0, z1, hex, t = 0.055, r = 0.14) => {
+      plate(list, s, x, y0, y0 + t, z0, z1, hex); plate(list, s, x, y1 - t, y1, z0, z1, hex);
+      plate(list, s, x, y0 + t, y1 - t, z0, z0 + t, hex); plate(list, s, x, y0 + t, y1 - t, z1 - t, z1, hex);
+      for (const [z, y, dz, dy] of [[z0 + t, y0 + t, r, r], [z1 - t, y0 + t, -r, r], [z1 - t, y1 - t, -r, -r], [z0 + t, y1 - t, r, -r]]) {
+        const a = [x, y, z], c = [x, y, z + dz], d = [x, y + dy, z];
+        list.push((dz * dy < 0) === (s > 0) ? [a, c, d, hex] : [a, d, c, hex]);
+      }
+    };
     b.push([0, -0.07, 0, 2.84, 0.14, CAR, floor], [0, -0.27, 0, 2.7, 0.26, CAR - 0.3, dark]);
     for (const z of [-1.3, 1.5]) b.push([0, -0.55, z, 2.2, 0.34, 1.9, 0x34373c]); // equipment boxes
     for (const z of [-4.9, 4.9]) { // trucks
-      for (const x of [-0.98, 0.98]) b.push([x, -0.62, z, 0.14, 0.2, 2.5, 0x3d4046], [x, -0.48, z, 0.18, 0.14, 0.8, 0x55585e]);
+      for (const x of [-0.98, 0.98]) b.push([x, -0.62, z, 0.14, 0.2, 2.5, 0x3d4046]);
       b.push([0, -0.55, z, 1.9, 0.2, 0.5, 0x34373c]);
       for (const x of [-0.78, 0.78]) for (const dz of [-0.85, 0.85]) wheel(tris, x, -0.7, z + dz, 0.34, 0.14, 8, 0x4a4d52, 0x6f7479);
     }
     for (const s of [-1, 1]) {
-      const x = s * (HALF_W - 0.04);
-      for (const [a, c] of walls) {
-        const mid = (a + c) / 2, l = c - a, n = Math.max(1, Math.round(l / 1.45));
-        b.push([x, 0.4, mid, 0.08, 1.0, l, steel]);                             // side below the windows
+      const x = s * (HALF_W - 0.04), out = s * (HALF_W + 0.006);
+      for (const [a, c, count] of walls) {
+        const mid = (a + c) / 2, l = c - a, pitch = l / count;
+        b.push([x, 0.45, mid, 0.08, 0.9, l, steel], [x, 2.17, mid, 0.08, 0.46, l, steel]); // wall below and above the windows
         for (let k = 0; k < 5; k++) { // fluting
-          plate(tris, s, s * (HALF_W + 0.006), 0.035 + k * 0.15, 0.09 + k * 0.15, a, c, shine);
-          plate(tris, s, s * (HALF_W + 0.003), 0.0 + k * 0.15, 0.035 + k * 0.15, a, c, groove);
+          plate(tris, s, out, 0.035 + k * 0.15, 0.09 + k * 0.15, a, c, shine);
+          plate(tris, s, s * (HALF_W + 0.003), k * 0.15, 0.035 + k * 0.15, a, c, groove);
         }
-        b.push([x, 0.93, mid, 0.09, 0.08, l, black], [x, 2.04, mid, 0.09, 0.2, l, black], [x, 2.27, mid, 0.08, 0.26, l, steel]); // window band, letterboard
-        for (let i = 0; i <= n; i++) b.push([x, 1.45, a + 0.06 + i * (l - 0.12) / n, 0.09, 1.02, 0.12, black]);
+        for (const y of [2.29, 2.35]) plate(tris, s, out, y, y + 0.025, a, c, groove); // fluting under the roof
+        for (let i = 0; i <= count; i++) { // silver pillars: every window stands on its own
+          const z = a + i * pitch, w = i && i < count ? 0.2 : 0.1;
+          b.push([x, 1.42, z + (i === 0 ? w / 2 : i === count ? -w / 2 : 0), 0.08, 1.04, w, steel]);
+        }
+        for (let i = 0; i < count; i++) rounded(tris, s, out, 0.92, 1.92, a + i * pitch + 0.08, a + (i + 1) * pitch - 0.08, black);
       }
       for (const z of [-DOOR_V, DOOR_V]) b.push([x, 2.27, z, 0.08, 0.26, DOOR_W, steel], [s * (HALF_W - 0.02), 2.12, z, 0.08, 0.06, DOOR_W + 0.1, groove]);
-      // roof shoulder, chamfered to read as rounded, and the ceiling under it
+      // roof shoulder, chamfered to read as rounded
       const profile = [[HALF_W, 2.38], [HALF_W - 0.06, 2.5], [HALF_W - 0.22, 2.57], [0, 2.61]];
       for (let k = 0; k + 1 < profile.length; k++) {
         const [x0, y0] = profile[k], [x1, y1] = profile[k + 1];
-        const p = [s * x0, y0, -HALF_L], q = [s * x0, y0, HALF_L], r = [s * x1, y1, HALF_L], t = [s * x1, y1, -HALF_L];
-        const hex = k < 2 ? steel : roof;
-        if (s > 0) tris.push([p, t, r, hex], [p, r, q, hex]); else tris.push([p, r, t, hex], [p, q, r, hex]);
+        quad(tris, [s * x0, y0, -HALF_L], [s * x1, y1, -HALF_L], [s * x1, y1, HALF_L], [s * x0, y0, HALF_L], k < 2 ? steel : roof, s < 0);
         for (const z of [-HALF_L, HALF_L]) { // end bonnets
-          const c0 = [s * x0, y0, z], c1 = [s * x1, y1, z], o = [0, 2.38, z];
-          tris.push((z > 0) === (s > 0) ? [o, c0, c1, black] : [o, c1, c0, black]);
+          const o = [0, 2.38, z], c0 = [s * x0, y0, z], c1 = [s * x1, y1, z];
+          tris.push((z > 0) === (s > 0) ? [o, c0, c1, steel] : [o, c1, c0, steel]);
         }
       }
       // benches along the walls, in the middle and at the ends
@@ -260,49 +280,74 @@ export class Train {
       for (const z of [-2.55, 2.55, -4.65, 4.65]) b.push([s * 0.74, 1.2, z, 0.06, 2.4, 0.06, pole]);
     }
     b.push([0, 2.4, 0, 2.76, 0.06, CAR - 0.1, 0xd9dcd8]);                        // ceiling
-    for (const [z, l] of [[-3.6, 3.6], [3.9, 2.8]]) b.push([0, 2.67, z, 1.7, 0.13, l, 0x9aa0a6], [0, 2.745, z, 1.3, 0.03, l - 0.4, 0x5c6167]); // AC units
+    for (const [z, l] of [[-3.6, 3.6], [3.9, 2.8]]) b.push([0, 2.67, z, 1.7, 0.13, l, 0x9aa0a6]); // AC units
     b.push([0, 1.2, 0, 0.07, 2.4, 0.07, pole]);
-    // black cab ends: windscreen beside the end door, destination box above
+    // cab ends, stainless: black only around the windows, sign box, marker lamps, round lamps, chained end door
     const panes = [];
     for (const end of [-1, 1]) {
-      const z = end * (HALF_L - 0.05), at = x => x * end; // mirrored, so the windscreen is on the same hand at both ends
-      b.push([0, 0.45, z, 2.84, 0.9, 0.1, black], [0, 2.18, z, 2.84, 0.5, 0.1, black]);
-      for (const [x, w] of [[-1.3, 0.24], [-0.47, 0.1], [0.14, 0.12], [1.33, 0.18]]) b.push([at(x), 1.42, z, w, 1.04, 0.1, black]);
-      for (const x of [-0.56, 0.2]) b.push([at(x), 0.99, z + end * 0.055, 0.04, 1.96, 0.02, steel]); // end door frame
-      b.push([at(-0.18), 1.97, z + end * 0.055, 0.8, 0.04, 0.02, steel], [at(-0.02), 0.96, z + end * 0.07, 0.05, 0.14, 0.03, shine]);
+      const z = end * (HALF_L - 0.05), front = z + end * 0.056, over = z + end * 0.062, at = x => x * end;
+      b.push([0, 0.47, z, 2.84, 0.94, 0.1, steel], [0, 2.22, z, 2.84, 0.5, 0.1, steel]);
+      for (const [x, w] of [[-1.32, 0.2], [-0.5, 0.18], [0.5, 0.18], [1.32, 0.2]]) b.push([x, 1.45, z, w, 1.04, 0.1, steel]);
+      for (const x of [-0.905, 0.905]) { // the two cab windows, corners rounded off
+        const x0 = x - 0.355, x1 = x + 0.355, y0 = 0.94, y1 = 1.97, t = 0.055, r = 0.13;
+        face(end, front, x0, x1, y0, y0 + t, black); face(end, front, x0, x1, y1 - t, y1, black);
+        face(end, front, x0, x0 + t, y0 + t, y1 - t, black); face(end, front, x1 - t, x1, y0 + t, y1 - t, black);
+        for (const [cx, cy, dx, dy] of [[x0 + t, y0 + t, r, r], [x1 - t, y0 + t, -r, r], [x1 - t, y1 - t, -r, -r], [x0 + t, y1 - t, r, -r]]) {
+          const p = [cx, cy, front], q = [cx + dx, cy, front], u = [cx, cy + dy, front];
+          tris.push((dx * dy > 0) === (end > 0) ? [p, q, u, black] : [p, u, q, black]);
+        }
+      }
+      // end door: frame lines, a small window in black, chains across
+      for (const x of [-0.41, 0.41]) face(end, front, x - 0.012, x + 0.012, 0.02, 2.02, groove);
+      face(end, front, -0.41, 0.41, 2.0, 2.025, groove);
+      face(end, front, -0.21, 0.21, 1.3, 1.36, black); face(end, front, -0.21, 0.21, 1.86, 1.92, black);
+      for (const x of [-0.18, 0.18]) face(end, front, x - 0.03, x + 0.03, 1.36, 1.86, black);
+      b.push([0, 0.62, over - end * 0.02, 0.82, 0.02, 0.01, 0x44474c]);
+      for (const [y, sag] of [[1.16, 0.2], [0.92, 0.2]]) for (const [x0, x1, y0, y1] of [[-0.5, 0, y, y - sag], [0, 0.5, y - sag, y]]) quad(tris, [x0, y0, over], [x1, y1, over], [x1, y1 + 0.028, over], [x0, y0 + 0.028, over], 0x3a3d42, end < 0);
+      face(end, front, -0.56, 0.56, 2.11, 2.43, black);                                          // destination box
+      for (const s of [-1, 1]) {
+        for (const [dx, hex] of [[0.78, 0x2f62c8], [0.96, 0xf0a020], [1.14, 0xc62b22]]) disc(end, front, s * dx, 2.24, 0.065, hex); // marker lamps
+        for (const dx of [0.88, 1.14]) { disc(end, front, s * dx, 0.6, 0.12, groove); disc(end, over, s * dx, 0.6, 0.09, dx > 1 ? 0xb4251d : 0xd9dde0); }
+      }
       b.push([0, -0.18, end * (HALF_L + 0.02), 2.5, 0.2, 0.12, dark], [0, -0.36, end * (HALF_L + 0.12), 0.34, 0.16, 0.26, 0x4b4f55]); // anticlimber, coupler
-      panes.push([at(0.73), 1.42, z, 1.04, 1.0, 0.015, 0xffffff], [at(-0.86), 1.42, z, 0.66, 1.0, 0.015, 0xffffff], [at(-0.18), 1.42, z, 0.54, 1.0, 0.015, 0xffffff]);
+      panes.push([at(0.905), 1.45, z, 0.62, 0.95, 0.015, 0xffffff], [at(-0.905), 1.45, z, 0.62, 0.95, 0.015, 0xffffff], [0, 1.61, z, 0.34, 0.5, 0.015, 0xffffff]);
+    }
+    // the end door below its window
+    for (const end of [-1, 1]) {
+      const z = end * (HALF_L - 0.05);
+      b.push([0, 1.13, z, 0.82, 0.4, 0.09, steel], [0, 1.94, z, 0.82, 0.1, 0.09, steel]);
+      for (const x of [-0.3, 0.3]) b.push([x, 1.61, z, 0.22, 0.56, 0.09, steel]);
     }
     const n = MAX_TRAINS * CARS_PER, scene = this.game.scene;
     this.body = instanced(scene, addTriangles(boxes(b), tris), n);
-    // one leaf of a double door: steel with a tall window in a black surround
-    const half = DOOR_W / 2, leaf = [[0, 0.47, 0, 0.06, 0.94, half, steel], [0, 2.22, 0, 0.06, 0.32, half, steel], [0, 0.97, 0, 0.065, 0.08, half, black], [0, 2.02, 0, 0.065, 0.12, half, black]];
-    const trim = []; // window stiles and fluting, on both faces
-    for (const s of [-1, 1]) {
-      for (const z of [-half / 2 + 0.05, half / 2 - 0.05]) plate(trim, s, s * 0.034, 0.99, 1.97, z - 0.05, z + 0.05, black);
-      for (let k = 0; k < 5; k++) plate(trim, s, s * 0.033, 0.035 + k * 0.15, 0.09 + k * 0.15, -half / 2 + 0.015, half / 2 - 0.015, shine);
-    }
+    // one leaf of a double door: smooth steel with a rounded window
+    const half = DOOR_W / 2, leaf = [[0, 0.47, 0, 0.06, 0.94, half, steel], [0, 2.21, 0, 0.06, 0.34, half, steel]], trim = [];
+    for (const z of [-half / 2 + 0.06, half / 2 - 0.06]) leaf.push([0, 1.49, z, 0.06, 1.12, 0.12, steel]);
+    for (const s of [-1, 1]) rounded(trim, s, s * 0.034, 0.92, 1.92, -half / 2 + 0.1, half / 2 - 0.1, black, 0.045, 0.1);
+    for (const s of [-1, 1]) plate(trim, s, s * 0.033, 0.0, 2.38, -half / 2, -half / 2 + 0.015, groove);
     this.door = instanced(scene, addTriangles(boxes(leaf), trim), n * 8);
     glazing(scene, this.body, [
-      ...[-HALF_W + 0.04, HALF_W - 0.04].flatMap(x => walls.map(([a, c]) => [x, 1.45, (a + c) / 2, 0.015, 1.0, c - a, 0xffffff])),
+      ...[-HALF_W + 0.04, HALF_W - 0.04].flatMap(x => walls.map(([a, c]) => [x, 1.42, (a + c) / 2, 0.015, 1.0, c - a, 0xffffff])),
       ...panes,
     ]);
-    glazing(scene, this.door, [[0, 1.49, 0, 0.02, 0.96, half - 0.2, 0xffffff]]);
-    // lit destination panels, lamps and lettering: one draw call
-    const labels = [];
+    glazing(scene, this.door, [[0, 1.42, 0, 0.02, 0.96, half - 0.24, 0xffffff]]);
+    // lit signs, lamps and lettering: one draw call
+    const labels = [], clear = 'rgba(0,0,0,0)', ink = '#0b0c0e';
     this.labelOf = this.lines.map(L => {
       const out = {};
       const dests = L.name === 'Green' ? (L.south ? SOUTH : ['Harlem/Lake']) : ['Loop', OUTBOUND[L.name] ?? 'Loop'];
       for (const d of dests) {
         out[d] = labels.length;
-        const bg = L.color, fg = '#ffffff';
-        labels.push({ text: `${lineName(L)}   ${d}`, bg, fg, w: 560, h: 80 }, { text: `${lineName(L)}\n${d}`.toUpperCase(), bg, fg, w: 384, h: 96 });
+        const fg = LED[L.name] ?? '#ffffff';
+        labels.push({ text: `${lineName(L)} ${d}`.toUpperCase(), bg: ink, fg, w: 640, h: 96 }, { text: d.toUpperCase(), bg: ink, fg, w: 384, h: 96 });
       }
       return out;
     });
     this.extra = labels.length;
-    labels.push({ text: ' ', bg: '#fff6da', w: 32, h: 32 }, { text: ' ', bg: '#e8251c', w: 32, h: 32 }, { text: 'cta', bg: '#c6ccd2', fg: '#1b4a96', w: 112, h: 56 });
-    for (let i = 0; i < n; i++) labels.push({ text: String(5001 + i), bg: '#c6ccd2', fg: '#15171a', w: 128, h: 48 });
+    for (const fg of ['#fff6da', '#ff2a1c', '#1b4a96', '#c41f30']) labels.push({ text: '\u25CF', fg, bg: clear, w: 96, h: 96 }); // head, tail, logo, ring
+    labels.push({ text: 'cta', fg: '#ffffff', bg: clear, w: 96, h: 64 });
+    for (let i = 0; i < n; i++) labels.push({ text: String(5001 + i), bg: clear, fg: '#111316', w: 128, h: 56 });
+    for (let i = 0; i < MAX_TRAINS; i++) labels.push({ text: String(601 + i), bg: ink, fg: '#f2f4f6', w: 96, h: 56 }); // run numbers
     this.boards = signBoards(scene, labels, n * PANELS);
   }
 
@@ -450,31 +495,34 @@ export class Train {
   _boards(t, c, i, o) {
     const b = this.boards, v = this._v;
     if (!c.on) return b.hide(o, PANELS);
-    const l = this.labelOf[t.li][t.dest], x = this.extra;
-    for (let k = 0; k < 2; k++) {
-      const side = k ? -1 : 1, nx = -c.hz * side, nz = c.hx * side;
-      // LED sign in the window band, then the lettering and car number below it
-      this.local(c, side * (HALF_W + 0.02), 0, 0, v);
-      b.label(o + k, l);
-      b.place(o + k, v.x, FLOOR + 1.78, v.z, nx, nz, 2.1, 0.3);
-      this.local(c, side * (HALF_W + 0.02), 1.9, 0, v);
-      b.label(o + 5 + k, x + 2);
-      b.place(o + 5 + k, v.x, FLOOR + 0.83, v.z, nx, nz, 0.34, 0.17);
-      this.local(c, side * (HALF_W + 0.02), -6.4, 0, v);
-      b.label(o + 7 + k, x + 3 + t.id * CARS_PER + i);
-      b.place(o + 7 + k, v.x, FLOOR + 0.83, v.z, nx, nz, 0.45, 0.17);
+    const l = this.labelOf[t.li][t.dest], x = this.extra, num = x + 5 + t.id * CARS_PER + i;
+    let k = o;
+    const side = (sd, along, y, w, h, label, lift = 0) => {
+      this.local(c, sd * (HALF_W + 0.022 + lift), along, 0, v);
+      b.label(k, label); b.place(k++, v.x, FLOOR + y, v.z, -c.hz * sd, c.hx * sd, w, h);
+    };
+    const end = (way, across, y, w, h, label, lift = 0) => {
+      this.local(c, across, way * (HALF_L + 0.025 + lift), 0, v);
+      b.label(k, label); b.place(k++, v.x, FLOOR + y, v.z, c.hx * way, c.hz * way, w, h);
+    };
+    for (const sd of [-1, 1]) {
+      side(sd, 0, 1.73, 2.5, 0.34, l);                       // LED sign in the windows
+      side(sd, 6.55, 2.22, 0.55, 0.24, num);                 // car number high up behind the cab
+      side(sd, 6.55, 0.6, 1.0, 1.0, x + 3);                  // round cta logo: ring, disc, letters
+      side(sd, 6.55, 0.6, 0.86, 0.86, x + 2, 0.004);
+      side(sd, 6.55, 0.6, 0.55, 0.36, x + 4, 0.008);
     }
-    // the leading cab shows the destination and headlamps, the last one red tail lamps
-    const way = i === 0 ? 1 : i === CARS_PER - 1 ? -1 : 0;
-    if (!way) return b.hide(o + 2, 3);
-    const fx = c.hx * way, fz = c.hz * way;
-    this.local(c, 0, way * (HALF_L + 0.02), 0, v);
-    b.label(o + 2, l + 1);
-    b.place(o + 2, v.x, FLOOR + 2.19, v.z, fx, fz, 1.7, 0.42);
-    for (let k = 0; k < 2; k++) {
-      this.local(c, (k ? -1 : 1) * 0.98, way * (HALF_L + 0.02), 0, v);
-      b.label(o + 3 + k, way > 0 ? x : x + 1);
-      b.place(o + 3 + k, v.x, FLOOR + 0.5, v.z, fx, fz, 0.26, 0.15);
+    // the leading cab shows destination, run number and headlamps; the last one red tail lamps
+    for (const way of [1, -1]) {
+      const shown = i === (way > 0 ? 0 : CARS_PER - 1);
+      if (!shown) { b.hide(k, 4); k += 4; }
+      else {
+        end(way, 0, 2.27, 1.08, 0.28, l + 1);
+        end(way, -way * 0.905, 1.83, 0.32, 0.18, x + 5 + MAX_TRAINS * CARS_PER + t.id);
+        for (const s of [-1, 1]) end(way, s * 0.88, 0.6, 0.36, 0.36, way > 0 ? x : x + 1, 0.012);
+      }
+      // the car number on each end door
+      if (i === (way > 0 ? 0 : CARS_PER - 1)) end(way, 0, 0.74, 0.5, 0.2, num); else b.hide(k++);
     }
   }
 

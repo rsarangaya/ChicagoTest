@@ -17,7 +17,7 @@ Updated 2026-12-23. Phase 1, downtown.
 | Destination signs, CTA-style trains and buses | LIFE | done |
 | Street signs, station name signs | WORLD + MAP | done |
 | Stations matched to real photos | MAP | done; remaining differences in docs/stations.md |
-| Trains and buses matched to real photos | LIFE | started |
+| Trains and buses matched to real photos | LIFE | done, on the branch, not live yet |
 
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.

@@ -2,7 +2,7 @@
 // Buses are agents inside Traffic (same driving code); this file owns routes, stops, meshes and boarding.
 import {
   BufferGeometry, BufferAttribute, InstancedMesh, DynamicDrawUsage, MeshLambertMaterial, Color, Vector3,
-  PlaneGeometry, InstancedBufferAttribute, MeshBasicNodeMaterial,
+  PlaneGeometry, InstancedBufferAttribute, MeshBasicNodeMaterial, MeshLambertNodeMaterial,
 } from 'three/webgpu';
 import { attribute, texture, uv, mix } from 'three/tsl';
 import { makeTextAtlas } from './signs.js';
@@ -85,6 +85,7 @@ export function signBoards(scene, labels, count) {
   geo.setAttribute('rect', rect);
   const mat = new MeshBasicNodeMaterial();
   if (atlas) { const r = attribute('rect', 'vec4'); mat.colorNode = texture(atlas.texture, mix(r.xy, r.zw, uv())); }
+  mat.alphaTest = 0.4; // labels drawn on a clear background are cut out: lamps, logos, lettering
   const mesh = instanced(scene, geo, count, mat);
   mesh.castShadow = mesh.receiveShadow = false;
   const m = mesh.instanceMatrix.array, shown = new Int16Array(count).fill(-1);
@@ -130,7 +131,7 @@ const ROUTES = [
   { name: '20 Madison', per: 3, dest: ['Austin', 'Columbus/Randolph'], far: x => -x, on: /Madison|Washington/,
     via: [at(-87.6255, 41.8820), at(-87.6335, 41.8821), at(-87.6335, 41.8832), at(-87.6255, 41.8833)] },
 ];
-const HALF = 6, DWELL = 9, BUS_PANELS = 10;
+const HALF = 6, DWELL = 9, BUS_PANELS = 24;
 
 export class Buses {
   constructor(game, traffic) {
@@ -240,6 +241,7 @@ export class Buses {
         c.ns = 0;
         while (c.ns < r.stops.length && r.stops[c.ns].ri <= ri) c.ns++;
         c.ns %= r.stops.length;
+        c.slot = this.agents.length;
         this.agents.push(c);
       }
     }
@@ -248,67 +250,103 @@ export class Buses {
 
   _meshes() {
     const body = [], tris = [];
-    const W = 2.6, L = 12, white = 0xeef0f2, blue = 0x1b4a96, red = 0xc01f30, black = 0x141518, trim = 0x2b2e33, seat = 0x33548c;
+    const W = 2.6, L = 12, cream = 0xe9e6da, skirt = 0x9a9ea3, blue = 0x1b3f8f, red = 0xa3182a, black = 0x121316, trim = 0x2b2e33, seat = 0x33548c, chrome = 0xd5dade, amber = 0xe8891a, flag = 0xbf2234, canton = 0x2a3a7c;
     const AXLES = [2.85, -3.5]; // along the bus, both clear of the two doors
     const doors = [[-0.9, 0.5], [3.9, 5.3]];
     /** [a, b] minus the holes, in "along the bus" coordinates. */
     const split = (holes, a = -L / 2, b = L / 2) => {
       const out = [];
-      for (const [h0, h1] of [...holes].sort((p, q) => p[0] - q[0])) { if (h0 > a) out.push([a, h0]); a = Math.max(a, h1); }
+      for (const [h0, h1] of [...holes].sort((p, q) => p[0] - q[0])) { if (h0 > a) out.push([a, Math.min(h0, b)]); a = Math.max(a, h1); }
       if (b > a) out.push([a, b]);
       return out;
     };
     const arches = AXLES.map(c => [c - 0.62, c + 0.62]);
+    const quad = (a, b, c, d, hex) => tris.push([a, b, c, hex], [a, c, d, hex]);
     body.push([0, 0.55, 0, W, 0.14, L, trim]);                                                 // floor
-    body.push([0, 3.07, 0, W, 0.12, L, white], [0, 3.17, 0, W - 0.3, 0.1, L - 0.4, white]);    // roof
-    body.push([0, 3.34, -1.4 * FORWARD, 1.9, 0.24, 4.2, 0xd5d9dd], [0, 3.3, 3.2 * FORWARD, 1.4, 0.16, 1.8, 0xd5d9dd]); // roof units
+    body.push([0, 3.07, 0, W, 0.12, L, cream], [0, 3.17, 0, W - 0.3, 0.1, L - 0.4, cream]);    // roof
+    body.push([0, 3.33, -1.9 * FORWARD, 2.0, 0.24, 4.6, cream], [0, 3.3, 2.4 * FORWARD, 1.7, 0.18, 2.6, cream]); // roof units
+    // the front face is bowed in plan: these are its points, [x, how far it reaches past the body's end]
+    const BOW = [[-1.3, 0], [-1.12, 0.12], [-0.6, 0.2], [0, 0.23], [0.6, 0.2], [1.12, 0.12], [1.3, 0]];
+    const bow = (y0, y1, hex, out = 0, list = tris) => {
+      for (let k = 0; k + 1 < BOW.length; k++) {
+        const [x0, d0] = BOW[k], [x1, d1] = BOW[k + 1], z0 = (L / 2 + d0 + out) * FORWARD, z1 = (L / 2 + d1 + out) * FORWARD;
+        // wound to face forward (-z)
+        list.push([[x0, y0, z0], [x0, y1, z0], [x1, y1, z1], hex], [[x0, y0, z0], [x1, y1, z1], [x1, y0, z1], hex]);
+      }
+    };
+    bow(0.5, 0.74, black, 0.04);          // bumper
+    bow(0.74, 1.06, red);                 // red front panel
+    bow(1.06, 1.46, cream);
+    bow(1.46, 1.56, black, 0.01);         // windscreen surround
+    bow(2.66, 3.13, cream);
+    bow(2.7, 3.08, black, 0.012);         // destination box
+    for (const [x, d] of BOW) if (Math.abs(x) > 1.2) body.push([x * 0.97, 2.1, (L / 2 + d) * FORWARD, 0.12, 1.14, 0.12, black]);
+    for (const x of [-0.55, 0.45]) body.push([x, 1.72, (L / 2 + 0.25) * FORWARD, 0.05, 0.46, 0.02, black], [x + 0.2, 1.56, (L / 2 + 0.25) * FORWARD, 0.4, 0.03, 0.02, black]); // wipers
     for (const s of [-1, 1]) {
-      const x = s * (W / 2 - 0.05), curb = s * FORWARD < 0, gaps = curb ? doors : [];
-      const run = (holes, y, h, hex, out = 0) => { for (const [a, b] of split(holes)) body.push([x + s * out, y, (a + b) / 2 * FORWARD, 0.1, h, b - a, hex]); };
-      run([...gaps, ...arches], 0.78, 0.54, white);
-      run(gaps, 1.3, 0.5, white);
-      run([...gaps, ...arches], 0.93, 0.22, blue, 0.008);
-      run(gaps, 1.36, 0.1, red, 0.008);
-      run([], 2.84, 0.34, white);
+      const x = s * (W / 2 - 0.05), face = s * (W / 2 + 0.006), curb = s * FORWARD < 0, gaps = curb ? doors : [];
+      const run = (holes, y, h, hex, out = 0, a0, a1) => { for (const [a, b] of split(holes, a0, a1)) body.push([x + s * out, y, (a + b) / 2 * FORWARD, 0.1, h, b - a, hex]); };
+      run([...gaps, ...arches], 0.73, 0.44, skirt);
+      run([...gaps, ...arches], 1.0, 0.1, cream);
+      run(gaps, 1.3, 0.5, cream);
+      run([], 2.86, 0.36, cream);
       run(gaps, 1.6, 0.1, black, 0.004);
-      run([], 2.62, 0.12, black, 0.004);
-      for (let a = -L / 2 + 0.1; a <= L / 2; a += 1.45) if (!gaps.some(([p, q]) => a > p - 0.1 && a < q + 0.1)) body.push([x, 2.1, a * FORWARD, 0.11, 1.0, 0.09, black]);
+      run([], 2.62, 0.14, black, 0.004);
+      // blue and red stripes along the rear of the bus
+      run([...gaps, ...arches], 1.29, 0.2, blue, 0.008, -L / 2, -0.9);
+      run([...gaps, ...arches], 1.14, 0.07, red, 0.01, -L / 2, -0.9);
+      for (let a = -L / 2 + 0.1; a <= L / 2; a += 1.45) if (!gaps.some(([p, q]) => a > p - 0.1 && a < q + 0.1)) body.push([x, 2.1, a * FORWARD, 0.11, 1.0, 0.13, black]);
       for (const [p, q] of gaps) for (const a of [p, q]) body.push([x, 1.6, a * FORWARD, 0.11, 2.15, 0.08, black]);
       for (const a of AXLES) {
         body.push([x, 1.09, a * FORWARD, 0.14, 0.08, 1.26, black]);
         for (const e of [-0.66, 0.66]) body.push([x, 0.78, (a + e) * FORWARD, 0.13, 0.58, 0.08, black]);
-        wheel(tris, s * 1.12, 0.5, a * FORWARD, 0.5, 0.34, 14);
+        wheel(tris, s * 1.12, 0.5, a * FORWARD, 0.5, 0.34, 14, 0x17181a, 0xb4b9be);
       }
       for (let z = -4.6; z < 3; z += 1.1) body.push([s * 0.82, 1.0, z, 0.8, 0.12, 0.5, seat], [s * 0.82, 1.4, z - 0.24 * FORWARD, 0.8, 0.7, 0.1, seat]);
-      // wing mirrors on stalks at the front corners
-      body.push([s * 1.42, 2.62, (L / 2 + 0.12) * FORWARD, 0.34, 0.05, 0.05, black], [s * 1.56, 2.36, (L / 2 + 0.14) * FORWARD, 0.14, 0.48, 0.14, black]);
+      // flag above the front windows
+      for (let k = 0; k < 5; k++) body.push([face, 2.93 - k * 0.05, 3.2 * FORWARD, 0.006, 0.05, 0.46, k & 1 ? 0xffffff : flag]);
+      body.push([face + s * 0.002, 2.9, 3.32 * FORWARD, 0.006, 0.12, 0.22, canton]);
+      // marker lamps, wing mirrors on stalks
+      for (const a of [5.7, -5.7]) body.push([face, 2.86, a * FORWARD, 0.02, 0.08, 0.14, amber]);
+      body.push([s * 1.42, 2.62, (L / 2 + 0.16) * FORWARD, 0.36, 0.05, 0.05, black], [s * 1.56, 2.36, (L / 2 + 0.18) * FORWARD, 0.14, 0.48, 0.14, black]);
     }
-    for (const e of [-1, 1]) {
-      const z = e * L / 2;
-      body.push([0, 1.1, z, W, 1.0, 0.12, white], [0, 2.95, z, W, 0.34, 0.12, black], [0, 0.62, z + e * 0.07, W + 0.04, 0.24, 0.1, black]); // bumper
-      body.push([0, 0.93, z + e * 0.062, W - 0.1, 0.22, 0.01, blue], [0, 1.36, z + e * 0.062, W - 0.1, 0.1, 0.01, red]);
+    { // rear end
+      const z = -(L / 2) * FORWARD, e = -FORWARD;
+      body.push([0, 1.1, z, W, 1.0, 0.12, cream], [0, 2.95, z, W, 0.34, 0.12, black], [0, 0.62, z + e * 0.07, W + 0.04, 0.24, 0.1, black]);
+      body.push([0, 1.29, z + e * 0.062, W - 0.1, 0.2, 0.01, blue], [0, 1.14, z + e * 0.064, W - 0.1, 0.07, 0.01, red], [0, 1.64, z, W, 0.1, 0.13, black], [0, 2.25, z, 2.4, 0.5, 0.11, cream]);
       for (const px of [-1.24, 1.24]) body.push([px, 2.2, z, 0.12, 1.3, 0.12, black]);
-      body.push([0, 1.64, z, W, 0.1, 0.13, black]);
     }
-    body.push([0, 2.2, (L / 2) * FORWARD, 0.06, 1.1, 0.13, black]);                             // split windscreen
-    body.push([0, 2.25, -(L / 2) * FORWARD, 2.4, 0.5, 0.11, white]);                            // high rear panel
-    // folded bike rack
-    for (const y of [0.78, 1.0]) body.push([0, y, (L / 2 + 0.3) * FORWARD, 1.8, 0.05, 0.05, trim]);
-    for (const px of [-0.9, -0.3, 0.3, 0.9]) body.push([px, 0.82, (L / 2 + 0.3) * FORWARD, 0.05, 0.4, 0.05, trim], [px, 0.66, (L / 2 + 0.18) * FORWARD, 0.05, 0.05, 0.26, trim]);
+    // chrome bike rack folded against the front
+    const rz = (L / 2 + 0.44) * FORWARD;
+    for (const y of [0.72, 0.9, 1.12]) body.push([0, y, rz, 1.8, 0.045, 0.045, chrome]);
+    for (const px of [-0.9, -0.3, 0.3, 0.9]) body.push([px, 0.92, rz, 0.045, 0.45, 0.045, chrome], [px, 0.72, (L / 2 + 0.33) * FORWARD, 0.045, 0.045, 0.22, chrome]);
     const n = Math.max(1, this.count);
-    this.mesh = instanced(this.game.scene, addTriangles(boxes(body), tris), n);
+    // livery per bus: the electric one swaps every paint colour for CTA's electric blue in the same draw call
+    const geo = addTriangles(boxes(body), tris);
+    const colour = geo.attributes.color.array, alt = Float32Array.from(colour), paints = [cream, skirt, red, blue].map(h => new Color(h)), eblue = new Color(0x1257d8);
+    for (let i = 0; i < alt.length; i += 3) if (paints.some(c => Math.abs(c.r - colour[i]) + Math.abs(c.g - colour[i + 1]) + Math.abs(c.b - colour[i + 2]) < 1e-4)) { alt[i] = eblue.r; alt[i + 1] = eblue.g; alt[i + 2] = eblue.b; }
+    geo.setAttribute('alt', new BufferAttribute(alt, 3));
+    const electric = new Float32Array(n);
+    this.electric = Math.min(n - 1, 7); // one of the fleet
+    electric[this.electric] = 1;
+    geo.setAttribute('electric', new InstancedBufferAttribute(electric, 1));
+    const paint = new MeshLambertNodeMaterial();
+    paint.colorNode = mix(attribute('color', 'vec3'), attribute('alt', 'vec3'), attribute('electric', 'float'));
+    this.mesh = instanced(this.game.scene, geo, n, paint);
     const panes = [];
     for (const s of [-1, 1]) for (const [a, b] of split(s * FORWARD < 0 ? doors : [])) panes.push([s * (W / 2 - 0.05), 2.1, (a + b) / 2 * FORWARD, 0.02, 0.94, b - a, 0xffffff]);
-    for (const e of [-1, 1]) panes.push([0, 2.24, e * L / 2, 2.36, 1.1, 0.02, 0xffffff]);
-    glazing(this.game.scene, this.mesh, panes);
-    // destination signs, lamps and lettering share one draw call
-    const labels = [], amber = '#ffab1a', dark = '#0c0c0e';
+    panes.push([0, 2.24, -(L / 2) * FORWARD, 2.36, 1.1, 0.02, 0xffffff]);
+    const glass = glazing(this.game.scene, this.mesh, panes), screen = [];
+    bow(1.56, 2.66, 0xffffff, -0.01, screen); // one-piece curved windscreen
+    addTriangles(glass.geometry, screen);
+    // destination signs, lamps, logos and lettering share one draw call
+    const labels = [], lamp = '#ffab1a', dark = '#0c0c0e', clear = 'rgba(0,0,0,0)';
     for (const r of this.routes) {
       r.label = labels.length;
-      for (const d of r.dest) labels.push({ text: `${r.name}  ${d}`, fg: amber, bg: dark, w: 560, h: 76 }, { text: `${r.name}\n${d}`, fg: amber, bg: dark, w: 384, h: 96 });
+      for (const d of r.dest) labels.push({ text: `${r.name}  ${d}`.toUpperCase(), fg: lamp, bg: dark, w: 640, h: 80 }, { text: r.name.split(' ')[0], fg: lamp, bg: dark, w: 128, h: 96 });
     }
     this.extra = labels.length;
-    labels.push({ text: ' ', bg: '#fff6da', w: 32, h: 32 }, { text: ' ', bg: '#e8251c', w: 32, h: 32 }, { text: 'CTA', bg: '#eef0f2', fg: '#1b4a96', w: 128, h: 56 });
+    for (const fg of ['#fff6da', '#ff2a1c', '#ff9d1c', '#1b4a96', '#c41f30']) labels.push({ text: '\u25CF', fg, bg: clear, w: 96, h: 96 }); // head, tail, turn, logo, ring
+    labels.push({ text: 'cta', fg: '#ffffff', bg: clear, w: 96, h: 64 }, { text: '———√—— electric bus ——√———', fg: '#ffffff', bg: clear, w: 1280, h: 80 });
     this.signs = signBoards(this.game.scene, labels, n * BUS_PANELS);
     this.door = instanced(this.game.scene, boxes([[0, 1.75, 0, 0.06, 2.25, 0.68, 0x1c232b], [0, 1.75, 0, 0.08, 2.1, 0.07, 0xb9c0c6]]), n * 4);
     const stops = this.routes.flatMap(r => r.stops);
@@ -379,27 +417,35 @@ export class Buses {
   dest(c) { return c.line.dest[c.ri < c.line.turn ? 0 : 1]; }
 
   _signs(c, o) {
-    const s = this.signs, l = c.line.label + (c.ri < c.line.turn ? 0 : 2), v = this._v;
-    for (let k = 0; k < 2; k++) {
-      const side = k ? -1 : 1;
-      this._local(c, side * 1.34, 1.4, 0, v);
-      s.label(o + k, l);
-      s.place(o + k, v.x, 2.86, v.z, -c.hz * side, c.hx * side, 3.1, 0.42);
-      this._local(c, 0, side * 6.09, 0, v);
-      s.label(o + 2 + k, l + 1);
-      s.place(o + 2 + k, v.x, 2.93, v.z, c.hx * side, c.hz * side, 2.0, 0.48);
+    const s = this.signs, l = c.line.label + (c.ri < c.line.turn ? 0 : 2), x = this.extra, v = this._v;
+    let k = o;
+    // side: +1 right of travel, -1 left; along and way likewise for the two ends
+    const side = (sd, along, y, out, w, h, label) => {
+      this._local(c, sd * out, along, 0, v);
+      s.label(k, label); s.place(k++, v.x, y, v.z, -c.hz * sd, c.hx * sd, w, h);
+    };
+    const end = (way, across, y, out, w, h, label) => {
+      this._local(c, across, way * out, 0, v);
+      s.label(k, label); s.place(k++, v.x, y, v.z, c.hx * way, c.hz * way, w, h);
+    };
+    end(1, 0, 2.89, 6.27, 2.0, 0.3, l);                    // one amber line above the windscreen
+    end(-1, 0, 2.95, 6.07, 0.55, 0.3, l + 1);              // route number on the back
+    side(1, 2.2, 2.42, 1.31, 2.4, 0.3, l);                 // behind the glass on the kerb side
+    side(-1, 2.2, 2.42, 1.31, 2.4, 0.3, l);
+    for (const sd of [-1, 1]) {
+      end(1, sd * 0.86, 0.92, 6.19, 0.34, 0.34, x);        // headlamp
+      end(1, sd * 1.08, 0.92, 6.13, 0.3, 0.3, x + 2);      // round amber lamp beside it
+      end(-1, sd * 1.05, 1.02, 6.07, 0.34, 0.34, x + 1);   // tail lamp
     }
-    for (let k = 0; k < 2; k++) {
-      const side = k ? -1 : 1;
-      for (let end = 0; end < 2; end++) { // headlamps in front, tail lamps behind
-        const way = end ? -1 : 1;
-        this._local(c, side * 0.92, way * 6.075, 0, v);
-        s.label(o + 4 + k * 2 + end, this.extra + end);
-        s.place(o + 4 + k * 2 + end, v.x, 1.14, v.z, c.hx * way, c.hz * way, 0.3, 0.17);
-      }
-      this._local(c, side * 1.318, 1.9, 0, v);
-      s.label(o + 8 + k, this.extra + 2);
-      s.place(o + 8 + k, v.x, 1.14, v.z, -c.hz * side, c.hx * side, 0.55, 0.22);
+    // round cta logo: red ring, blue disc, white letters
+    const logo = (place, y, out, size) => {
+      place(y, out, size * 2.25, x + 4); place(y, out + 0.004, size * 1.95, x + 3); place(y, out + 0.008, size * 0.8, x + 5);
+    };
+    logo((y, out, d, label) => end(1, -0.6, y, out, label === x + 5 ? d * 1.5 : d, d, label), 1.26, 6.215, 0.34);
+    for (const sd of [-1, 1]) logo((y, out, d, label) => side(sd, 1.6, y, out, label === x + 5 ? d * 1.5 : d, d, label), 1.2, 1.315, 0.5);
+    for (const sd of [-1, 1]) {
+      if (c.slot === this.electric) side(sd, -1.2, 1.14, 1.315, 5.6, 0.36, x + 6);
+      else s.hide(k++);
     }
   }
 
