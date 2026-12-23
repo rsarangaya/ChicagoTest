@@ -6,38 +6,43 @@ import shapely
 from shapely.geometry import Polygon, LineString, Point
 
 FLOOR, IN, RUN = 7.6, 1.6, 0.42     # platform top, inner edge from track centre, stair tread
-WOOD, DECK, PALE = 0x8A6E52, 0x8F8A80, 0xB4B0A8
+WOOD, DECK, PALE = 0x87776A, 0x8F8A80, 0xB8B4AC
 
 # len: platform length (from the Overture platform outlines; State/Lake is assumed)
 # cover: share of the length under the canopy. posts: post colour, None where the canopy stands on the outer edge
 # at: cross streets the stairs should be near. rail: railing colour. w: platform width
-def S(length, cover, posts, rail, floor, at, w=3.2): return dict(len=length, cover=cover, posts=posts, rail=rail, floor=floor, at=at, w=w)
+# po: canopy posts stand this far in from the outer edge (default: platform centre)
+def S(length, cover, posts, rail, floor, at, w=3.2, po=None): return dict(len=length, cover=cover, posts=posts, rail=rail, floor=floor, at=at, w=w, po=po)
 SPEC = {
-    "Sedgwick":                  S(130, .60, 0x4A5B4A, 0x3E4A3E, WOOD, ["N Sedgwick St"]),
-    "Chicago":                   S(140, .65, 0x44524C, 0x39423E, WOOD, ["W Chicago Ave"]),
-    "Merchandise Mart":          S(145, .80, None,     0xE4E6E6, WOOD, ["W Kinzie St"]),
-    "Clinton":                   S(133, .85, 0x3E6B50, 0xE8ECE8, WOOD, ["N Clinton St"]),
-    "Clark/Lake":                S(137, .95, None,     0x8E959A, DECK, ["N Clark St", "N LaSalle St"], 3.6),
-    "State/Lake":                S(120, .40, 0x4E4A40, 0x5A554A, WOOD, ["N State St"]),
-    "Washington/Wabash":         S(130, .92, None,     0xC9D2D4, PALE, ["E Washington St", "E Madison St"], 3.8),
-    "Adams/Wabash":              S(140, .85, 0x5C5A48, 0x6A6654, WOOD, ["E Adams St"]),
-    "Harold Washington Library": S(132, .75, None,     0x2F5A45, DECK, ["S State St", "S Dearborn St"]),
-    "LaSalle/Van Buren":         S(128, .50, 0xDAD6C8, 0xF0EEE6, WOOD, ["S LaSalle St"]),
-    "Quincy":                    S(128, .60, 0x35503F, 0x2F4A3A, WOOD, ["W Quincy St", "S Wells St"]),
-    "Washington/Wells":          S(138, .72, None,     0xC4C9CC, WOOD, ["W Washington St", "W Madison St"]),
-    "Roosevelt":                 S(135, .90, 0x2E7C78, 0xAEB6BA, DECK, ["E Roosevelt Rd"]),
+    "Sedgwick":                  S(130, .50, 0x4A342C, 0x9AA2A6, WOOD, ["N Sedgwick St"]),
+    "Chicago":                   S(140, .42, 0x5A3A2E, 0x8C9498, WOOD, ["W Chicago Ave"]),
+    "Merchandise Mart":          S(145, .80, 0xD8D4C2, 0xE4E6E6, WOOD, ["W Kinzie St"], po=.45),
+    "Clinton":                   S(133, .85, 0xC4C9CC, 0x5C9C9A, WOOD, ["N Clinton St"], po=.45),
+    "Clark/Lake":                S(137, .95, 0x55708C, 0xE2E4E2, WOOD, ["N Clark St", "N LaSalle St"], 3.6, po=.5),
+    "State/Lake":                S(120, .40, 0xC9A868, 0xE4E2DA, WOOD, ["N State St"]),
+    "Washington/Wabash":         S(130, .92, 0xECEEEE, 0xC9D2D4, PALE, ["E Washington St", "E Madison St"], 3.8, po=.55),
+    "Adams/Wabash":              S(140, .85, 0xE4E4DC, 0xE8E8E0, WOOD, ["E Adams St"]),
+    "Harold Washington Library": S(132, .75, 0x2F6150, 0x7A3A2C, DECK, ["S State St", "S Dearborn St"], po=.9),
+    "LaSalle/Van Buren":         S(128, .50, 0xD8D8D0, 0xF0EEE6, WOOD, ["S LaSalle St"]),
+    "Quincy":                    S(128, .62, 0x6E3028, 0x6E3028, WOOD, ["W Quincy St", "S Wells St"]),
+    "Washington/Wells":          S(138, .72, 0xD8DCDC, 0xD4D8DA, WOOD, ["W Washington St", "W Madison St"], po=.15),
+    "Roosevelt":                 S(135, .90, 0x5E9C82, 0xA8B4B0, DECK, ["E Roosevelt Rd"]),
 }
-CREAM, BRICK = 0xD8CBA4, 0x96503A
+BRICK, MAROON = 0x96503A, 0x7A362C
 # houses: (where along the platform pair, level, length, depth, y0, y1, colour, wall style, kind)
-# "west" = the western end; None = at the first cross street
+# "west" = the western end; None = at the first cross street. Platform-level houses are hollow, with open doorways.
 HOUSES = {
-    "Quincy":            [(None, "platform", 11, 3.6, 6.2, 10.3, CREAM, 0, "quincy")],
-    "LaSalle/Van Buren": [("west", "platform", 10, 3.4, 6.2, 10.0, 0xCFC6AA, 0, "lasalle")],
-    "Chicago":           [(None, "platform", 10, 3.4, 3.8, 10.4, 0x8E4A38, 1, "chicago")],
-    "State/Lake":        [("mid", "platform", 6, 2.6, 6.2, 9.8, 0x7A7460, 0, "peak")],
-    "Sedgwick":          [(None, "street", 13, 8.0, 0, 5.2, BRICK, 1, "sedgwick")],
-    "Harold Washington Library": [(None, "street", 12, 4.5, 0, 4.6, BRICK, 1, "library")],
+    "Quincy":            [(None, "platform", 13, 3.6, 6.2, 11.2, MAROON, 0, "quincy")],
+    "LaSalle/Van Buren": [("west", "platform", 10, 3.4, 6.2, 10.2, 0xDCDACE, 0, "lasalle")],
+    "Chicago":           [(None, "platform", 9, 3.4, 6.2, 10.4, 0x9AA4A8, 0, "chicago"),
+                          (None, "street", 3.4, 3.4, 0, 13.0, 0xB4603C, 0, "tower"),
+                          (None, "street", 11, 7.0, 0, 5.4, 0x8E4636, 0, "sedgwick")],
+    "State/Lake":        [("mid", "platform", 16, 2.8, 6.2, 10.0, 0xD2D2CA, 0, "peak")],
+    "Sedgwick":          [(None, "street", 13, 8.0, 0, 5.2, 0x743E34, 0, "sedgwick")],
+    "Harold Washington Library": [(None, "street", 10, 4.5, 0, 4.4, BRICK, 1, "library"),
+                                  (None, "street", 4, 4.0, 0, 13.4, BRICK, 0, "libtower")],
     "Washington/Wabash": [(None, "street", 3, 3, 0, 10.2, 0x9FC4CC, 2, "lift")],
+    "Roosevelt":         [(None, "street", 3.2, 2.2, 0, 11.6, 0xB6BABC, 0, "pylon")],
 }
 BRIDGES = {"Clark/Lake": (1, -1), "Adams/Wabash": (1,)}   # directions the stairs run down, on each platform
 
@@ -126,19 +131,40 @@ def build(plats, stations, track, walk, grass, footprints, streets):
             if a: out.append(max(-p.len / 2, min(p.len / 2, min(a, key=abs))))
         return out
 
+    # a room on the platform's outer edge: floor, four walls and a roof; two doorways onto the platform
+    def hollow(p, b, length, d, y1, col):
+        f, back, t = IN + p.w, IN + p.w + d, 0.22
+        a0, a1 = b - length / 2, b + length / 2
+        box_(6.2, FLOOR, col, p.strip(a0, a1, f, back))
+        box_(y1 - 0.2, y1, col, p.strip(a0, a1, f, back))
+        box_(FLOOR, y1 - 0.2, col, p.strip(a0, a1, back - t, back))
+        for a in (a0, a1 - t): box_(FLOOR, y1 - 0.2, col, p.strip(a, a + t, f, back - t))
+        at = a0
+        for door in (b - length / 4, b + length / 4):
+            box_(FLOOR, y1 - 0.2, col, p.strip(at, door - 0.75, f, f + t))
+            box_(FLOOR + 2.5, y1 - 0.2, col, p.strip(door - 0.75, door + 0.75, f, f + t))
+            at = door + 0.75
+        box_(FLOOR, y1 - 0.2, col, p.strip(at, a1, f, f + t))
+        for a in (a0 + 0.3, a1 - 0.3):     # steel columns under the outer corners
+            x, z = p.at(a, back - 0.3)
+            box_(0, 6.2, 0x4A3A34, Polygon([(x - .2, z - .2), (x + .2, z - .2), (x + .2, z + .2), (x - .2, z + .2)]))
+
     # station houses
     for p in plats:
         for where, level, length, depth, y0, y1, col, st, kind in HOUSES.get(p.name, []):
-            if level == "street" and stations[p.si]["houses"]: continue   # one per station, either side
+            if kind == "libtower" and p.at(0, 6)[1] > p.at(0, 0)[1]: continue   # north of Van Buren
+            if level == "street" and any(h["kind"] == kind for h in stations[p.si]["houses"]): continue   # one per station
             if where == "west": a = min((-p.len / 2 + length / 2, p.len / 2 - length / 2), key=lambda v: p.at(v, 0)[0])
             elif where == "mid": a = 0
             else: a = (targets(p) or [0])[0]
             a = max(-p.len / 2 + length / 2, min(p.len / 2 - length / 2, a))
             done = False
-            for shift in sorted(range(-40, 41, 3), key=abs):
-                b = a + shift
-                if abs(b) > p.len / 2 - length / 2 or done: continue
-                for d, length in ((depth, length), (depth * .75, length), (depth * .55, length * .8), (3, 7)):
+            # full size within 15 m of the wanted spot, else smaller, else anywhere along the platform
+            sizes = [(depth, length), (depth * .75, length), (depth * .55, length * .75), (min(3, depth), min(7, length))]
+            tries = [(sh, z) for z in sizes for sh in sorted(range(-15, 16, 3), key=abs)] + [(sh, z) for sh in sorted(range(-40, 41, 3), key=abs) for z in sizes]
+            for shift, (d, length) in tries:
+                    b = a + shift
+                    if done or abs(b) > p.len / 2 - length / 2: continue
                     if level == "platform":
                         g = p.strip(b - length / 2, b + length / 2, IN + p.w, IN + p.w + d)
                         ok = not (solid.intersects(g) or g.intersects(clear) or any(t.intersects(g) for t in taken))
@@ -149,7 +175,9 @@ def build(plats, stations, track, walk, grass, footprints, streets):
                             if free.contains(c) and not any(t.intersects(c) for t in taken): g = c; break
                         ok = g is not None
                     if not ok: continue
-                    taken.append(g); box_(y0, y1, col, g, st)
+                    taken.append(g)
+                    if level == "street": box_(y0, y1, col, g, st)
+                    else: hollow(p, b, length, d, y1, col)
                     q = list(g.minimum_rotated_rectangle.exterior.coords)
                     c = g.centroid
                     front = p.at(b, IN + p.w - 1)
@@ -159,7 +187,7 @@ def build(plats, stations, track, walk, grass, footprints, streets):
                     stations[p.si]["houses"].append(dict(kind=kind, x=round(c.x, 1), z=round(c.y, 1), nx=round(-tz * s_, 3), nz=round(tx * s_, 3),
                                                         w=length, d=round(d, 1), y0=y0, y1=y1))
                     if level == "platform":
-                        p.open.append((b - 1.2, b + 1.2)); p.taken.append((b - length / 2, b + length / 2))
+                        p.open.append((b - length / 2, b + length / 2)); p.taken.append((b - length / 2, b + length / 2))
                     done = True
                     break
 
@@ -261,7 +289,6 @@ def build(plats, stations, track, walk, grass, footprints, streets):
     for p in plats:
         half = p.len / 2
         box_(6.2, FLOOR, p.spec["floor"], p.poly)
-        box_(FLOOR, FLOOR + 0.02, 0xC9A227, p.strip(-half, half, IN, IN + 0.45))
         rails, at = [], -half
         for g0, g1 in sorted(p.open) + [(half, half)]:
             if g0 - at > 0.3: rails.append((at, g0))
@@ -269,7 +296,7 @@ def build(plats, stations, track, walk, grass, footprints, streets):
         if p.island: rails = []
         for a0, a1 in rails: box_(8.35, 8.75, p.spec["rail"], p.strip(a0, a1, IN + p.w - 0.14, IN + p.w))
         if p.name == "Harold Washington Library":   # the shed stands on brick walls
-            for a0, a1 in rails: box_(FLOOR, 10.4, BRICK, p.strip(a0, a1, IN + p.w, IN + p.w + 0.3), 1)
+            for a0, a1 in rails: box_(6.2, FLOOR - 0.1, BRICK, p.strip(a0, a1, IN + p.w, IN + p.w + 0.3), 0)
         if p.island:     # end rails
             for a0, a1 in ((-half, -half + .15), (half - .15, half)): box_(8.35, 8.75, p.spec["rail"], p.strip(a0, a1, IN, p.half))
         c = p.spec["cover"] * half
@@ -277,12 +304,25 @@ def build(plats, stations, track, walk, grass, footprints, streets):
             a = -c + 1.5
             while a < c - 1:
                 if not any(t0 - 0.4 < a < t1 + 0.4 for t0, t1 in p.taken):
-                    o = p.half(a) - .16 if p.island else IN + p.w / 2
+                    o = p.half(a) - .16 if p.island else IN + p.w / 2 if p.spec["po"] is None else IN + p.w - p.spec["po"]
                     if not any(h.distance(Point(p.at(a, o))) < .5 for h in p.holes):
                         top = 11.2 if p.name != "Roosevelt" else 11.0
                         box_(FLOOR, top, p.spec["posts"], p.strip(a - .12, a + .12, o - .12, o + .12))
                 a += 9 if not p.island else 12
 
+        # benches and windbreaks along the back of the platform, where nothing else stands
+        benches, breaks = [], []
+        for out, want in ((benches, (-.42, .12, .62)), (breaks, (-.2, .3))):
+            for share in want:
+                for shift in (0, 3, -3, 6, -6, 9, -9):
+                    a = share * half + shift
+                    o = p.half(a) - 1.0 if p.island else IN + p.w - (0.95 if p.spec["po"] is not None and p.spec["po"] > .3 else 0.45)
+                    if any(a - 1.6 < t1 and a + 1.6 > t0 for t0, t1 in p.taken + [(u - 1.6, v + 1.6) for u, v in [(q - .1, q + .1) for q in benches + breaks]]): continue
+                    if any(h.distance(Point(p.at(a, o))) < 1.5 for h in p.holes): continue
+                    out.append(round(a, 1))
+                    if out is benches: box_(FLOOR, FLOOR + 0.45, 0x8E9496, p.strip(a - .9, a + .9, o - .22, o + .22))
+                    else: box_(FLOOR, FLOOR + 2.3, p.spec["rail"], p.strip(a - 1.2, a + 1.2, o + .24, o + .32))
+                    break
         axis = [p.at(-half + p.len * i / 20, 0) for i in range(21)]
         x, z = p.at(0, IN + 1.6 if p.island else IN + p.w / 2)
         tx, tz = frame(p.line, p.s)[2:]
@@ -299,7 +339,7 @@ def build(plats, stations, track, walk, grass, footprints, streets):
             rails=[[round(a, 1), round(b, 1)] for a, b in rails],
             taken=[[round(a, 1), round(b, 1)] for a, b in p.taken],
             flights=[[round(v, 2) for v in (*f, *t, wd, y0, y1)] for f, t, wd, y0, y1 in p.stairs],
-            signs=signs))
+            signs=signs, benches=benches, breaks=breaks))
     print("platforms", len(plats), "stairs", len(stair_area), "platforms without stairs", missing,
           "houses", sum(len(s["houses"]) for s in stations), "of", 2 * len(HOUSES))
     return boxes, platform_area, shapely.union_all(stair_area + taken)

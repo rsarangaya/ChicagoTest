@@ -1,117 +1,90 @@
 # The 13 stations: what is real and what the game builds
 
-Gathered in December 2026 from web search result summaries only. chicago-l.org, subwaynut.com and
-en.wikipedia.org could not be opened from the build session, so no photo or full article was checked.
-**Unconfirmed** marks anything from memory, from one weak source, or chosen for the model.
-All stations: platform lengths follow Overture Maps platform outlines (State/Lake's is assumed);
-stair corners come from where the pavement has room near the real cross streets (**unconfirmed**
-except where a corner is listed below, and not guaranteed to match it).
+Checked in December 2026 against station pages and photos on chicago-l.org (cited by photo file name under
+https://www.chicago-l.org/stations/images/). Photos are reference only and are not in this repository.
+Many are from 2001-2018, so paint and furniture may have changed. **Unconfirmed** marks what no photo showed.
+All stations: blue tactile platform edge (every recent photo). Platform lengths follow Overture Maps outlines
+(State/Lake's is assumed). Stair positions come from where the pavement has room near the real cross streets;
+apart from the corners written below they are **unconfirmed**, and may not match those either.
 
-## Sedgwick (1900; rebuilt 2007)
-- Platforms: two side platforms today (built as islands; the outer tracks are gone).
-- Canopy: historic canopies kept. Shape (gable) and green colour **unconfirmed**.
-- House: brick with terra-cotta trim, brown front with three sets of wooden doors, west side of Sedgwick St.
-- Bridge: none known (**unconfirmed**). Stairs: wooden, decorative metal railings; elevators.
-- Model: green gable canopies, plank decks, street house with three doors.
-- Sources: chicago-l.org/stations/sedgewick.html, en.wikipedia, transitchicago.com, subwaynut.
+## Quincy (1897; restored 1985-88 and 2016-18)
+- Two side platforms, timber deck. Canopy: corrugated metal gable, pale grey above and dark red below, curved
+  lattice brackets, round pendant lamps.
+- One sheet-metal house on each platform, painted dark red, neoclassical: pilasters, cornice with cartouches,
+  framed windows, on a riveted plate girder with stairs beneath; varnished wooden doors onto the platform,
+  iron-bar exit cages. Steelwork and pipe railings dark red, posts with white bands (bands not modelled).
+- Photos: Loop/quincy01, 03, 05, 08, 13, 14.
+- Model: hollow houses with two open doorways, facade detail, girder, columns and the old mezzanine walk.
+  Smaller doors, no exit cages, no cream post bands.
 
-## Chicago (Brown/Purple) (1900; rebuilt 2007-08)
-- Platforms: two side.
-- Canopy: details **unconfirmed** (modelled as dark gable).
-- Houses: brick with terra cotta above street level on the south side of Chicago Ave, one beside each
-  platform at Franklin; the 1900 house remains on the north side.
-- Model: two brick houses on stilts beside the platforms. The old north-side house is missing.
-- Sources: chicago-l.org/stations/chicago.html, en.wikipedia, CTA announcement.
-
-## Merchandise Mart (1930; rebuilt about 1987-91)
-- Platforms: two side, wooden.
-- Canopy: open steel-and-glass, full width with a centre skylight, slightly oversized; boxy white
-  railings and beams.
-- House: none at street level; entry from the Mart. Mezzanine shape **unconfirmed**.
-- Sources: chicago-l.org/stations/merchandise_mart.html, subwaynut.
-
-## Clinton (1909)
-- Platforms: two side, full canopies.
-- House: enclosed, at mezzanine level over Clinton/Lake.
-- Details: glass walls over the main entrance toward the east end; white and green fencing.
-- Canopy profile **unconfirmed** (modelled as a low gable).
-- Sources: chicago-l.org/stations/clinton-lake.html, subwaynut, en.wikipedia.
+## Washington/Wabash (31 August 2017)
+- Two side platforms, pale concrete. Canopy: dense white steel ribs from thick round white columns, a smooth
+  wave of roof whose edge rises and falls along the block; glass between. Grey upright-bar fence behind,
+  benches, dark name boards. Stairs at Washington (southwest and southeast corners), more near Madison.
+- Photos: Loop/washington-wabash30, 35, 40, 41; page washington-wabash.html; aisc.org, August 2018.
 
 ## Clark/Lake (rebuilt 1992)
-- Platforms: two side.
-- Canopy: one roof over the whole structure with a convex glass skylight down the centre; mesh walls.
-- Bridge: middle overpass under the roof, two stairs down to each side.
-- Entrances through the Thompson Center and 203 N LaSalle (not modelled; street stairs instead).
-- Colours **unconfirmed** (grey steel).
-- Sources: chicago-l.org/stations/clark-lake.html, subwaynut, en.wikipedia.
-
-## State/Lake (closed 5 January 2026, rebuild to 2029) - modelled in its last open form
-- Platforms: two side, lengthened beyond the original canopies.
-- Canopy: gabled metal roof on a row of centre posts over the original middle section only.
-- House: only the peaked middle roof of the old station house survived (small house modelled).
-- Length and colours **unconfirmed**.
-- Sources: chicago-l.org/stations/state-lake.html, CBS Chicago, CTA construction page.
-
-## Washington/Wabash (opened 31 August 2017)
-- Platforms: two side, longer than average.
-- Canopy: white steel ribs of varying slope and length with glass, together reading as a wave, nearly
-  the whole block; lights at the rib tips (not modelled).
-- Mezzanine: one, about a block long. Elevators, escalator.
-- Stairs: at Washington on the southwest corner, stair and escalator on the southeast corner; another
-  entrance about 100 ft north of Madison; exit stairs on both sides of Wabash south of Madison.
-- Sources: aisc.org (Modern Steel, Aug 2018), chicago-l.org/stations/washington-wabash.html,
-  transitchicago.com, chicago.gov environmental assessment, en.wikipedia.
+- Two side platforms, timber deck. Flat white roof on deep cross beams over platforms and tracks, glazed
+  skylight along the middle, white bridge across with stairs, blue-grey posts and lamp posts, white rails.
+- Photos: Loop/clark-lake04, 05.
 
 ## Adams/Wabash (1896)
-- Platforms: two side, canopied nearly full length.
-- Canopy: curved/hipped roofs (from the 1910s) beyond the bridge; glass skylights over Adams St.
-- Bridge: overhead transfer bridge (added 1913). Today's arrangement **unconfirmed**.
-- House: platform houses closed 1967; fare control in a mezzanine under the platforms.
-- Colours **unconfirmed** (olive/brown).
-- Sources: chicago-l.org/stations/adams-wabash.html, subwaynut, en.wikipedia.
+- Two side platforms, timber deck. White/pale grey corrugated canopies on white posts with brackets, glazed
+  part over Adams; white transfer bridge with stairs; white ornamental railings; white covered street stairs.
+- Photos: Loop/adams-wabash04, 05, 15. Today's bridge layout after the 2001 photos is **unconfirmed**.
 
-## Harold Washington Library (1997, DLK Architecture)
-- Platforms: two side.
-- Canopy: "European-style train shed", green steel; the arch profile is **unconfirmed**.
-- Walls and house: red brick; entrance on the north side of Van Buren with a canopy over the pavement,
-  escalator and stair to a mezzanine. The old State/Van Buren house remains as an exit (not modelled).
-- Sources: chicago-l.org/stations/library.html and state-vanburen.html, subwaynut, en.wikipedia.
+## Harold Washington Library (1997)
+- Two side platforms, concrete (deck material **unconfirmed** beyond its look). Green pitched train shed on
+  lattice trusses with a glazed ridge; green posts, red-brown metal fence. Brick tower with green pyramid
+  roof, glazed stair entrance on brick base, green canopy along the pavement, north side of Van Buren.
+- Photos: Loop/library01, 04, 05. Model has the shed, tower and a small entrance; not the long street canopy.
 
-## LaSalle/Van Buren (1897)
-- Platforms: two side, wooden; plain white railings; largely original.
-- Houses: one on each platform near the west end, sheet metal, Colonial Revival.
-- Stairs: two from each house to an intermediate level (not modelled). Transfer bridge removed.
-- Canopy and exterior colours **unconfirmed**.
-- Sources: chicago-l.org/stations/lasalle-van_buren.html, subwaynut, en.wikipedia.
-
-## Quincy (3 October 1897, A. M. Hedley; restored 1985-88 and 2016-18)
-- Platforms: two side, wooden.
-- Canopy: steel posts, corrugated metal gable roofs.
-- Houses: one on each platform, pressed metal with wreaths and fluted pilasters, neoclassical.
-- Railings: pipe with diamond inserts. Entrances around Wells and Quincy; elevators.
-- Cream walls and dark green trim are **unconfirmed**.
-- Sources: chicago.gov Quincy landmark report, chicago-l.org/stations/quincy-wells.html,
-  SAH Archipedia, transitchicago.com.
-
-## Washington/Wells (17 July 1995)
-- Platforms: two side.
-- Canopy: white steel-and-glass box over both platforms and the tracks, with trusses across.
-- Details: stainless windbreaks; mezzanine hung over Wells between Washington and Madison.
-  Plank decks: one source, **unconfirmed**.
-- Stairs: just south of Washington on both sides of Wells; exits south of Madison.
-- Sources: chicago-l.org/stations/washington-wells.html, subwaynut, en.wikipedia.
+## Merchandise Mart (rebuilt about 1987-91)
+- Two side platforms, timber deck. Flat white roofs on beams with an open middle, cream posts, white
+  upright-bar fence, tube lights, small white booths (not modelled).
+- Photos: Ravenswood/merchandisemart04, 07.
 
 ## Roosevelt (elevated, 1993)
-- Platform: one wide island.
-- Canopy: flat and wide over nearly all of it; teal columns (**unconfirmed**, one third-party source).
-- House: north side of Roosevelt Rd between State and Wabash, brick with blue/green glass
-  (**unconfirmed**; not modelled). Auxiliary exit across Roosevelt Rd.
-- Sources: subwaynut green_line/roosevelt, en.wikipedia, chicago-l.org, transitchicago.com.
+- One island platform, concrete. Flat corrugated roof on a row of sage-green columns, green glazed
+  windbreak booths, pale stone benches. Grey towers marked "cta" at Roosevelt Road; rounded silver
+  auxiliary entrance below (not modelled).
+- Photos: SouthElevated/roosevelt-wabash03, 09, 13.
+
+## Sedgwick (1900; rebuilt 2007)
+- Two side platforms, timber deck. Two short hipped white canopies in the middle on dark brown posts;
+  galvanised railings and lamp posts. House: dark red brick, mauve-grey terra-cotta columns, arched windows,
+  varnished wood doors, under the tracks on Sedgwick St.
+- Photos: Ravenswood/sedgwick30, 37. The model's house stands beside the tracks, not under them.
+
+## Chicago (Brown/Purple) (rebuilt 2007-08)
+- Two side platforms, timber deck, the same short historic canopies (white, brown posts), grey mesh
+  railings, grey windscreens. Grey mesh-and-glass fare houses at platform level and an orange brick lift
+  tower with glazed shaft; the 1900 brick house survives north of Chicago Ave.
+- Photos: Ravenswood/chicago43, 46, 51. The model has one fare house, the tower and not the 1900 house.
+
+## Clinton (rebuilt 1994-96)
+- Two side platforms, timber deck. Grey steel canopies with cross beams, silver posts, teal mesh railings;
+  glazed teal-roofed stairs and passages at street and mezzanine level.
+- Photos: Lake/clinton-lake24, 28. The covered street stairs are not modelled.
+
+## State/Lake (closed 5 January 2026) - last open form
+- Two side platforms, timber deck. Grey corrugated gable canopy on tan steel posts, white ornamental
+  railings, long white platform-level houses with a peaked middle roof, tan truss girder over State St.
+- Photos: Loop/state-lake07, 13.
+
+## LaSalle/Van Buren (1897)
+- Two side platforms, timber deck. White painted houses (panelled door, windows) with white hipped
+  corrugated roofs, white picket fences, pale canopies.
+- Photos: Loop/lasalle-vanburen02, 04.
+
+## Washington/Wells (1995)
+- Two side platforms, timber deck. Flat roof on white-grey trusses over both platforms, open down the
+  middle; white back walls with a band of windows; covered street stairs.
+- Photos: Loop/washington-wells02, 05.
 
 ## Still unlike the real stations
-- No escalators or elevators (lift shaft only at Washington/Wabash); street stairs are straight
-  single flights, without mezzanine landings, and mezzanines cannot be entered.
-- Station houses are solid, smaller where buildings crowd them; the Chicago Ave 1900 house, the
-  Roosevelt headhouse and the State/Van Buren exit house are missing, as are one or two other houses
-  where there was no room.
-- No lamps, benches, ornament detail, or interior turnstiles.
+- No escalators, turnstiles, ticket booths, station advertising or signs beyond name boards.
+- Street stairs are single straight open flights; mezzanines cannot be entered.
+- Houses are smaller where buildings crowd them; the Chicago Ave 1900 house and one other planned house
+  found no room, and the Roosevelt headhouse and State/Van Buren exit house are not modelled.
+- Ornament (cartouches, lattice, railing patterns) is much simplified.

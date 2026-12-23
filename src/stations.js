@@ -2,6 +2,7 @@
 // stair handrails. Walkable and solid parts are boxes in city.json (tools/stations.py); everything here is
 // visual, merged into four meshes by area so that off-screen ones are culled. Facts: docs/stations.md.
 import * as THREE from 'three/webgpu';
+import { vertexColor, normalWorld } from 'three/tsl';
 import { STATIONS } from './cta.js';
 
 const FLOOR = 7.6, IN = 1.6, TAU = Math.PI * 2;
@@ -81,160 +82,205 @@ const fill = (m, f, a, profile, col) => {   // close the end of a swept roof
 const arc = (o0, o1, y0, rise, n = 6) => Array.from({ length: n + 1 }, (_, i) => [o0 + (o1 - o0) * i / n, y0 + rise * Math.sin(Math.PI * i / n)]);
 
 // ---------------------------------------------------------------- canopies
-function gable(m, f, { roof, rib, trim, eave = 10.45, rise = 0.8 }) {
-  const lo = IN + 0.12, hi = f.o1 - 0.04, profile = [[lo, eave], [f.oc, eave + rise], [hi, eave]];
-  sheet(m, f, -f.c, f.c, profile, (i) => i % 2 ? roof : rib, 1.6);   // corrugated sheets
-  for (const o of [lo, hi]) sheet(m, f, -f.c, f.c, [[o, eave + 0.02], [o, eave - 0.28]], trim);
-  sheet(m, f, -f.c, f.c, [[f.oc - 0.08, eave + rise + 0.07], [f.oc + 0.08, eave + rise + 0.07]], trim);
-  for (const a of [-f.c, f.c]) fill(m, f, a, profile, trim);
-  steps(-f.c + 1.5, f.c - 1.5, 9, (a) => { for (const o of [lo, hi]) m.beam(f.P(a, f.oc, eave - 0.6), f.P(a, o, eave), 0.06, trim); });
+const flip = (m, f, pts, col) => m.both(...pts.map(([a, o, y]) => f.P(a, o, y)), col);
+const stick = (m, f, p, q, r, col, sides = 4) => m.beam(f.P(...p), f.P(...q), r, col, r, sides, false);
+const bays = (f, c, step, fn) => steps(-c, c, step, (s, t, i, n) => { fn(s, t, i); if (i === n - 1) fn(t, null, n); });
+
+// pitched corrugated roof on centre posts; `under` paints the underside; hipped ends
+function gable(m, f, { roof, rib, trim, under, eave = 10.45, rise = 0.8, lattice }) {
+  const lo = IN + 0.12, hi = f.o1 + 0.05, profile = [[lo, eave], [f.oc, eave + rise], [hi, eave]], c = f.c - 1.4;
+  sheet(m, f, -c, c, profile, (i) => i % 2 ? roof : rib, 3.2);
+  if (under) sheet(m, f, -c, c, profile.map(([o, y]) => [o, y - 0.07]), under);
+  for (const e of [-1, 1]) {   // hips
+    const top = [e * c, f.oc, eave + rise], a0 = [e * f.c, lo, eave], a1 = [e * f.c, hi, eave];
+    flip(m, f, [[e * c, lo, eave], a0, top, top], roof);
+    flip(m, f, [a0, a1, top, top], rib);
+    flip(m, f, [a1, [e * c, hi, eave], top, top], roof);
+  }
+  for (const o of [lo, hi]) sheet(m, f, -f.c, f.c, [[o, eave + 0.02], [o, eave - 0.2]], trim);
+  bays(f, f.c - 1.5, 9, (a) => {
+    for (const o of [lo, hi]) {   // curved knee braces from the post
+      stick(m, f, [a, f.oc, eave - 0.9], [a, (f.oc + o) / 2, eave - 0.25], 0.055, trim);
+      stick(m, f, [a, (f.oc + o) / 2, eave - 0.25], [a, o, eave - 0.05], 0.055, trim);
+    }
+  });
+  if (lattice) steps(-c, c, 1.5, (s, t) => {   // lattice girders under the ridge
+    stick(m, f, [s, f.oc, eave - 0.3], [t, f.oc, eave + 0.1], 0.03, trim, 3);
+    stick(m, f, [s, f.oc, eave + 0.1], [t, f.oc, eave - 0.3], 0.03, trim, 3);
+  });
 }
 
-function curved(m, f, { roof, rib, trim, glass }) {   // 1910s curved roof, glass where it crosses the street
-  const profile = arc(IN + 0.12, f.o1 - 0.04, 10.45, 0.85);
-  sheet(m, f, -f.c, f.c, profile, (i, k, s) => Math.abs(s + 2) < 15 ? glass : i % 2 ? roof : rib, 2.4);
-  for (const o of [IN + 0.12, f.o1 - 0.04]) sheet(m, f, -f.c, f.c, [[o, 10.47], [o, 10.15]], trim);
-  for (const a of [-f.c, f.c]) fill(m, f, a, profile, trim);
-}
-
-// Washington/Wabash: white steel ribs rising from the outer edge and reaching over the platform, glass between;
-// length and pitch of the ribs change along the platform, giving the wave.
+// Washington/Wabash: a white wave. Dense curved ribs cantilever from columns at the back of each platform and reach
+// to the platform edge; the height of their tips rises and falls along the block.
 function ribs(m, f, phase) {
-  const white = 0xf1f3f2, glass = 0xd4f0f6;
+  const white = 0xf4f5f3, skin = 0xdfe9ea;
   const shape = (a) => {
-    const w = Math.sin(a / 17 + phase) * 0.5 + 0.5;
-    return [[f.o1 - 0.1, FLOOR], [f.o1 + 0.12, 9.9], [f.o1 - 0.45, 11.2 + w * 0.7], [f.oc - 0.2, 11.3 + w * 1.6], [IN + 0.35 + (1 - w) * 0.6, 11 + w * 2.3]];
+    const w = Math.sin(a / 7.5 + phase) * 0.5 + 0.5, v = Math.sin(a / 17 + phase * 0.7) * 0.5 + 0.5;
+    return [[0, f.o1 - 0.55, 10.5], [0.3, f.oc + 0.3, 11.1 + v * 0.9], [0.7, IN + 0.9, 11.2 + w * 1.7], [1.1, IN + 0.15, 10.5 + w * 3.1]]
+      .map(([d, o, y]) => [a + d, o, y]);
   };
-  steps(-f.c, f.c, 2.7, (s, t, i, n) => {
+  steps(-f.c, f.c - 1.1, 1.45, (s, t, i) => {
     const p = shape(s), q = shape(t);
-    for (const [a, sh] of i === n - 1 ? [[s, p], [t, q]] : [[s, p]])
-      for (let k = 0; k < 4; k++) m.beam(f.P(a, ...sh[k]), f.P(a, ...sh[k + 1]), 0.13 - k * 0.022, white, 0.11 - k * 0.022, 4, false);
-    m.both(f.P(s, ...p[2]), f.P(t - 0.5, ...q[2]), f.P(t - 0.5, ...q[3]), f.P(s, ...p[3]), glass);
-    m.beam(f.P(s, ...p[2]), f.P(t, ...q[2]), 0.07, white, 0.07, 4, false);
+    for (let k = 0; k < 3; k++) {
+      stick(m, f, p[k], p[k + 1], 0.085 - k * 0.015, white, 3);
+      if (i % 2 === 0) { const r = shape(s + 2.9); flip(m, f, [p[k], r[k], r[k + 1], p[k + 1]].map(([a, o, y]) => [Math.min(a, f.c), o, y + 0.02]), i % 4 ? skin : white); }
+    }
+    stick(m, f, p[3], q[3], 0.05, white, 3);
+    stick(m, f, p[0], [s, f.o1 + 0.05, 8.8], 0.05, white, 3);
   });
 }
 
-// Washington/Wells: a flat white steel-and-glass box over both platforms and the tracks between them
-function box(m, f) {
+// Washington/Wells: flat white steel-and-glass roof over both platforms, open down the middle, windowed walls behind
+function box(m, f, pl) {
   const white = 0xe9ecee, glass = 0xaec8d2, far = -f.mid, y = 11.5;
-  sheet(m, f, -f.c, f.c, [[far, y], [far + 0.7, y]], glass);
-  sheet(m, f, -f.c, f.c, [[far + 0.7, y], [f.o1 + 0.2, y]], white);
-  sheet(m, f, -f.c, f.c, [[f.o1 + 0.2, y], [f.o1 + 0.2, y - 0.5]], white);
-  steps(-f.c, f.c, 6, (s, t, i, n) => {
-    for (const a of i === n - 1 ? [s, t] : [s]) {
-      m.beam(f.P(a, f.o1 - 0.05, FLOOR), f.P(a, f.o1 - 0.05, y), 0.11, white, 0.11, 4, false);
-      m.beam(f.P(a, far, y - 0.55), f.P(a, f.o1, y - 0.55), 0.07, white);
-      for (let k = 0; k < 4; k++) {
-        const o = far + (f.o1 - far) * k / 4, p = far + (f.o1 - far) * (k + 1) / 4;
-        m.beam(f.P(a, o, y - (k % 2 ? 0.05 : 0.55)), f.P(a, p, y - (k % 2 ? 0.55 : 0.05)), 0.04, white, 0.04, 3, false);
-      }
+  sheet(m, f, -f.c, f.c, [[0.45, y], [f.o1 + 0.2, y]], 0xc9ced0);
+  sheet(m, f, -f.c, f.c, [[f.o1 + 0.2, y], [f.o1 + 0.2, y - 0.4]], white);
+  bays(f, f.c, 6, (a, b) => {
+    stick(m, f, [a, far, y - 0.05], [a, f.o1, y - 0.05], 0.08, white);
+    stick(m, f, [a, far, y - 0.6], [a, f.o1, y - 0.6], 0.06, white);
+    for (let k = 0; k < 4; k++) {
+      const o = far + (f.o1 - far) * k / 4, p = far + (f.o1 - far) * (k + 1) / 4;
+      stick(m, f, [a, o, y - (k % 2 ? 0.05 : 0.6)], [a, p, y - (k % 2 ? 0.6 : 0.05)], 0.04, white, 3);
     }
-    m.beam(f.P(s, f.o1 - 0.05, 10.2), f.P(t, f.o1 - 0.05, 10.2), 0.05, white, 0.05, 4, false);
+    stick(m, f, [a, f.o1 - 0.05, FLOOR], [a, f.o1 - 0.05, y], 0.1, white);
+    if (b === null || pl.rails.every(([u, v]) => a < u || b > v)) return;
+    flip(m, f, [[a, f.o1 - 0.04, FLOOR], [b, f.o1 - 0.04, FLOOR], [b, f.o1 - 0.04, 8.9], [a, f.o1 - 0.04, 8.9]], white);
+    flip(m, f, [[a, f.o1 - 0.04, 9.0], [b, f.o1 - 0.04, 9.0], [b, f.o1 - 0.04, 9.9], [a, f.o1 - 0.04, 9.9]], glass);
+    stick(m, f, [a, f.o1 - 0.07, 9.95], [b, f.o1 - 0.07, 9.95], 0.06, white);
   });
 }
 
-// Clark/Lake and Merchandise Mart: a roof over the whole structure with a convex skylight down the middle
-function full(m, f, { y, roof, frame, mesh }) {
-  const far = -f.mid, out = f.o1 + 0.25, sky = arc(far, 0.7, y, 0.9, 4).slice(2);
-  sheet(m, f, -f.c, f.c, [[0.7, y], [out, y - 0.15]], roof);
-  sheet(m, f, -f.c, f.c, [[out, y - 0.15], [out, y - 0.6]], frame);
-  sheet(m, f, -f.c, f.c, [[far, y + 0.9], ...sky.slice(1)], (i) => i % 2 ? 0x9fc0cc : 0xc2dbe2, 2);
-  for (const a of [-f.c, f.c]) fill(m, f, a, [[far, y + 0.9], ...sky.slice(1)], frame);
-  steps(-f.c, f.c, 7, (s, t, i, n) => {
-    for (const a of i === n - 1 ? [s, t] : [s]) {
-      m.beam(f.P(a, f.o1 - 0.05, FLOOR), f.P(a, f.o1 - 0.05, y - 0.15), 0.13, frame, 0.13, 4, false);
-      m.beam(f.P(a, far, y - 0.4), f.P(a, out, y - 0.4), 0.09, frame);
-    }
-  });
-  if (mesh) {   // wire mesh screens along the outer sides
-    for (const h of [9.3, 10, 10.7]) steps(-f.c, f.c, 6, (s, t) => m.beam(f.P(s, f.o1 - 0.05, h), f.P(t, f.o1 - 0.05, h), 0.025, mesh, 0.025, 3, false));
-    steps(-f.c, f.c, 0.9, (a) => m.beam(f.P(a, f.o1 - 0.05, 8.75), f.P(a, f.o1 - 0.05, 10.7), 0.02, mesh, 0.02, 3, false));
+// Clark/Lake and Merchandise Mart: flat white roof on transverse beams over the whole structure, skylight or gap in the middle
+function full(m, f, { y, roof, frame, skylight }) {
+  const far = -f.mid, out = f.o1 + 0.25;
+  sheet(m, f, -f.c, f.c, [[0.75, y], [out, y - 0.1]], roof);
+  sheet(m, f, -f.c, f.c, [[out, y - 0.1], [out, y - 0.55]], frame);
+  if (skylight) {
+    const sky = [[far, y + 0.1], [(far + 0.75) / 2, y + 1.1], [0.75, y]];
+    sheet(m, f, -f.c, f.c, sky, (i) => i % 2 ? 0xa9c8d2 : 0xc8dee4, 2.4);
+    for (const a of [-f.c, f.c]) fill(m, f, a, sky, frame);
   }
+  bays(f, f.c, 5, (a) => {
+    stick(m, f, [a, far, y - 0.3], [a, out, y - 0.3], 0.14, frame);
+    stick(m, f, [a, f.o1 - 0.05, FLOOR], [a, f.o1 - 0.05, y - 0.3], 0.07, frame);
+  });
 }
 
-// Harold Washington Library: a green arched train shed over both platforms, open to the sky only at the ends
+// Harold Washington Library: a pitched green train shed on lattice trusses over both platforms, skylight on the ridge
 function shed(m, f) {
-  const green = 0x3d6b54, light = 0x6f9a82, glass = 0xb8d4cc, n = 6, far = -f.mid;
-  const profile = Array.from({ length: n + 1 }, (_, i) => {
-    const t = i / n * Math.PI / 2;
-    return [far + (f.o1 - far) * Math.cos(t), 10.5 + 3.2 * Math.sin(t)];
-  });
-  sheet(m, f, -f.c, f.c, profile, (i, k) => k === n - 1 ? glass : i % 2 ? green : light, 4);
-  steps(-f.c, f.c, 8, (s, t, i, c) => {
-    for (const a of i === c - 1 ? [s, t] : [s]) {
-      for (let k = 0; k < n; k++) m.beam(f.P(a, profile[k][0], profile[k][1] - 0.12), f.P(a, profile[k + 1][0], profile[k + 1][1] - 0.12), 0.1, 0x274a39, 0.1, 4, false);
-      m.beam(f.P(a, f.o1 - 0.05, FLOOR), f.P(a, f.o1 - 0.05, 10.6), 0.12, green, 0.12, 4, false);
+  const green = 0x356857, light = 0x5c8c7c, glass = 0xc4dcd8, far = -f.mid, out = f.o1 + 0.3, mid = (far + out) / 2;
+  const yAt = (o) => 11.5 + 2.2 * (1 - Math.abs(o - mid) / (out - mid));
+  const profile = [out, mid + 0.8, mid - 0.8, far].map((o) => [o, yAt(o)]);
+  sheet(m, f, -f.c, f.c, profile, (i, k) => k === 1 ? glass : i % 2 ? green : light, 4);
+  for (const o of [out]) sheet(m, f, -f.c, f.c, [[o, 11.5], [o, 11.2]], green);
+  bays(f, f.c, 8, (a) => {
+    stick(m, f, [a, far, 11.35], [a, out, 11.35], 0.09, green);
+    for (let k = 0; k < 6; k++) {
+      const o = far + (out - far) * k / 6, p = far + (out - far) * (k + 1) / 6;
+      stick(m, f, [a, o, yAt(o) - 0.12], [a, p, yAt(p) - 0.12], 0.08, green);
+      stick(m, f, [a, o, 11.35], [a, o, yAt(o) - 0.12], 0.04, green, 3);
+      stick(m, f, [a, o, k < 3 ? 11.35 : yAt(o) - 0.12], [a, p, k < 3 ? yAt(p) - 0.12 : 11.35], 0.04, green, 3);
     }
+    stick(m, f, [a, f.o1 - 0.05, FLOOR], [a, f.o1 - 0.05, 11.4], 0.11, green);
   });
-  for (const a of [-f.c, f.c]) for (let k = 0; k < n; k++) {   // gable ends above the train clearance
-    const p = profile[k], q = profile[k + 1], yb = 11.3;
-    if (q[1] > yb) m.both(f.P(a, p[0], Math.max(yb, p[1])), f.P(a, q[0], q[1]), f.P(a, q[0], yb), f.P(a, p[0], yb), light);
-  }
 }
 
-// Roosevelt: one wide flat canopy over the island, on teal columns (the columns are city.json boxes)
+// Roosevelt: one flat corrugated canopy over the island on a row of sage-green columns (city.json boxes)
 function island(m, f) {
-  const teal = 0x2e7c78, steel = 0xc3c9cc;
-  steps(-f.c, f.c, 6, (s, t) => {
-    const P = (a, o, y) => f.P(a, o, y), e = (a) => f.edge(a) + 0.02, i = IN + 0.25;
-    m.both(P(s, i, 11.15), P(t, i, 11.15), P(t, e(t), 11.45), P(s, e(s), 11.45), steel);
-    m.both(P(s, i, 11.15), P(t, i, 11.15), P(t, i, 10.85), P(s, i, 10.85), teal);
-    m.beam(P(s, e(s) - 0.2, 11.1), P(t, e(t) - 0.2, 11.1), 0.12, teal);
-    m.beam(P(s, e(s) - 0.15, 11.15), P(s, i, 11.05), 0.08, teal);
+  const green = 0x5e9c82, roof = 0xc9ccc6;
+  const e = (a) => f.edge(a) - 0.25, i = IN + 0.35;
+  steps(-f.c, f.c, 5, (s, t, k) => {
+    flip(m, f, [[s, i, 11.15], [t, i, 11.15], [t, e(t), 11.35], [s, e(s), 11.35]], k % 2 ? roof : 0xbfc3bd);
+    for (const [a, o] of [[i, i], [e(s), e(t)]].map((q, j) => j ? q : [i, i])) stick(m, f, [s, a, 10.95], [t, o, 10.95], 0.1, green);
+    stick(m, f, [s, i, 11.0], [s, e(s), 11.15], 0.09, green);
+    stick(m, f, [s, i + 0.8, 11.05], [s, e(s), 10.4], 0.05, green);
   });
 }
 
-// Clinton: light canopies along both platforms, glass walls at the east end over the main entrance
+// Clinton: grey steel canopies, and teal glazing along the outer sides toward the east end
 function clinton(m, f, pl) {
-  gable(m, f, { roof: 0xdfe5df, rib: 0xcfd8d0, trim: 0x3e6b50, rise: 0.45 });
-  const east = f.P(f.half, 0, 0)[0] > f.P(-f.half, 0, 0)[0] ? 1 : -1;
+  const teal = 0x4e9494, steel = 0xc4c9cc, east = f.P(f.half, 0, 0)[0] > f.P(-f.half, 0, 0)[0] ? 1 : -1;
+  sheet(m, f, -f.c, f.c, [[IN + 0.2, 10.75], [f.o1 + 0.2, 10.4]], (i) => i % 2 ? 0x8d9598 : 0x989fa2, 3);
+  sheet(m, f, -f.c, f.c, [[IN + 0.2, 10.77], [IN + 0.2, 10.5]], steel);
+  bays(f, f.c, 4.5, (a) => stick(m, f, [a, IN + 0.2, 10.55], [a, f.o1 + 0.2, 10.2], 0.09, steel));
   steps(8, f.c, 2.4, (s, t) => {
     const a = east * s, b = east * (t - 0.12);
     if (pl.taken.some(([u, v]) => Math.max(a, b) > u && Math.min(a, b) < v)) return;
-    m.both(f.P(a, f.o1 - 0.06, 8.75), f.P(b, f.o1 - 0.06, 8.75), f.P(b, f.o1 - 0.06, 10.3), f.P(a, f.o1 - 0.06, 10.3), 0x9ec2c8);
-    m.beam(f.P(a, f.o1 - 0.06, FLOOR), f.P(a, f.o1 - 0.06, 10.45), 0.07, 0x3e6b50);
+    flip(m, f, [[a, f.o1 - 0.06, 8.75], [b, f.o1 - 0.06, 8.75], [b, f.o1 - 0.06, 10.3], [a, f.o1 - 0.06, 10.3]], 0x8cc4c6);
+    stick(m, f, [a, f.o1 - 0.06, FLOOR], [a, f.o1 - 0.06, 10.4], 0.07, teal);
   });
 }
 
 const CANOPY = {
-  'Sedgwick': (m, f) => gable(m, f, { roof: 0x56655a, rib: 0x647366, trim: 0x2f4033 }),
-  'Chicago': (m, f) => gable(m, f, { roof: 0x5d6668, rib: 0x6c7678, trim: 0x33433c }),
-  'Merchandise Mart': (m, f) => full(m, f, { y: 11.3, roof: 0xb9bdbd, frame: 0xe7e9e8 }),
+  'Sedgwick': (m, f) => gable(m, f, { roof: 0xe2e4e0, rib: 0xd2d5d1, trim: 0x4a342c, under: 0x6a5448, rise: 0.75 }),
+  'Chicago': (m, f) => gable(m, f, { roof: 0xe2e4e0, rib: 0xd2d5d1, trim: 0x5a3a2e, under: 0x74584a, rise: 0.75 }),
+  'Merchandise Mart': (m, f) => full(m, f, { y: 11.2, roof: 0xcfd0cc, frame: 0xdcd9cc }),
   'Clinton': clinton,
-  'Clark/Lake': (m, f) => full(m, f, { y: 14.2, roof: 0x8d949a, frame: 0x646b72, mesh: 0x9aa1a6 }),
-  'State/Lake': (m, f) => gable(m, f, { roof: 0x7b7264, rib: 0x8a8070, trim: 0x4b4438, rise: 0.95 }),
-  'Washington/Wabash': (m, f, pl, i) => ribs(m, f, i * Math.PI),
-  'Adams/Wabash': (m, f) => curved(m, f, { roof: 0x6f6e5c, rib: 0x7d7b67, trim: 0x4d4c3c, glass: 0xa9c6cc }),
+  'Clark/Lake': (m, f) => full(m, f, { y: 13.9, roof: 0xd9dcda, frame: 0xeceeec, skylight: true }),
+  'State/Lake': (m, f) => gable(m, f, { roof: 0x9aa0a4, rib: 0x8c9296, trim: 0xc9a868, under: 0x7d858c, rise: 0.9 }),
+  'Washington/Wabash': (m, f, pl, i) => ribs(m, f, i * 2.2),
+  'Adams/Wabash': (m, f, pl) => {
+    gable(m, f, { roof: 0xdcdcd4, rib: 0xc6c8c0, trim: 0xe8e8e0, under: 0xc4c6bc, rise: 0.85 });
+    sheet(m, f, -13, 13, [[IN + 0.3, 10.55], [f.oc, 11.36], [f.o1, 10.5]], 0xa9c8d0, 2.6);   // skylights over Adams St
+  },
   'Harold Washington Library': shed,
-  'LaSalle/Van Buren': (m, f) => gable(m, f, { roof: 0x8d9088, rib: 0x9b9e95, trim: 0xe8e4d6 }),
-  'Quincy': (m, f) => gable(m, f, { roof: 0x6f7b74, rib: 0x84908a, trim: 0xd6c892, rise: 0.95 }),
+  'LaSalle/Van Buren': (m, f) => gable(m, f, { roof: 0xe6e8e6, rib: 0xd4d6d4, trim: 0xd8d8d0, under: 0xb8bab4, rise: 0.9 }),
+  'Quincy': (m, f) => gable(m, f, { roof: 0xb9bcbc, rib: 0xa9adae, trim: 0x6e3028, under: 0x5e2c26, rise: 0.8, lattice: true }),
   'Washington/Wells': box,
   'Roosevelt': island,
 };
-const PLANKS = new Set(['Sedgwick', 'Chicago', 'Merchandise Mart', 'Clinton', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy', 'Washington/Wells']);
+const PLANKS = new Set(['Sedgwick', 'Chicago', 'Merchandise Mart', 'Clinton', 'Clark/Lake', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy', 'Washington/Wells']);
 const RAIL = {
-  'Sedgwick': 0x3e4a3e, 'Chicago': 0x39423e, 'Merchandise Mart': 0xe4e6e6, 'Clinton': 0xe8ece8, 'Clark/Lake': 0x8e959a, 'State/Lake': 0x5a554a,
-  'Washington/Wabash': 0xc9d2d4, 'Adams/Wabash': 0x6a6654, 'Harold Washington Library': 0x2f5a45, 'LaSalle/Van Buren': 0xf0eee6, 'Quincy': 0x2f4a3a,
-  'Washington/Wells': 0xc4c9cc, 'Roosevelt': 0xaeb6ba,
+  'Sedgwick': 0x9aa2a6, 'Chicago': 0x8c9498, 'Merchandise Mart': 0xe4e6e6, 'Clinton': 0x5c9c9a, 'Clark/Lake': 0xe2e4e2, 'State/Lake': 0xe4e2da,
+  'Washington/Wabash': 0xc9d2d4, 'Adams/Wabash': 0xe8e8e0, 'Harold Washington Library': 0x7a3a2c, 'LaSalle/Van Buren': 0xf0eee6, 'Quincy': 0x6e3028,
+  'Washington/Wells': 0xd4d8da, 'Roosevelt': 0xa8b4b0,
 };
+const PICKETS = new Set(['LaSalle/Van Buren', 'Merchandise Mart', 'Washington/Wabash']);   // upright-bar fences
 
 // ---------------------------------------------------------------- platform fittings shared by all stations
 function fittings(m, f, pl, name) {
-  const col = RAIL[name];
-  if (PLANKS.has(name)) steps(-f.half, f.half, 0.9, (s, t, i) => {   // timber decking
-    m.quad(...[[s, IN + 0.45], [s, f.o1 - 0.02], [t - 0.04, f.o1 - 0.02], [t - 0.04, IN + 0.45]].map(([a, o]) => f.P(a, o, FLOOR + 0.015))
-      [pl.side > 0 ? 'slice' : 'reverse'](), [0x8b7156, 0x7d654d, 0x93795d][i * 7 % 3]);
+  const col = RAIL[name], o = f.o1 - 0.07;
+  const strip = (a0, a1, v0, v1, y, c) => {
+    const q = [[a0, v0], [a0, v1], [a1, v1], [a1, v0]].map(([a, v]) => f.P(a, v, y));
+    m.quad(...(pl.side > 0 ? q : q.reverse()), c);
+  };
+  steps(-f.half, f.half, 3, (s, t) => strip(s, t, IN, IN + 0.55, FLOOR + 0.03, 0x2f7fd0));   // blue tactile edge
+  if (PLANKS.has(name)) steps(-f.half, f.half, 1.3, (s, t, i) => {   // weathered timber decking
+    m.quad(...[[s, IN + 0.55], [s, f.o1 - 0.02], [t - 0.05, f.o1 - 0.02], [t - 0.05, IN + 0.55]].map(([a, v]) => f.P(a, v, FLOOR + 0.015))
+      [pl.side > 0 ? 'slice' : 'reverse'](), [0x8a7a6b, 0x7c6e62, 0x93826f][i * 7 % 3]);
   });
-  for (const [a0, a1] of pl.rails) {   // posts and a middle rail under the solid top rail
-    const o = f.o1 - 0.07;
-    steps(a0, a1, 2.2, (s, t, i, n) => {
-      for (const a of i === n - 1 ? [s, t] : [s]) m.beam(f.P(a, o, FLOOR), f.P(a, o, 8.4), 0.045, col, 0.045, 4, false);
-      m.beam(f.P(s, o, 7.95), f.P(t, o, 7.95), 0.028, col, 0.028, 3, false);
-      if (name === 'Quincy') {   // the pipe railing's diamond inserts
-        const q = [f.P((s + t) / 2, o, 7.95), f.P((s + t) / 2 - 0.45, o, 8.15), f.P((s + t) / 2, o, 8.35), f.P((s + t) / 2 + 0.45, o, 8.15)];
-        for (let k = 0; k < 4; k++) m.beam(q[k], q[(k + 1) % 4], 0.025, 0xd6c892, 0.025, 3, false);
-      }
+  for (const [a0, a1] of pl.rails) {   // posts and bars under the solid top rail
+    const pickets = PICKETS.has(name);
+    steps(a0, a1, pickets ? 0.7 : 2.4, (s, t, i, n) => {
+      for (const a of i === n - 1 ? [s, t] : [s]) stick(m, f, [a, o, FLOOR], [a, o, 8.4], pickets ? 0.03 : 0.05, col, 3);
     });
+    if (!pickets) for (const y of [7.85, 8.12]) steps(a0, a1, 6, (s, t) => stick(m, f, [s, o, y], [t, o, y], 0.03, col, 3));
+  }
+  const po = pl.island ? 0 : 0.5;
+  for (const a of pl.benches) {   // back rest and legs; the seat is a city.json box
+    const v = pl.island ? f.edge(a) - 1 : f.o1 - (['Sedgwick', 'Chicago', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy'].includes(name) ? 0.45 : 0.95);
+    const wood = name === 'Quincy' || name === 'LaSalle/Van Buren' ? 0x6a4a34 : name === 'Roosevelt' ? 0xd8d6cc : 0xb8c0c4;
+    flip(m, f, [[a - 0.9, v + 0.2, 8.15], [a + 0.9, v + 0.2, 8.15], [a + 0.9, v + 0.27, 8.55], [a - 0.9, v + 0.27, 8.55]], wood);
+  }
+  for (const a of pl.breaks) {   // glazed windbreak: frame and panes around the city.json screen
+    const frame = name === 'Roosevelt' ? 0x5e9c82 : col;
+    const v = (pl.island ? f.edge(a) - 1 : f.o1 - (po && ['Sedgwick', 'Chicago', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy'].includes(name) ? 0.45 : 0.95)) + 0.22;
+    for (const k of [-1.25, -0.42, 0.42, 1.25]) stick(m, f, [a + k, v, FLOOR], [a + k, v, 9.95], name === 'Roosevelt' ? 0.08 : 0.04, frame);
+    flip(m, f, [[a - 1.2, v, 8.3], [a + 1.2, v, 8.3], [a + 1.2, v, 9.8], [a - 1.2, v, 9.8]], 0xb4d0d6);
+    flip(m, f, [[a - 1.35, v - 0.7, 10.0], [a + 1.35, v - 0.7, 10.0], [a + 1.35, v + 0.12, 10.05], [a - 1.35, v + 0.12, 10.05]], frame);
+  }
+  // lamps: pendant globes under the old canopies, tube lights under the others, lamp posts where there is no roof
+  const pendant = name === 'Quincy' || name === 'Harold Washington Library';
+  steps(-f.c + 3, f.c - 3, 12, (s) => {
+    const v = pl.island ? f.edge(s) - 1.4 : f.oc + 0.7, y = 10.15;
+    if (pendant) { stick(m, f, [s, v, y], [s, v, 10.7], 0.025, 0x33302c, 3); m.beam(f.P(s, v, y - 0.14), f.P(s, v, y), 0.16, 0xfff2cc, 0.24, 6); }
+    else stick(m, f, [s - 0.6, v, 10.25], [s + 0.6, v, 10.25], 0.07, 0xfdf8e4);
+  });
+  for (const e of [-1, 1]) for (let a = f.c + 4; a < f.half - 1; a += 9) {
+    const v = pl.island ? f.edge(e * a) - 0.3 : f.o1 - 0.25;
+    stick(m, f, [e * a, v, FLOOR], [e * a, v, 10.8], 0.06, 0x8c949a);
+    stick(m, f, [e * a, v, 10.8], [e * a, v - 0.7, 10.95], 0.04, 0x8c949a);
+    m.beam(f.P(e * a, v - 0.7, 10.82), f.P(e * a, v - 0.7, 10.98), 0.2, 0xe8e6da, 0.1, 5);
   }
   for (const s of pl.signs) {   // the two legs of each name board (the board itself is drawn from cta.js)
     const rx = Math.cos(s.yaw) * 0.8, rz = -Math.sin(s.yaw) * 0.8;
@@ -244,9 +290,9 @@ function fittings(m, f, pl, name) {
     const l = Math.hypot(tx - fx, tz - fz), nx = -(tz - fz) / l * (w / 2 - 0.04), nz = (tx - fx) / l * (w / 2 - 0.04);
     for (const k of [-1, 1]) {
       const at = (t, h) => [fx + (tx - fx) * t + nx * k, y0 + (y1 - y0) * t + h, fz + (tz - fz) * t + nz * k];
-      m.beam(at(0, 1.15), at(1, 1.0), 0.05, col);
-      m.beam(at(0.04, 0.05), at(1, -0.3), 0.09, 0x4a4d4f);
-      steps(0, 1, 0.19, (t) => m.beam(at(t + 0.02, 0), at(t + 0.02, 1.12), 0.035, col, 0.035, 4, false));
+      m.beam(at(0, 1.15), at(1, 1.0), 0.06, col, 0.06, 4, false);
+      m.beam(at(0.04, 0.05), at(1, -0.3), 0.1, name === 'Quincy' ? 0x6e3028 : 0x8a8e8c, 0.1, 4, false);
+      steps(0, 1, 0.19, (t) => m.beam(at(t + 0.02, 0), at(t + 0.02, 1.12), 0.035, col, 0.035, 3, false));
     }
   }
 }
@@ -255,81 +301,199 @@ function fittings(m, f, pl, name) {
 function mezzanine(m, f, a0, a1, wall, trim) {
   const far = -f.mid, out = f.o1 - 0.4;
   steps(a0, a1, 2.5, (s, t) => {
-    m.both(f.P(s, out, 3.8), f.P(t, out, 3.8), f.P(t, out, 5.55), f.P(s, out, 5.55), wall);
-    m.beam(f.P(s, out, 3.6), f.P(s, out, 5.55), 0.07, trim);
+    flip(m, f, [[s, out, 3.8], [t, out, 3.8], [t, out, 5.55], [s, out, 5.55]], wall);
+    stick(m, f, [s, out, 3.6], [s, out, 5.55], 0.07, trim);
   });
-  m.both(f.P(a0, far, 3.8), f.P(a1, far, 3.8), f.P(a1, out, 3.8), f.P(a0, out, 3.8), trim);
-  for (const a of [a0, a1]) m.both(f.P(a, far, 3.8), f.P(a, out, 3.8), f.P(a, out, 5.55), f.P(a, far, 5.55), wall);
-  m.beam(f.P(a0, out, 3.75), f.P(a1, out, 3.75), 0.12, trim);
+  flip(m, f, [[a0, far, 3.8], [a1, far, 3.8], [a1, out, 3.8], [a0, out, 3.8]], trim);
+  for (const a of [a0, a1]) flip(m, f, [[a, far, 3.8], [a, out, 3.8], [a, out, 5.55], [a, far, 5.55]], wall);
+  stick(m, f, [a0, out, 3.75], [a1, out, 3.75], 0.12, trim);
 }
 const MEZZANINE = {   // [from, to] along the platform as shares of its half length
   'Washington/Wabash': [-0.85, 0.85, 0xa9c8ce, 0xe6e9e9],
-  'Adams/Wabash': [-0.2, 0.2, 0x77755f, 0x4d4c3c],
+  'Adams/Wabash': [-0.2, 0.2, 0xd8d8d0, 0xb8b8ae],
   'Washington/Wells': [-0.22, 0.22, 0x9fb6be, 0xc9ced1],
-  'Clinton': [0.2, 0.55, 0x9ec2c8, 0x3e6b50],
+  'Clinton': [0.2, 0.55, 0x8cc4c6, 0x4e9494],
   'Merchandise Mart': [-0.15, 0.15, 0x9aa0a0, 0xd8d8d2],
 };
 
 // ---------------------------------------------------------------- station houses (the walls are city.json boxes)
 const HOUSE = {
-  quincy: { trim: 0xb59f66, roof: 0x47604f, pane: 0x3a4a48, gable: 1.5, pilasters: true },
-  lasalle: { trim: 0xe9e4d2, roof: 0x5f6b60, pane: 0x3c4446, gable: 1.2, pilasters: true },
-  chicago: { trim: 0xc7a98a, roof: 0x3d4446, pane: 0x6f8c98, gable: 0.5 },
-  peak: { trim: 0x4b4438, roof: 0x6a6254, pane: 0x34383a, gable: 1.6 },
-  sedgwick: { trim: 0xc78f66, roof: 0x7a4232, pane: 0x5a3d26, gable: 0.9, doors: 3, pilasters: true },
-  library: { trim: 0x3d6b54, roof: 0x3d6b54, pane: 0x9fbcc0, gable: 1.7, doors: 2, awning: true },
-  lift: { trim: 0xd9dee0, roof: 0xd9dee0, pane: 0xb4d2da, gable: 0.2 },
+  quincy: { trim: 0x8e453a, dark: 0x56251f, roof: 0xbfc2c2, pane: 0x2e3c42, door: 0xa4622c },
+  lasalle: { trim: 0xf2f0e6, dark: 0xb9b7ab, roof: 0xeceeec, pane: 0x3c4446, door: 0xa8a698 },
+  peak: { trim: 0xe6e6de, dark: 0x9a9a92, roof: 0xc2c6c6, pane: 0x44545c, door: 0x8a8e8c },
+  chicago: { trim: 0x6e787e, dark: 0x565e64, roof: 0x8c9498, pane: 0xa8c4cc, door: 0x565e64 },
+  sedgwick: { trim: 0x96848a, dark: 0x5c2e26, roof: 0x5c2e26, pane: 0x35454c, door: 0xb06c2e },
+  library: { trim: 0x6f8c96, dark: 0x4a626c, roof: 0x356857, pane: 0xaccad0, door: 0x4a626c },
+  libtower: { trim: 0xd8d0bc, dark: 0x6c3628, roof: 0x356857, pane: 0x40584e },
+  lift: { trim: 0xe4e8ea, dark: 0xaab4b8, roof: 0xe4e8ea, pane: 0xb4d2da },
+  tower: { trim: 0x8c9498, dark: 0x6e3a26, roof: 0x8c9498, pane: 0xa8c4cc },
+  pylon: { trim: 0xd4d8da, dark: 0x8a9094, roof: 0xd4d8da, pane: 0x2a5a94 },
 };
 function house(m, h) {
   const s = HOUSE[h.kind], u = [h.nz, 0, -h.nx], n = [h.nx, 0, h.nz];
   const P = (a, o, y) => [h.x + u[0] * a + n[0] * o, y, h.z + u[2] * a + n[2] * o];   // o > 0: the front
-  const W = h.w / 2, D = h.d / 2, top = h.y1;
+  const W = h.w / 2, D = h.d / 2, top = h.y1, hollow = h.y0 > 5;
   const panel = (a0, a1, o, y0, y1, col) => m.both(P(a0, o, y0), P(a1, o, y0), P(a1, o, y1), P(a0, o, y1), col);
-  for (const k of [-1, 1]) {   // cornice, roof slopes and gable ends
-    panel(-W - 0.2, W + 0.2, k * (D + 0.12), top - 0.45, top + 0.02, s.trim);
-    m.both(P(-W - 0.3, k * (D + 0.3), top), P(W + 0.3, k * (D + 0.3), top), P(W + 0.3, 0, top + s.gable), P(-W - 0.3, 0, top + s.gable), s.roof);
-    m.tri(P(k * (W + 0.02), -D, top), P(k * (W + 0.02), D, top), P(k * (W + 0.02), 0, top + s.gable * 0.93), s.trim);
-    m.tri(P(k * (W + 0.02), D, top), P(k * (W + 0.02), -D, top), P(k * (W + 0.02), 0, top + s.gable * 0.93), s.trim);
-  }
-  const base = Math.max(h.y0, 0), sill = base ? FLOOR + 0.9 : 1.2;
-  if (s.pilasters) steps(-W, W, 2.2, (a, b, i, c) => {
-    for (const k of [-1, 1]) for (const x of i === c - 1 ? [a, b] : [a])
-      panel(x - 0.13, x + 0.13, k * (D + 0.06), base ? FLOOR - 0.2 : 0, top - 0.45, s.trim);
-  });
-  if (h.kind !== 'chicago') steps(-W + 0.35, W - 0.35, 2.2, (a, b) => {   // framed windows
-    for (const k of [-1, 1]) {
-      if (s.doors && k > 0) continue;
-      panel(a + 0.4, b - 0.4, k * (D + 0.04), sill, sill + 1.5, s.trim);
-      panel(a + 0.5, b - 0.5, k * (D + 0.07), sill + 0.1, sill + 1.4, s.pane);
+  const side = (o0, o1, a, y0, y1, col) => m.both(P(a, o0, y0), P(a, o1, y0), P(a, o1, y1), P(a, o0, y1), col);
+  const band = (y0, y1, out, col) => {   // a course all round
+    for (const k of [-1, 1]) { panel(-W - out, W + out, k * (D + out), y0, y1, col); side(-D - out, D + out, k * (W + out), y0, y1, col); }
+  };
+  const hip = (y, rise, over, col) => {
+    const c = Math.max(0, W - D), e = [[-W - over, -D - over], [W + over, -D - over], [W + over, D + over], [-W - over, D + over]].map(([a, o]) => P(a, o, y));
+    const r0 = P(-c, 0, y + rise), r1 = P(c, 0, y + rise);
+    for (const [a, b, c0, d] of [[e[0], e[1], r1, r0], [e[2], e[3], r0, r1], [e[1], e[2], r1, r1], [e[3], e[0], r0, r0]]) m.both(a, b, c0, d, col);
+  };
+  const window = (a, o, y, wd, ht, arched) => {
+    const k = Math.sign(o);
+    panel(a - wd / 2 - 0.12, a + wd / 2 + 0.12, o + k * 0.04, y - 0.12, y + ht + 0.12, s.trim);
+    panel(a - wd / 2, a + wd / 2, o + k * 0.07, y, y + ht, s.pane);
+    panel(a - 0.03, a + 0.03, o + k * 0.09, y, y + ht, s.trim);
+    panel(a - wd / 2, a + wd / 2, o + k * 0.09, y + ht * 0.5, y + ht * 0.5 + 0.06, s.trim);
+    if (!arched) { panel(a - wd / 2 - 0.2, a + wd / 2 + 0.2, o + k * 0.1, y + ht + 0.12, y + ht + 0.3, s.dark); return; }
+    for (let i = 0; i < 6; i++) {
+      const q = (j, r) => P(a + Math.cos(Math.PI * j / 6) * r, o + k * 0.08, y + ht + Math.sin(Math.PI * j / 6) * r);
+      m.both(q(i, wd / 2), q(i, wd / 2 + 0.2), q(i + 1, wd / 2 + 0.2), q(i + 1, wd / 2), s.trim);
+      m.tri(P(a, o + k * 0.075, y + ht), q(i, wd / 2), q(i + 1, wd / 2), s.pane);
+      m.tri(P(a, o + k * 0.075, y + ht), q(i + 1, wd / 2), q(i, wd / 2), s.pane);
     }
-  });
-  if (s.doors) for (let i = 0; i < s.doors; i++) {   // double doors
-    const a = (i - (s.doors - 1) / 2) * 2.6;
-    panel(a - 1, a + 1, D + 0.05, 0.12, 3, s.trim);
-    for (const k of [-0.45, 0.45]) panel(a + k - 0.4, a + k + 0.4, D + 0.08, 0.12, 2.8, s.pane);
+  };
+  if (h.kind === 'quincy' || h.kind === 'lasalle' || h.kind === 'peak') {
+    const q = h.kind === 'quincy';
+    band(top - 0.1, top + 0.15, 0.3, s.dark);                    // projecting cornice
+    band(top - 0.55, top - 0.4, 0.08, s.trim);
+    band(FLOOR - 0.15, FLOOR, 0.1, s.dark);
+    band(6.2, 6.4, 0.12, s.dark);                                // plate girder under the floor
+    hip(top + 0.15, q ? 0.75 : h.kind === 'peak' ? 1.3 : 0.9, 0.25, s.roof);
+    const bays = Math.max(3, Math.round(h.w / 2.3));
+    for (let i = 0; i <= bays; i++) {                            // pilasters with caps, cartouches over them
+      const a = -W + h.w * i / bays;
+      for (const k of [-1, 1]) {
+        panel(a - 0.14, a + 0.14, k * (D + 0.07), 6.4, top - 0.55, s.trim);
+        panel(a - 0.2, a + 0.2, k * (D + 0.09), top - 0.8, top - 0.6, s.dark);
+        if (q) panel(a - 0.22, a + 0.22, k * (D + 0.32), top + 0.1, top + 0.42, s.trim);
+      }
+    }
+    for (let i = 0; i < bays; i++) {   // street side: tall framed windows. Platform side: windows between the doors
+      const a = -W + h.w * (i + 0.5) / bays;
+      window(a, -D, FLOOR + 0.9, 0.95, 1.55);
+      panel(a - 0.55, a + 0.55, -D - 0.05, 6.55, 7.3, s.trim);
+      if (Math.abs(Math.abs(a) - W / 2) > 1.15) window(a, D, FLOOR + 0.9, 0.85, 1.4);
+    }
+    for (const k of [-1, 1]) for (const o of [-0.8, 0.8]) {   // end windows
+      side(o - 0.45, o + 0.45, k * (W + 0.05), FLOOR + 0.9, FLOOR + 2.4, s.trim);
+      side(o - 0.35, o + 0.35, k * (W + 0.07), FLOOR + 1, FLOOR + 2.3, s.pane);
+    }
+    for (const a of [-W / 2, W / 2]) {   // the two doorways: frame, transom and a leaf standing open inward
+      for (const e of [-0.82, 0.82]) panel(a + e - 0.09, a + e + 0.09, D + 0.08, FLOOR, FLOOR + 2.9, s.dark);
+      panel(a - 0.9, a + 0.9, D + 0.09, FLOOR + 2.5, FLOOR + 2.62, s.dark);
+      panel(a - 0.72, a + 0.72, D + 0.06, FLOOR + 2.64, FLOOR + 2.95, s.pane);
+      side(D - 1.5, D - 0.24, a - 0.73, FLOOR, FLOOR + 2.45, s.door);
+      side(D - 1.3, D - 0.45, a - 0.7, FLOOR + 1.3, FLOOR + 2.2, s.pane);
+    }
+    band(5.1, 6.2, 0.04, s.trim);                                // deep riveted girder carrying the house
+    band(5.1, 5.28, 0.14, s.dark);
+    for (let a = -W + 0.5; a < W; a += 0.55) for (const k of [-1, 1]) panel(a - 0.04, a + 0.04, k * (D + 0.07), 5.35, 6.15, s.dark);
+    for (const a of [-W + 0.3, W - 0.3]) {   // steel columns and braces down to the street
+      m.beam(P(a, -D + 0.3, 0), P(a, -D + 0.3, 6.2), 0.3, s.dark, 0.2, 4, false);
+      m.beam(P(a, -D + 0.3, 4.4), P(a * 0.45, -D + 0.3, 6.15), 0.11, s.dark, 0.11, 4, false);
+      m.beam(P(a, -D + 0.3, 6), P(a, D, 6), 0.16, s.dark);
+    }
+    m.beam(P(-W, -D + 0.3, 6), P(W, -D + 0.3, 6), 0.2, s.dark);
+    if (q) {   // the old mezzanine walk under the house, with its two closed-off stairs
+      m.beam(P(-W, -D + 0.3, 3.7), P(W, -D + 0.3, 3.7), 0.18, s.dark);
+      for (const k of [-1, 1]) {
+        for (const y of [0, 1.0]) m.beam(P(k * 1, -D + 0.1, 5 + y), P(k * (W - 0.4), -D + 0.1, 3.75 + y), y ? 0.06 : 0.16, s.trim);
+        for (let t = 0; t <= 1; t += 0.125) { const a = k * (1 + (W - 1.4) * t), y = 5 - 1.25 * t; m.beam(P(a, -D + 0.1, y), P(a, -D + 0.1, y + 1), 0.035, s.trim, 0.035, 3, false); }
+      }
+    }
+    return;
   }
-  if (s.awning) m.both(P(-W, D, 3.3), P(W, D, 3.3), P(W, D + 2.2, 2.9), P(-W, D + 2.2, 2.9), s.roof);
-  if (base > 3 && base < FLOOR) for (const a of [-W + 0.2, W - 0.2]) for (const o of [-D + 0.2, D - 0.2]) m.beam(P(a, o, 0), P(a, o, base), 0.14, 0x4a4d4f);
+  if (h.kind === 'chicago') {   // glass and grey mesh fare house with a flat roof
+    band(top - 0.25, top + 0.1, 0.25, s.roof);
+    hip(top + 0.1, 0.25, 0.3, s.roof);
+    for (let a = -W; a <= W + 0.01; a += h.w / 6) for (const k of [-1, 1]) panel(a - 0.05, a + 0.05, k * (D + 0.06), 6.2, top, s.dark);
+    steps(-W + 0.1, W - 0.1, 1.5, (a, b) => panel(a + 0.1, b - 0.1, -D - 0.04, FLOOR + 0.3, top - 0.5, s.pane));
+    for (const a of [-W / 2, W / 2]) panel(a - 0.75, a + 0.75, D + 0.05, FLOOR + 2.55, top - 0.4, s.pane);
+    for (const a of [-W + 0.3, W - 0.3]) m.beam(P(a, -D + 0.3, 0), P(a, -D + 0.3, 6.2), 0.18, 0x9aa0a4, 0.18, 4, false);
+    return;
+  }
+  if (h.kind === 'sedgwick') {   // 1900 brick front: terra-cotta columns, arched windows, two pairs of wooden doors
+    band(top - 0.35, top + 0.1, 0.22, s.trim);
+    band(top + 0.1, top + 0.75, 0, s.dark);
+    band(0.1, 0.8, 0.08, s.trim);
+    const bays = 5;
+    for (let i = 0; i <= bays; i++) {
+      const a = -W + h.w * i / bays;
+      for (const k of [-1, 1]) { panel(a - 0.2, a + 0.2, k * (D + 0.1), 0.8, top - 0.35, s.trim); panel(a - 0.28, a + 0.28, k * (D + 0.12), top - 0.8, top - 0.55, s.trim); }
+    }
+    for (let i = 0; i < bays; i++) {
+      const a = -W + h.w * (i + 0.5) / bays;
+      if (i % 2 === 0) { window(a, D, 1.2, 1.3, 2.1, true); window(a, -D, 1.2, 1.3, 2.1, true); continue; }
+      for (const k of [1, -1]) {   // doors on both faces
+        const at = (out) => k * (D + out);
+        panel(a - 0.95, a + 0.95, at(0.05), 0.12, 3.6, s.trim);
+        panel(a - 0.8, a - 0.03, at(0.09), 0.12, 2.8, s.door);
+        panel(a + 0.03, a + 0.8, at(0.09), 0.12, 2.8, s.door);
+        panel(a - 0.8, a + 0.8, at(0.09), 2.9, 3.4, s.pane);
+        for (const e of [-0.42, 0.42]) panel(a + e - 0.25, a + e + 0.25, at(0.11), 1.4, 2.5, s.pane);
+      }
+    }
+    return;
+  }
+  if (h.kind === 'library') {   // glazed steel front over brick, green metal canopy along the pavement
+    band(top - 0.3, top + 0.1, 0.2, s.dark);
+    hip(top + 0.1, 1.5, 0.35, s.roof);
+    steps(-W, W, 2, (a, b) => {
+      for (const k of [-1, 1]) { panel(a + 0.15, b - 0.15, k * (D + 0.04), 1.3, top - 0.5, s.pane); panel(a - 0.08, a + 0.08, k * (D + 0.07), 0.12, top, s.trim); panel(a + 0.15, b - 0.15, k * (D + 0.08), 2.8, 2.9, s.trim); }
+    });
+    m.both(P(-W - 1, D, 3.5), P(W + 1, D, 3.5), P(W + 1, D + 2.4, 2.9), P(-W - 1, D + 2.4, 2.9), s.roof);
+    for (let a = -W - 0.8; a <= W + 0.9; a += (h.w + 1.6) / 3) m.beam(P(a, D + 2.2, 0.12), P(a, D + 2.2, 2.95), 0.14, 0xd8d0bc, 0.14, 6, false);
+    return;
+  }
+  if (h.kind === 'libtower') {   // brick tower with stone courses and a green pyramid roof
+    for (const y of [1, 4.6, 8, 11.6]) band(y, y + 0.3, 0.1, s.trim);
+    band(top - 0.2, top + 0.15, 0.3, s.roof);
+    hip(top + 0.15, 1.8, 0.35, s.roof);
+    for (const k of [-1, 1]) { window(0, k * D, 8.8, 1.6, 1.6, true); window(0, k * D, 5.4, 1.4, 1.6); }
+    return;
+  }
+  if (h.kind === 'pylon') {   // grey entrance towers with a blue name panel, facing both ways along Roosevelt Road
+    band(top - 0.2, top, 0.15, s.dark);
+    for (const k of [-1, 1]) {
+      panel(-W + 0.3, W - 0.3, k * (D + 0.04), top - 2.6, top - 0.8, s.pane);
+      for (let i = 0; i < 3; i++) panel(-0.95 + i * 0.7, -0.45 + i * 0.7, k * (D + 0.07), top - 2, top - 1.4, 0xffffff);
+    }
+    return;
+  }
+  band(top - 0.2, top + 0.1, 0.15, s.roof);   // glazed lift shafts and the brick tower at Chicago Ave
+  for (let y = 0.8; y < top - 0.5; y += 1.6) {
+    for (const k of [-1, 1]) {
+      panel(-W * 0.6, W * 0.6, k * (D + 0.05), y, y + 1.4, s.pane);
+      side(-D * 0.6, D * 0.6, k * (W + 0.05), y, y + 1.4, s.pane);
+    }
+  }
 }
 
 function bridge(m, b, name) {
   const [ax, az, bx, bz] = b, l = Math.hypot(bx - ax, bz - az), nx = -(bz - az) / l, nz = (bx - ax) / l;
   const P = (t, o, y) => [ax + (bx - ax) * t + nx * o, y, az + (bz - az) * t + nz * o];
-  const clark = name === 'Clark/Lake', col = clark ? 0x646b72 : 0x4d4c3c;
+  const clark = name === 'Clark/Lake', col = clark ? 0xeceeec : 0xe4e4dc;
   for (const o of [-1.24, 1.24]) {
-    steps(0, 1, 0.14, (s, t, i, n) => {
-      for (const x of i === n - 1 ? [s, t] : [s]) m.beam(P(x, o, 11.4), P(x, o, 13.6), 0.06, col, 0.06, 4, false);
-      if (clark) m.both(P(s, o, 12.55), P(t, o, 12.55), P(t, o, 13.4), P(s, o, 13.4), 0xaac6ce);
+    steps(0, 1, 0.1, (s, t, i, n) => {
+      for (const x of i === n - 1 ? [s, t] : [s]) m.beam(P(x, o, 11.4), P(x, o, 13.6), 0.07, col, 0.07, 4, false);
+      m.both(P(s, o, 11.4), P(t, o, 11.4), P(t, o, 12.3), P(s, o, 12.3), col);
+      if (clark) m.both(P(s, o, 12.6), P(t, o, 12.6), P(t, o, 13.4), P(s, o, 13.4), 0xaac6ce);
     });
-    m.beam(P(0, o, 11.15), P(1, o, 11.15), 0.12, col);
+    m.beam(P(0, o, 11.05), P(1, o, 11.05), 0.2, col);
   }
-  for (const k of [-1, 1]) m.both(P(0, k * 1.45, 13.6), P(1, k * 1.45, 13.6), P(1, 0, 14), P(0, 0, 14), clark ? 0x8d949a : 0x6f6e5c);
+  for (const k of [-1, 1]) m.both(P(0, k * 1.45, 13.6), P(1, k * 1.45, 13.6), P(1, 0, 14), P(0, 0, 14), clark ? 0xd9dcda : 0xd0d2ca);
 }
 
 export function addStations(scene) {
   const AREAS = [['Sedgwick', 'Chicago', 'Merchandise Mart'], ['Clinton', 'Washington/Wells', 'Quincy', 'LaSalle/Van Buren'],
     ['Clark/Lake', 'State/Lake', 'Washington/Wabash', 'Adams/Wabash'], ['Harold Washington Library', 'Roosevelt']];
   const material = new THREE.MeshLambertNodeMaterial({ vertexColors: true });
+  material.emissiveNode = vertexColor().rgb.mul(normalWorld.y.negate().max(0).mul(0.32));   // bounce light under roofs
   for (const names of AREAS) {
     const m = new Soup();
     for (const st of STATIONS.filter((s) => names.includes(s.name))) {

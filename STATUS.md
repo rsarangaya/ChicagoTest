@@ -16,12 +16,13 @@ Updated 2026-12-23. Phase 1, downtown.
 | Integration and review | Opus + Sonnet | played through; needs FPS and feel check on real hardware |
 | Destination signs, CTA-style trains and buses | LIFE | done |
 | Street signs, station name signs | WORLD + MAP | done |
-| Stations rebuilt one by one | MAP | first version done; checking against real photos next |
+| Stations matched to real photos | MAP | done; remaining differences in docs/stations.md |
+| Trains and buses matched to real photos | LIFE | started |
 
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.
 - CTA Red and Blue line subways need an underground level (phase 3).
-- Station colours and canopy shapes are partly unconfirmed (see docs/stations.md); mezzanines can't be entered; some station houses are missing.
+- Station stairs are open straight flights, mezzanines cannot be entered, and a few station houses are missing.
 - No police or combat yet (phase 2).
 - Real-GPU FPS is unmeasured (built on a machine without a graphics card).
 - Pedestrians pass through each other. Train cars are not connected inside.
