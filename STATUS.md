@@ -7,7 +7,7 @@ Updated 2026-12-23. Phase 1, downtown.
 | Plan and interfaces | Opus | done |
 | Map converter and `city.bin` | MAP | done (639 KB), wrong heights fixed |
 | Landmarks | MAP | done, 11 landmarks, 3 draw calls |
-| World rendering, worker, collision, main loop | WORLD | works on WebGPU and WebGL2; review fixes in progress |
+| World rendering, worker, collision, main loop | WORLD | done, review fixes in; playable in ~2.4 s on a software GPU |
 | Movement, camera, vehicles | MOVE | done, tests pass; needs a real player's feel check |
 | Traffic, people, L train, missions, HUD, sound | LIFE | started |
 | CTA: 13 stations and 5 line routes | MAP | done |

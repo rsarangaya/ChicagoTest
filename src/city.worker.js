@@ -355,7 +355,7 @@ function tank(m, col, x, z, y, rad) {
 
 // ---------------------------------------------------------------- tile
 const LAYER_STYLE = [
-  [0, S.asphalt, 74, 76, 82],
+  [0, S.asphalt, 90, 85, 80],
   [WALK_Y, S.walk, 184, 178, 168],
   [WALK_Y, S.grass, 104, 142, 66],
   [WALK_Y, S.sand, 214, 194, 148],
@@ -431,9 +431,161 @@ export function meshTile(t, city) {
 }
 
 // ---------------------------------------------------------------- road markings and L rails
+// unit direction pointing away from the node at the given end
+function endDir(e, end) {
+  const p = e.pts, n = p.length;
+  const dx = end ? p[n - 4] - p[n - 2] : p[2] - p[0], dz = end ? p[n - 3] - p[n - 1] : p[3] - p[1];
+  const l = Math.hypot(dx, dz) || 1;
+  return [dx / l, dz / l];
+}
+// point and unit tangent at arc length s
+function sample(pts, s) {
+  let i = 0;
+  for (; i < pts.length - 4; i += 2) {
+    const l = Math.hypot(pts[i + 2] - pts[i], pts[i + 3] - pts[i + 1]);
+    if (s <= l) break;
+    s -= l;
+  }
+  const dx = pts[i + 2] - pts[i], dz = pts[i + 3] - pts[i + 1], l = Math.hypot(dx, dz) || 1;
+  return [pts[i] + dx / l * s, pts[i + 1] + dz / l * s, dx / l, dz / l];
+}
+
+const HASH = 32;
+function segmentIndex(edges) {
+  const grid = new Map();
+  edges.forEach((e, i) => {
+    const p = e.pts;
+    for (let k = 0; k + 3 < p.length; k += 2) {
+      const l = Math.hypot(p[k + 2] - p[k], p[k + 3] - p[k + 1]);
+      if (l < 0.05) continue;
+      const s = { i, ax: p[k], az: p[k + 1], tx: (p[k + 2] - p[k]) / l, tz: (p[k + 3] - p[k + 1]) / l, l };
+      const x0 = Math.floor((Math.min(p[k], p[k + 2]) - 18) / HASH), x1 = Math.floor((Math.max(p[k], p[k + 2]) + 18) / HASH);
+      const z0 = Math.floor((Math.min(p[k + 1], p[k + 3]) - 18) / HASH), z1 = Math.floor((Math.max(p[k + 1], p[k + 3]) + 18) / HASH);
+      for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+        const key = x * 4096 + z;
+        let list = grid.get(key);
+        if (!list) grid.set(key, list = []);
+        list.push(s);
+      }
+    }
+  });
+  return (x, z) => grid.get(Math.floor(x / HASH) * 4096 + Math.floor(z / HASH)) || [];
+}
+
+// Group signal nodes into real intersections and lay out crosswalks, stop lines and poles once per approach.
+function intersections(city, at, tileOf) {
+  const { nx, nz, sig, edges } = city.graph;
+  const ids = [];
+  for (let i = 0; i < nx.length; i++) if (sig[i]) ids.push(i);
+  const parent = ids.map((_, i) => i);
+  const find = (i) => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
+  for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+    if (Math.hypot(nx[ids[i]] - nx[ids[j]], nz[ids[i]] - nz[ids[j]]) < 36) parent[find(i)] = find(j);
+  }
+  const groups = new Map();
+  ids.forEach((n, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(n); });
+
+  const offsets = new Float32Array(nx.length), owner = new Int32Array(nx.length).fill(-1);
+  const clusters = [];
+  for (const nodes of groups.values()) {
+    let cx = 0, cz = 0;
+    for (const n of nodes) { cx += nx[n] / nodes.length; cz += nz[n] / nodes.length; }
+    let R = 0;
+    for (const n of nodes) R = Math.max(R, Math.hypot(nx[n] - cx, nz[n] - cz));
+    clusters.push({ cx, cz, R: R + 9, nodes });
+  }
+  clusters.forEach((c, k) => {
+    for (let n = 0; n < nx.length; n++) if (owner[n] < 0 && Math.hypot(nx[n] - c.cx, nz[n] - c.cz) < c.R) owner[n] = k;
+    const off = ((Math.round(c.cx / 150) + Math.round(c.cz / 150)) & 1) * 6;
+    for (let n = 0; n < nx.length; n++) if (owner[n] === k) offsets[n] = off;
+  });
+
+  const trims = new Map(); // edge * 2 + end -> distance the markings stop short
+  const crossings = [], posts = [];
+  const tile = (x, z) => city.tiles[tileOf(x, z)];
+  const onRoad = (x, z) => inPolys(tile(x, z).layers[0], x, z);
+  const onWalk = (x, z) => {
+    const t = tile(x, z);
+    for (const [dx, dz] of [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]]) {
+      const px = x + dx, pz = z + dz;
+      if (inPolys(t.layers[0], px, pz) || !(inPolys(t.layers[1], px, pz) || inPolys(t.layers[2], px, pz))) return false;
+    }
+    return !t.buildings.some((b) => b.lo < 3 && inRing(b.ring, x, z));
+  };
+
+  clusters.forEach((c, k) => {
+    const members = [];
+    for (let n = 0; n < nx.length; n++) if (owner[n] === k) members.push(n);
+    const sides = [];
+    for (const n of members) for (const [i, end] of at[n]) {
+      const e = edges[i];
+      if (owner[end ? e.a : e.b] === k || e.cls === 0) continue;
+      let s = 0, q;
+      for (;; s += 4) {
+        q = sample(e.pts, end ? e.len - s : s);
+        if (s >= e.len || Math.hypot(q[0] - c.cx, q[1] - c.cz) > c.R + 6) break;
+      }
+      const dx = end ? -q[2] : q[2], dz = end ? -q[3] : q[3];
+      let side = sides.find((o) => o.dx * dx + o.dz * dz > 0.8);
+      if (!side) sides.push(side = { dx, dz, arms: [] });
+      side.arms.push({ i, end, n });
+    }
+    if (sides.length < 2) return;
+    for (const side of sides) {
+      const { dx, dz } = side, px = -dz, pz = dx;
+      // clear of every road that crosses this approach
+      let D = 4;
+      for (const n of members) for (const [i, end] of at[n]) {
+        const [ex, ez] = endDir(edges[i], end);
+        const cos = Math.abs(ex * dx + ez * dz);
+        if (cos < 0.8) D = Math.max(D, (nx[n] - c.cx) * dx + (nz[n] - c.cz) * dz + edges[i].w / 2 / Math.max(0.75, Math.sqrt(1 - cos * cos)));
+      }
+      D = Math.min(D + 1, 32);
+      let lo = Infinity, hi = -Infinity, inLo = Infinity, inHi = -Infinity;
+      const stops = [];
+      for (const arm of side.arms) {
+        const e = edges[arm.i];
+        let s = 0, q = sample(e.pts, arm.end ? e.len : 0);
+        while (s < e.len && (q[0] - c.cx) * dx + (q[1] - c.cz) * dz < D) { s += 1; q = sample(e.pts, arm.end ? e.len - s : s); }
+        const short = Math.max(0, D - ((q[0] - c.cx) * dx + (q[1] - c.cz) * dz));
+        const lat = (q[0] - c.cx) * px + (q[1] - c.cz) * pz, half = e.w / 2;
+        lo = Math.min(lo, lat - half); hi = Math.max(hi, lat + half);
+        const key = arm.i * 2 + arm.end;
+        trims.set(key, Math.max(trims.get(key) || 0, s + short + 5.4));
+        const incoming = !e.oneway || arm.end === 1;
+        if (incoming) {
+          const a = e.oneway ? lat - half + 0.3 : lat - half + 0.3, b = e.oneway ? lat + half - 0.3 : lat - 0.15;
+          stops.push(a, b);
+          inLo = Math.min(inLo, lat - half); inHi = Math.max(inHi, lat + half);
+        }
+      }
+      const along = (d, lat) => [c.cx + dx * d + px * lat, c.cz + dz * d + pz * lat];
+      crossings.push({ along, D, lo, hi, stops, ti: tileOf(...along(D, (lo + hi) / 2)) });
+      if (inLo === Infinity) continue;
+      // one pole, on the pavement at the corner to the right of arriving traffic
+      let found = null;
+      for (const [start, dir] of [[lo - 0.7, -1], [hi + 0.7, 1]]) {
+        for (let o = 0; o <= 9 && !found; o += 0.5) for (const d of [D + 3.6, D + 1, D + 6]) {
+          const [x, z] = along(d, start + dir * o);
+          if (onWalk(x, z)) { found = [x, z]; break; }
+        }
+        if (found) break;
+      }
+      if (!found) continue;
+      let near = false;
+      for (let j = 0; j < posts.length; j += 4) if (Math.hypot(posts[j] - found[0], posts[j + 1] - found[1]) < 7) near = true;
+      if (near) continue;
+      let a = Math.atan2(dz, dx);
+      a -= Math.round(a / (Math.PI / 2)) * Math.PI / 2;
+      posts.push(found[0], found[1], -a, c.nodes[0]);
+    }
+  });
+  return { owner, offsets, trims, crossings, posts: new Float32Array(posts), onRoad };
+}
+
 export function prepareRoads(city) {
   const { graph, NX, NZ, TILE, X0, Z0 } = city;
-  const { nx, nz, edges, sig } = graph;
+  const { nx, edges, sig } = graph;
   const deg = new Uint8Array(nx.length), halfW = new Float32Array(nx.length);
   const at = Array.from({ length: nx.length }, () => []);
   edges.forEach((e, i) => {
@@ -451,43 +603,31 @@ export function prepareRoads(city) {
   });
   const lTiles = Array.from({ length: NX * NZ }, () => []);
   for (const line of city.lLines) pieces(line, 24, (ax, az, bx, bz) => lTiles[tileOf((ax + bx) / 2, (az + bz) / 2)].push(ax, az, bx, bz));
+  const cross = intersections(city, at, tileOf);
   // widest road crossing this edge's direction at a node: how far the markings must stop short
-  const trim = (e, end) => {
+  const trim = (e, end, i) => {
+    const t = cross.trims.get(i * 2 + end);
+    if (t !== undefined) return t;
     const node = end ? e.b : e.a;
     if (deg[node] < 3) return 0;
     const [dx, dz] = endDir(e, end);
     let w = 0;
-    for (const [i] of at[node]) {
-      const o = edges[i];
+    for (const [j] of at[node]) {
+      const o = edges[j];
       if (o === e) continue;
       const [ox, oz] = endDir(o, o.a === node ? 0 : 1);
-      const cross = Math.abs(dx * oz - dz * ox);
-      if (cross > 0.45) w = Math.max(w, o.w / 2 / Math.max(0.7, cross));
+      const c = Math.abs(dx * oz - dz * ox);
+      if (c > 0.45) w = Math.max(w, o.w / 2 / Math.max(0.7, c));
     }
     return w ? w + 0.8 : 1;
   };
-  return { deg, halfW, edgeTiles, lTiles, trim, tileOf, sig };
+  return { deg, halfW, edgeTiles, lTiles, trim, tileOf, sig, near: segmentIndex(edges), ...cross };
 }
-// unit direction pointing away from the node at the given end
-function endDir(e, end) {
-  const p = e.pts, n = p.length;
-  const dx = end ? p[n - 4] - p[n - 2] : p[2] - p[0], dz = end ? p[n - 3] - p[n - 1] : p[3] - p[1];
-  const l = Math.hypot(dx, dz) || 1;
-  return [dx / l, dz / l];
-}
-function sample(pts, s) {
-  let i = 0;
-  for (; i < pts.length - 4; i += 2) {
-    const l = Math.hypot(pts[i + 2] - pts[i], pts[i + 3] - pts[i + 1]);
-    if (s <= l) break;
-    s -= l;
-  }
-  const dx = pts[i + 2] - pts[i], dz = pts[i + 3] - pts[i + 1], l = Math.hypot(dx, dz) || 1;
-  return [pts[i] + dx / l * s, pts[i + 1] + dz / l * s, dx / l, dz / l];
-}
+
 const WHITE = [225, 225, 218], YELLOW = [222, 170, 40];
 export function meshMarks(city, roads, ti) {
   const m = new Mesh();
+  const { edges } = city.graph;
   const quad = (ax, az, bx, bz, off, half, y, c) => {
     const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz);
     if (l < 0.05) return;
@@ -497,48 +637,95 @@ export function meshMarks(city, roads, ti) {
     m.tri(a0, b0, b1, c[0], c[1], c[2], S.paint);
     m.tri(a0, b1, a1, c[0], c[1], c[2], S.paint);
   };
-  // strip between arc lengths s0..s1 of a polyline
-  const strip = (pts, s0, s1, off, half, c) => {
-    let s = 0;
-    for (let i = 0; i + 3 < pts.length; i += 2) {
-      const ax = pts[i], az = pts[i + 1], dx = pts[i + 2] - ax, dz = pts[i + 3] - az, l = Math.hypot(dx, dz);
-      const a = Math.max(s0, s), b = Math.min(s1, s + l);
-      if (b > a && l > 0) quad(ax + dx * (a - s) / l, az + dz * (a - s) / l, ax + dx * (b - s) / l, az + dz * (b - s) / l, off, half, 0.012, c);
-      s += l;
+  // which of two overlapping roads keeps its paint
+  const beats = (j, i) => {
+    const a = edges[j], b = edges[i];
+    return a.cls !== b.cls ? a.cls < b.cls : a.w !== b.w ? a.w > b.w : j < i;
+  };
+  // markings of one short piece of edge i, centred on the part of the road that is its own
+  const piece = (i, e, ax, az, bx, bz, dash) => {
+    const l = Math.hypot(bx - ax, bz - az);
+    if (l < 0.1) return;
+    const tx = (bx - ax) / l, tz = (bz - az) / l, rx = -tz, rz = tx;
+    const mx = (ax + bx) / 2, mz = (az + bz) / 2, half = e.w / 2;
+    let lo = -half, hi = half, oppLo = false, oppHi = false;
+    const crossing = [];
+    for (const g of roads.near(mx, mz)) {
+      if (g.i === i) continue;
+      const o = edges[g.i], u = (mx - g.ax) * g.tx + (mz - g.az) * g.tz;
+      const cos = tx * g.tx + tz * g.tz;
+      if (Math.abs(cos) < 0.9) { crossing.push(g); continue; }
+      if (u < 0.3 || u > g.l - 0.3) continue;
+      const d = (g.ax + g.tx * u - mx) * rx + (g.az + g.tz * u - mz) * rz, sum = half + o.w / 2;
+      if (Math.abs(d) >= sum - 0.3) continue;
+      if (Math.abs(d) < Math.min(half, o.w / 2) * 0.9) { // the same stretch of road drawn twice
+        if (beats(g.i, i)) return;
+        continue;
+      }
+      const edge = d * half / sum, opposite = !!(e.oneway && o.oneway && cos < 0);
+      if (d > 0 && edge < hi) { hi = edge; oppHi = opposite; }
+      if (d < 0 && edge > lo) { lo = edge; oppLo = opposite; }
+    }
+    const paint = (off, w, c) => {
+      const qx = mx + rx * off, qz = mz + rz * off;
+      // nothing is painted inside another road that crosses here
+      for (const g of crossing) {
+        const u = (qx - g.ax) * g.tx + (qz - g.az) * g.tz;
+        if (u < -1 || u > g.l + 1) continue;
+        if (Math.abs((qx - g.ax) * g.tz - (qz - g.az) * g.tx) < edges[g.i].w / 2 + 0.8) return;
+      }
+      quad(ax, az, bx, bz, off, w, 0.012, c);
+    };
+    const W = hi - lo, mid = (hi + lo) / 2;
+    if (W < 2.6) return;
+    if (!e.oneway) {
+      paint(mid - 0.14, 0.06, YELLOW);
+      paint(mid + 0.14, 0.06, YELLOW);
+      const lanes = Math.floor(W / 2 / 3.1);
+      if (dash) for (let k = 1; k < lanes; k++) for (const side of [-1, 1]) paint(mid + side * k * W / 2 / lanes, 0.06, WHITE);
+    } else {
+      const lanes = Math.max(1, Math.round(W / 3.4));
+      if (dash) for (let k = 1; k < lanes; k++) paint(lo + k * W / lanes, 0.06, WHITE);
+      if (oppLo || e.cls <= 1) paint(lo + 0.18, 0.06, YELLOW);
+      if (oppHi) paint(hi - 0.18, 0.06, YELLOW);
+      else if (e.cls <= 1) paint(hi - 0.4, 0.07, WHITE);
     }
   };
   for (const i of roads.edgeTiles[ti]) {
-    const e = city.graph.edges[i];
-    const sigA = roads.sig[e.a] && e.cls > 0, sigB = roads.sig[e.b] && e.cls > 0;
-    const t0 = roads.trim(e, 0), t1 = roads.trim(e, 1);
-    const s0 = t0 + (sigA ? 5.2 : 0), s1 = e.len - t1 - (sigB ? 5.2 : 0);
-    if (s1 - s0 > 1) {
-      if (e.cls <= 6) {
-        if (!e.oneway) {
-          strip(e.pts, s0, s1, -0.14, 0.06, YELLOW);
-          strip(e.pts, s0, s1, 0.14, 0.06, YELLOW);
-          const lanes = Math.floor(e.w / 2 / 3.1);
-          for (let k = 1; k < lanes; k++) for (const side of [-1, 1]) for (let s = s0; s < s1; s += 9) strip(e.pts, s, Math.min(s1, s + 3), side * k * e.w / 2 / lanes, 0.06, WHITE);
-        } else {
-          const lanes = Math.max(1, Math.round(e.w / 3.4));
-          for (let k = 1; k < lanes; k++) for (let s = s0; s < s1; s += 9) strip(e.pts, s, Math.min(s1, s + 3), -e.w / 2 + k * e.w / lanes, 0.06, WHITE);
-          if (e.cls <= 1) for (const side of [-1, 1]) strip(e.pts, s0, s1, side * (e.w / 2 - 0.4), 0.07, side < 0 ? YELLOW : WHITE);
+    const e = edges[i];
+    if (e.cls > 6 || (roads.owner[e.a] >= 0 && roads.owner[e.a] === roads.owner[e.b])) continue;
+    const s0 = roads.trim(e, 0, i), s1 = e.len - roads.trim(e, 1, i);
+    if (s1 - s0 <= 1.5) continue;
+    let s = 0;
+    for (let k = 0; k + 3 < e.pts.length; k += 2) {
+      const ax = e.pts[k], az = e.pts[k + 1], dx = e.pts[k + 2] - ax, dz = e.pts[k + 3] - az, l = Math.hypot(dx, dz);
+      let a = Math.max(s0, s);
+      const b = Math.min(s1, s + l);
+      if (b > a && l > 0) {
+        // dashes follow world coordinates, so they line up across carriageways and edge joints
+        const along = Math.abs(dx) > Math.abs(dz), u0 = along ? ax : az, du = (along ? dx : dz) / l;
+        while (b - a > 0.05) {
+          const u = u0 + du * (a - s);
+          const next = du > 0 ? (Math.floor(u / 3 + 1e-4) + 1) * 3 : (Math.ceil(u / 3 - 1e-4) - 1) * 3;
+          const end = Math.min(b, a + Math.max(0.05, (next - u) / du));
+          const um = u0 + du * ((a + end) / 2 - s);
+          piece(i, e, ax + dx * (a - s) / l, az + dz * (a - s) / l, ax + dx * (end - s) / l, az + dz * (end - s) / l, ((Math.floor(um / 3) % 3) + 3) % 3 === 0);
+          a = end;
         }
       }
+      s += l;
     }
-    // zebra crossing and stop line at signalled ends
-    for (const [on, end, t] of [[sigA, 0, t0], [sigB, 1, t1]]) {
-      if (!on || e.len < t + 7 || e.w < 6) continue;
-      const s = end ? e.len - t - 3 : t + 0.2;
-      for (let o = -e.w / 2 + 0.7; o < e.w / 2 - 0.5; o += 1.2) strip(e.pts, s, s + 2.8, o, 0.3, WHITE);
-      // stop line for traffic arriving at this end (right-hand traffic)
-      if (end === 0 && e.oneway) continue;
-      const line = end ? e.len - t - 4.4 : t + 4.4;
-      const [x, z, dx, dz] = sample(e.pts, line);
-      const half = e.oneway ? e.w / 2 - 0.3 : e.w / 4 - 0.2;
-      const off = e.oneway ? 0 : (end ? 1 : -1) * e.w / 4;
-      const px = -dz, pz = dx;
-      quad(x + px * (off - half), z + pz * (off - half), x + px * (off + half), z + pz * (off + half), 0, 0.22, 0.012, WHITE);
+  }
+  // zebra crossings and stop lines, one set per approach of a real intersection
+  for (const c of roads.crossings) {
+    if (c.ti !== ti) continue;
+    for (let o = c.lo + 0.6; o < c.hi - 0.4; o += 1.2) {
+      const [x0, z0] = c.along(c.D, o), [x1, z1] = c.along(c.D + 2.8, o);
+      if (roads.onRoad(x0, z0) && roads.onRoad(x1, z1)) quad(x0, z0, x1, z1, 0, 0.3, 0.013, WHITE);
+    }
+    for (let k = 0; k < c.stops.length; k += 2) {
+      const [x0, z0] = c.along(c.D + 4.4, c.stops[k]), [x1, z1] = c.along(c.D + 4.4, c.stops[k + 1]);
+      if (roads.onRoad((x0 + x1) / 2, (z0 + z1) / 2)) quad(x0, z0, x1, z1, 0, 0.22, 0.013, WHITE);
     }
   }
   // L rails: two steel strips per track on top of the deck
@@ -571,7 +758,7 @@ export function placeProps(t, city, roads) {
     const e = city.graph.edges[i];
     if (e.cls === 0 && e.oneway) continue;
     let side = i & 1 ? 1 : -1;
-    for (let s = roads.trim(e, 0) + 8; s < e.len - roads.trim(e, 1) - 4; s += 28, side = -side) {
+    for (let s = roads.trim(e, 0, i) + 8; s < e.len - roads.trim(e, 1, i) - 4; s += 28, side = -side) {
       const [x, z, dx, dz] = sample(e.pts, s);
       const off = e.w / 2 + 0.7, px = -dz * side, pz = dx * side;
       const lx = x + px * off, lz = z + pz * off;
@@ -616,25 +803,6 @@ export function meshFar(city) {
   return m.arrays();
 }
 
-// ---------------------------------------------------------------- signal heads
-export function signalPosts(city, roads) {
-  const { nx, nz, sig, edges } = city.graph;
-  const posts = [];
-  const dirs = new Map();
-  edges.forEach((e) => {
-    for (const [node, end] of [[e.a, 0], [e.b, 1]]) if (sig[node] && !dirs.has(node)) dirs.set(node, endDir(e, end));
-  });
-  for (const [node, [dx, dz]] of dirs) {
-    const w = roads.halfW[node] + 0.9;
-    // rotate the first arm into the quadrant nearest the axes
-    let a = Math.atan2(dz, dx);
-    a -= Math.round(a / (Math.PI / 2)) * Math.PI / 2;
-    const c = Math.cos(a), s = Math.sin(a);
-    for (const k of [1, -1]) posts.push(nx[node] + (c - s) * w * k, nz[node] + (s + c) * w * k, -a, node);
-  }
-  return new Float32Array(posts);
-}
-
 // ---------------------------------------------------------------- worker entry
 export function tileOrder(city, x, z) {
   const d = (t) => Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)) + Math.hypot((t.x0 + t.x1) / 2 - x, (t.z0 + t.z1) / 2 - z) * 0.01;
@@ -676,11 +844,11 @@ async function run({ url, x, z }) {
   const t1 = performance.now();
   const city = decode(buffer);
   const roads = prepareRoads(city);
-  const posts = signalPosts(city, roads);
+  const { posts, offsets } = roads;
   const t2 = performance.now();
   const { nx, nz, sig, edges, out } = city.graph;
   self.postMessage({
-    type: 'meta', graph: { nx, nz, sig, edges, out }, loop: city.loop, lLines: city.lLines, posts,
+    type: 'meta', graph: { nx, nz, sig, edges, out }, loop: city.loop, lLines: city.lLines, posts: posts.slice(), offsets: offsets.slice(),
     grid: { NX: city.NX, NZ: city.NZ, TILE: city.TILE, X0: city.X0, Z0: city.Z0 },
     timing: { fetch: t1 - t0, decode: t2 - t1, bytes },
   });

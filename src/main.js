@@ -133,7 +133,7 @@ async function main() {
         systems.push({ key, system: game[key] });
       } catch (err) { console.error(`${file}.js: new ${name} failed`, err); }
     });
-    const spot = findSpawn(game.col);
+    const spot = findSpawn(game.col, game.city.posts);
     if (game.player?.teleport) game.player.teleport(spot.x, spot.z);
     else {
       console.warn('no player module, using the free camera');
@@ -164,6 +164,15 @@ async function main() {
     else if (e.code === 'F3') { e.preventDefault(); $('stats').hidden = !$('stats').hidden; }
   });
   pauseEl.addEventListener('click', () => { setPaused(false); lock(); });
+  // gamepad Start, polled here because input is not updated while paused
+  let startHeld = false;
+  const pollStart = () => {
+    const pads = navigator.getGamepads?.();
+    let down = false;
+    for (let i = 0; pads && i < pads.length; i++) if (pads[i]?.buttons[9]?.pressed) down = true;
+    if (down && !startHeld) setPaused(!game.paused);
+    startHeld = down;
+  };
   if (!view) {
     gpuNote(gpu, pauseEl.querySelector('.panel'));
     // the start screen is the pause screen with another title
@@ -196,12 +205,16 @@ async function main() {
   game.city.update();
   const tc = performance.now();
   await renderer.compileAsync(scene, camera);
+  timings.compileAsync = performance.now() - tc;
   farShadow.update(renderer, performance.now(), true);
+  timings.farShadow = performance.now() - tc - timings.compileAsync;
   renderer.render(scene, camera);
   timings.compile = performance.now() - tc;
   timings.playable = performance.now() - t0;
   progress(1, 'Ready');
   $('loading').remove();
+
+  const warm = makeWarmup(renderer, scene, camera);
 
   // ---------- loop ----------
   const statsEl = $('stats');
@@ -211,6 +224,7 @@ async function main() {
   let ratio = 0; // pending resolution change, applied before drawing so the canvas is never shown empty
   renderer.setAnimationLoop(() => {
     if (ratio) { renderer.setPixelRatio(ratio); ratio = 0; }
+    pollStart();
     const now = performance.now();
     const raw = (now - last) / 1000;
     last = now;
@@ -226,6 +240,7 @@ async function main() {
     env.setFocus(getFocus());
     farShadow.update(renderer, now, false);
     renderer.render(scene, camera);
+    warm(now);
     game.input?.endFrame?.();
 
     cpu += performance.now() - now;
@@ -253,15 +268,52 @@ async function main() {
   });
 }
 
+// Shaders for things outside the first view (boats, trains, far landmarks) are built in the background,
+// one new material and geometry layout at a time, so nothing stalls when it first comes into sight.
+function makeWarmup(renderer, scene, camera) {
+  const done = new Set();
+  let queue = [], busy = false, nextScan = 0;
+  const key = (o) => `${o.material.uuid}|${Object.keys(o.geometry.attributes)}|${o.isInstancedMesh ? (o.instanceColor ? 2 : 1) : 0}|${o.receiveShadow}`;
+  const scan = () => scene.traverse((o) => {
+    if (!o.isMesh || Array.isArray(o.material)) return;
+    const k = key(o);
+    if (!done.has(k)) { done.add(k); queue.push(o); }
+  });
+  return (now) => {
+    if (busy) return;
+    if (!queue.length) {
+      if (now < nextScan) return;
+      nextScan = now + 2000;
+      scan();
+      if (!queue.length) return;
+    }
+    const object = queue.pop();
+    if (!object.parent) return;
+    // visible and unculled only while compileAsync collects it, which happens synchronously
+    const hidden = [];
+    for (let o = object; o && o !== scene; o = o.parent) if (!o.visible) { hidden.push(o); o.visible = true; }
+    const culled = object.frustumCulled;
+    object.frustumCulled = false;
+    busy = true;
+    renderer.compileAsync(object, camera, scene).catch((err) => console.warn('warm-up failed', err)).finally(() => { busy = false; });
+    object.frustumCulled = culled;
+    for (const o of hidden) o.visible = false;
+  };
+}
+
 // a clear patch of pavement near the Michigan Avenue bridge
-function findSpawn(col) {
+function findSpawn(col, posts = []) {
+  const nearPole = (x, z) => {
+    for (let i = 0; i < posts.length; i += 4) if (Math.hypot(posts[i] - x, posts[i + 1] - z) < 14) return true;
+    return false;
+  };
   const p = { x: 0, z: 0 };
   for (let r = 0; r < 80; r += 2) {
     for (let a = 0; a < 6.28; a += 2 / Math.max(2, r)) {
       p.x = SPAWN.x + Math.cos(a) * r;
       p.z = SPAWN.z + Math.sin(a) * r;
       const paved = (dx, dz) => Math.abs(col.floor(p.x + dx, p.z + dz, 3) - 0.12) < 0.02;
-      if (!paved(0, 0) || !paved(1.5, 0) || !paved(-1.5, 0) || !paved(0, 1.5) || !paved(0, -1.5)) continue;
+      if (nearPole(p.x, p.z) || !paved(0, 0) || !paved(1.5, 0) || !paved(-1.5, 0) || !paved(0, 1.5) || !paved(0, -1.5)) continue;
       const x = p.x, z = p.z;
       if (!col.push(p, 2, 0.3, 2)) return p;
       p.x = x; p.z = z;

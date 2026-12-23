@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, If, float, vec2, vec3, vec4, color, attribute, uniform, uv, texture, positionWorld, positionLocal,
   normalWorld, normalWorldGeometry, cameraPosition, fwidth, fract, floor, mix, clamp, smoothstep, dot,
-  normalize, reflect, exp, pow, max, min, abs, length, sin, cos, fog, mod,
+  normalize, reflect, exp, pow, max, min, abs, length, sin, cos, fog, mod, atan,
 } from 'three/tsl';
 
 export const SUN_DIR = new THREE.Vector3(-0.557, 0.616, 0.557).normalize(); // south-west, 38 deg up
@@ -152,7 +152,7 @@ export function createEnvironment(scene, far) {
   c.far = 2600;
   sun.shadow.bias = -0.00004;
   sun.shadow.normalBias = 0.12;
-  const hemi = new THREE.HemisphereLight(0xb4caee, 0x9a836c, 2.05);
+  const hemi = new THREE.HemisphereLight(0xc6cfde, 0xa08a72, 2.05);
   scene.add(sun, sun.target, hemi);
 
   const texel = NEAR_HALF * 2 / NEAR_MAP;
@@ -319,18 +319,22 @@ const surface = Fn(() => {
   return vec4(col.mul(ao).mul(float(1).sub(refl)), refl);
 });
 
-// what glass reflects: sky above a broken skyline
+// what glass reflects: sky above a soft horizon, with blocky neighbours that fade out with distance
 const mirrored = Fn(() => {
-  const V = normalize(positionWorld.sub(cameraPosition));
-  const R = reflect(V, normalize(normalWorld)).toVar();
-  const q = floor(uv());
-  const pane = hash(q.add(11.5)).sub(0.5);
-  const y = R.y.add(pane.mul(0.05));
-  const n = vnoise(vec2(R.x.sub(R.z).mul(7).add(positionWorld.x.mul(0.02)), positionWorld.z.mul(0.02)));
-  const skyline = n.mul(0.34).add(0.02).sub(max(positionWorld.y, 0).mul(0.0016));
-  const sky = skyBase(vec3(R.x, max(y, 0), R.z)).add(color(0xffffff).mul(vnoise(R.xz.mul(3).add(y.mul(6))).mul(0.14)));
-  const cityCol = mix(color(0x4a4a50), color(0x8a8074), vnoise(vec2(R.x.mul(23), y.mul(19))));
-  return mix(cityCol, sky, smoothstep(-0.02, 0.02, y.sub(skyline)));
+  const v = positionWorld.sub(cameraPosition);
+  const dist = length(v);
+  const R = reflect(v.div(max(dist, 1e-3)), normalize(normalWorld)).toVar();
+  const pane = hash(floor(uv()).add(11.5)).sub(0.5);
+  const y = R.y.add(pane.mul(0.025).mul(float(1).sub(smoothstep(60, 300, dist))));
+  const sky = skyBase(vec3(R.x, max(y, 0), R.z));
+  const town = mix(color(0x6d6c70), hazeColor(R), 0.35);
+  const soft = mix(town, sky, smoothstep(-0.12, 0.3, y));
+  // flat-topped silhouettes, one per slice of the compass
+  const slice = atan(R.z, R.x).mul(3.5);
+  const top = hash(vec2(floor(slice), 7)).mul(0.2).add(0.03);
+  const aa = fwidth(R.y).add(0.004);
+  const block = float(1).sub(smoothstep(top.sub(aa), top.add(aa), R.y)).mul(float(1).sub(smoothstep(50, 350, dist)));
+  return mix(soft, town.mul(0.85), block.mul(0.55));
 });
 
 const lambert = (opts) => new THREE.MeshLambertNodeMaterial(opts);

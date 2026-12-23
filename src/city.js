@@ -93,12 +93,11 @@ export class City {
   }
 
   init(meta) {
-    const { nx, nz } = meta.graph;
     this.graph = meta.graph;
     this.loop = meta.loop;
     this.lLines = meta.lLines;
-    this._offset = new Float32Array(nx.length);
-    for (let i = 0; i < nx.length; i++) this._offset[i] = ((Math.round(nx[i] / 150) + Math.round(nz[i] / 150)) & 1) * 6;
+    this.posts = meta.posts; // x, z, yaw, node per traffic light
+    this._offset = meta.offsets; // one phase per real intersection
 
     const posts = meta.posts, n = posts.length / 4;
     if (!n) return;
