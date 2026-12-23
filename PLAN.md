@@ -151,3 +151,34 @@ Expressways, embankments and hills are at street level for now.
 
 ## Budgets (desktop, 1080p)
 60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.
+
+### Phase 4 interfaces (WORLD; code against these)
+World units: tiles are 512 m (`tx = floor(x/512)`, key `"tx_tz"`), regions 2048 m (`rx = floor(x/2048)`, key `"rx_rz"`). Until `public/city/index.json`
+exists, the worker splits `city.json` into regions itself, so all of this works today. `?mock=repeat` repeats downtown over the whole city for streaming tests.
+
+- **`city.ready(x, z)`** -> true when collision for that spot is loaded (or there is no data there: lake). MOVE holds the player and vehicles
+  back from ground that is not ready (player.js). Do not spawn or simulate things on ground that is not ready.
+- **`city.playable(x, z)`** -> true inside `city.bounds` and in a region with data (false until the index is in).
+- **`city.prefetch(x, z)`** -> Promise, resolved when the ground and graph around the spot are loaded. Fast travel: `await city.prefetch(x, z); player.teleport(x, z)`.
+- **`city.on(type, fn)`** -> unsubscribe function. Already loaded pieces are replayed as `add` on subscribe.
+  - `'region'`: `{type:'add'|'remove', key, rx, rz, x0, z0, x1, z1, nodes: Int32Array, edges: Int32Array}`. `edges` are the graph ids added or about to be
+    removed; `nodes` are the ids created, or about to be freed (nodes shared with another loaded region stay). `remove` fires while the data is still readable.
+  - `'tile'`: `{type:'add'|'remove', key, tx, tz, x0, z0, x1, z1, crossings: [{x, z, dx, dz, D, lo, hi, stops}]}` (full-detail tiles only). A crosswalk point is
+    `(x + dx*d - dz*lat, z + dz*d + dx*lat)`: painted zebra from d = D to D+2.8, lat lo..hi; stop lines at d = D+4.4, lat pairs in `stops`.
+- **`city.graph`** (one object for the whole run, never replaced): `nx, nz: Float32Array`, `sig: Uint8Array`, `offset: Float32Array` (signal phase),
+  `owner: Int32Array` (intersection id for nodes inside a signalled intersection, else -1), `out: Array` of `edge*2 + reversed` per node,
+  `edges: Array` (`{a, b, cls, oneway, w, pts, len, name}`, **null in free slots**), `nodeGen, edgeGen: Uint32Array`, `version`.
+  `nx.length` is the capacity (32768 nodes); a free node has `out[n].length === 0`. Ids are reused after removal: keep `(id, gen)` and check
+  `graph.edgeGen[id] === gen` before trusting a stored id. `edges.length` grows; always skip nulls.
+- **`city.streetAt(x, z)`**, **`city.signal(node, dx, dz)`** work anywhere loaded. **`city.bounds`** `{x0,z0,x1,z1}` is the whole playable extent.
+- `prepareRoads` (city.worker.js) skips null edges, but it is a whole-graph pass: prefer the events above to calling it at run time.
+- Data notes for MAP: region header `X0 = Z0 = 0` and `NX = NZ = 4`, coordinates relative to the region's NW corner; building style 6 = house, 7 = industrial.
+- **Region files as built (MAP):** header and style ids as above; the style byte is just the style (0..7). For houses (6) the data's roof choice is in `apex`:
+  `apex > 0` gable (ridge along the footprint's long side), `apex < 0` hip, `0` flat; `hi` is the eave and `|apex|` the rise above it. Garages are style 6,
+  under 70 m2 and at most 4 m (no separate flag). `apex` is 0 on houses and industrial inside today's downtown box (x -1792..1792, z -2560..2560).
+  The two far sections at the end are empty (far.json replaces them); the loop ring is only in the region holding its centre (empty elsewhere);
+  L track lines and deck are clipped to each region. `index.json`: `bounds` is `[x0,z0,x1,z1]` of the city limits, `boundary` a list of rings, each flat `[x,z,x,z,...]` in metres.
+- **`far.json` (MAP; its own format, not city.json's, so `decode()` cannot read it):** `[base64 gzip int16, {unit: 4}]`, all coordinates absolute world metres / 4.
+  A ring is `count, x, z, then deltas`; a polygon is `ringCount, rings`; each list starts with its length. In order: land polygons (everything else is water),
+  park polygons, major roads `(cls 0..3, ring as open line)`, rail lines `(elevated 0/1, open line)`, buildings >= 25 m `(height*2.5, two colour words as in regions, ring)`.
+  The buildings include downtown's, so no separate `tall` list is needed.
