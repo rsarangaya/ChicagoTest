@@ -1,13 +1,13 @@
 // Pedestrians: one instanced draw, limbs animated in the vertex shader from body.js pivots.
 // States: walk, wait at crossing, chat, sit, phone, run, knocked, angry driver, and on the CTA: wait, board, ride, leave.
 import {
-  Mesh, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
+  Mesh, BufferGeometry, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
 } from 'three/webgpu';
 import {
   attribute, positionGeometry, normalGeometry, vec3, float, uniformArray, cos, sin, max, select, varying, transformNormalToView,
 } from 'three/tsl';
-import { personGeometry, PIVOTS } from './body.js';
+import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
 import { putMatrix, addInteract } from './traffic.js';
 import { Npc } from './npc.js';
@@ -20,21 +20,48 @@ const SKIN = [0xf0c4a0, 0xd9a07a, 0xb97a52, 0x8d5634, 0x66402a, 0xe8b490];
 const HAIR = [0x1d1512, 0x3a2617, 0x6b4423, 0xb58a4a, 0x8c8c8c, 0x7a2e1c, 0x111111];
 const HIP = 0.95, FLOOR = 7.6;
 
-/** Person geometry with `limb` = (part, colour slot) so clothes can be recoloured per instance. */
-function crowdGeometry() {
-  const src = personGeometry({ skin: 0xff0000, shirt: 0x00ff00, pants: 0x0000ff, hair: 0xffff00, shoe: 0xff00ff, trim: 0x00ffff });
-  const col = src.getAttribute('color').array, part = src.getAttribute('part').array, n = part.length;
-  const limb = new Float32Array(n * 2);
-  for (let i = 0; i < n; i++) {
-    const r = col[i * 3] > 0.5, g = col[i * 3 + 1] > 0.5, b = col[i * 3 + 2] > 0.5;
-    limb[i * 2] = part[i];
-    limb[i * 2 + 1] = r && !g && !b ? 0 : !r && g && !b ? 1 : !r && !g && b ? 2 : r && g ? 3 : 4;
+/** A ~350 triangle person on body.js's skeleton. `limb` = (part, colour slot: skin, shirt, pants, hair, shoe). */
+export function crowdGeometry() {
+  const pos = [], limb = [], index = [];
+  // rings bottom to top: [y, rx, rz, cx, cz]
+  const loft = (part, slot, seg, rings) => {
+    const first = pos.length / 3;
+    const vert = (x, y, z) => { pos.push(x, y, z); limb.push(part, slot); return pos.length / 3 - 1; };
+    for (const [y, rx, rz, cx, cz] of rings) for (let i = 0; i < seg; i++) {
+      const a = (i + 0.5) / seg * Math.PI * 2;
+      vert(cx + Math.cos(a) * rx, y, cz + Math.sin(a) * rz);
+    }
+    for (let j = 0; j + 1 < rings.length; j++) for (let i = 0; i < seg; i++) {
+      const a = first + j * seg + i, b = first + j * seg + (i + 1) % seg;
+      index.push(a, a + seg, b, b, a + seg, b + seg);
+    }
+    const lo = rings[0], hi = rings[rings.length - 1], last = first + (rings.length - 1) * seg;
+    const pb = vert(lo[3], lo[0] - 0.01, lo[4]), pt = vert(hi[3], hi[0] + 0.02, hi[4]);
+    for (let i = 0; i < seg; i++) index.push(pb, first + i, first + (i + 1) % seg, pt, last + (i + 1) % seg, last + i);
+  };
+  const P = PARTS;
+  for (const s of [-1, 1]) {
+    const L = s < 0, x = 0.095 * s;
+    loft(L ? P.footL : P.footR, 4, 4, [[0.02, 0.085, 0.17, x, -0.045], [0.11, 0.07, 0.11, x, -0.02]]);
+    loft(L ? P.shinL : P.shinR, 2, 5, [[0.1, 0.056, 0.06, x, 0], [0.51, 0.07, 0.072, x, 0]]);
+    loft(L ? P.thighL : P.thighR, 2, 5, [[0.49, 0.072, 0.075, x, 0], [0.92, 0.095, 0.1, x * 0.95, 0]]);
+    loft(L ? P.upperArmL : P.upperArmR, 1, 5, [[1.13, 0.048, 0.05, 0.247 * s, 0], [1.42, 0.068, 0.07, 0.212 * s, 0]]);
+    loft(L ? P.foreArmL : P.foreArmR, 1, 5, [[0.9, 0.042, 0.044, 0.253 * s, 0], [1.14, 0.05, 0.052, 0.246 * s, 0]]);
+    loft(L ? P.foreArmL : P.foreArmR, 0, 4, [[0.79, 0.03, 0.045, 0.255 * s, 0], [0.9, 0.034, 0.045, 0.254 * s, 0]]);
   }
+  loft(P.hips, 2, 6, [[0.86, 0.15, 0.11, 0, 0], [1.06, 0.16, 0.11, 0, 0]]);
+  loft(P.chest, 1, 6, [[1.04, 0.158, 0.11, 0, 0], [1.3, 0.2, 0.135, 0, 0], [1.475, 0.17, 0.1, 0, 0]]);
+  loft(P.head, 0, 6, [[1.47, 0.06, 0.06, 0, 0], [1.61, 0.1, 0.11, 0, 0], [1.76, 0.1, 0.11, 0, 0]]);
+  loft(P.head, 3, 6, [[1.66, 0.105, 0.09, 0, 0.045], [1.8, 0.1, 0.11, 0, 0.012]]);
+  const flat = new BufferGeometry();
+  flat.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  flat.setIndex(index);
+  flat.computeVertexNormals();
   const geo = new InstancedBufferGeometry();
-  geo.setIndex(src.getIndex());
-  geo.setAttribute('position', src.getAttribute('position'));
-  geo.setAttribute('normal', src.getAttribute('normal'));
-  geo.setAttribute('limb', new BufferAttribute(limb, 2));
+  geo.setIndex(flat.getIndex());
+  geo.setAttribute('position', flat.getAttribute('position'));
+  geo.setAttribute('normal', flat.getAttribute('normal'));
+  geo.setAttribute('limb', new BufferAttribute(new Float32Array(limb), 2));
   return geo;
 }
 
@@ -143,7 +170,7 @@ export class People {
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
-        e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, plat: null, leg: 0, buddy: null });
+        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0 });
       this.figures.hide(i);
     }
     const bench = boxes([
@@ -152,6 +179,7 @@ export class People {
     ]);
     this.benches = instanced(game.scene, bench, CROWD);
     this._graph();
+    this._crosswalks();
     this._p = new Vector3(); this._q = { x: 0, z: 0, nx: 0, nz: 0 }; this._dir = new Vector3(); this._v = new Vector3();
     this.seed = 991;
     this.last = null; this.frame = 0; this.platT = 0;
@@ -174,7 +202,74 @@ export class People {
       for (let j = 0; j < Math.ceil(Math.min(e.len, 200) / 50); j++) this.cells.get(k).push(i);
     });
     this.inset = new Float32Array(g.nx.length);
-    for (let n = 0; n < g.nx.length; n++) this.inset[n] = this.at[n].length > 1 ? Math.max(...this.at[n].map(i => g.edges[i].w)) / 2 + 1.5 : 0;
+    for (let n = 0; n < g.nx.length; n++) this.inset[n] = this.at[n].length > 1 ? Math.max(...this.at[n].map(i => g.edges[i].w)) / 2 + 2.5 : 0;
+  }
+
+  /** The crosswalks the road mesh paints at signalled intersections, with a kerb point at each end. */
+  _crosswalks() {
+    this.walks = new Map();
+    const roads = this.game.traffic?.roads, g = this.game.city.graph;
+    if (!roads) return;
+    for (const c of roads.crossings) {
+      const o = c.along(0, 0);
+      let node = -1, bd = Infinity;
+      for (let n = 0; n < g.nx.length; n++) {
+        if (roads.owner[n] < 0) continue;
+        const d = (g.nx[n] - o[0]) ** 2 + (g.nz[n] - o[1]) ** 2;
+        if (d < bd) { bd = d; node = n; }
+      }
+      const kerb = (lat, out) => {
+        for (let k = 1.1; k < 5; k += 0.6) {
+          const p = c.along(c.D + 1.4, lat + out * k);
+          if (this._paved(p[0], p[1])) return p;
+        }
+        return null;
+      };
+      const a = kerb(c.lo, -1), b = kerb(c.hi, 1);
+      if (!a || !b || node < 0) continue;
+      const walk = { a, b, node };
+      for (const p of [a, b]) {
+        const k = key(p[0], p[1]);
+        if (!this.walks.has(k)) this.walks.set(k, []);
+        this.walks.get(k).push(walk);
+      }
+    }
+  }
+
+  /** Head for a crosswalk whose kerb is within r metres along the pavement. */
+  _useWalk(p, r) {
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const list = this.walks.get(key(p.x + dx * r, p.z + dz * r));
+      if (!list) continue;
+      for (const w of list) for (let end = 0; end < 2; end++) {
+        const q = end ? w.b : w.a;
+        if (Math.hypot(q[0] - p.x, q[1] - p.z) > r || this._roadOn(p.x, p.z, q[0], q[1]) > 1) continue;
+        p.state = 'cross'; p.xw = w; p.end = end; p.leg = 0; p.t = 0; p.e = -1; p.crossing = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _cross(p, dt) {
+    const w = p.xw, from = p.end ? w.b : w.a, to = p.end ? w.a : w.b;
+    p.t += dt;
+    if (p.leg === 0) {
+      if (this._walkTo(p, from[0], from[1], p.speed, dt) < 0.2) { p.leg = 1; p.t = 0; }
+    } else if (p.leg === 1) {
+      const dx = to[0] - from[0], dz = to[1] - from[1];
+      p.amp *= Math.exp(-8 * dt);
+      p.yaw += wrap(Math.atan2(-dx, -dz) - p.yaw) * Math.min(1, dt * 5);
+      // go with the parallel traffic, at the start of its green
+      const s = this.game.city.signal(w.node, dx, dz);
+      if (s === 0 && p.t > 0.5) p.leg = 2;
+    } else if (this._walkTo(p, to[0], to[1], p.speed * 1.2, dt) < 0.2) {
+      p.cool = 12;
+      this._rejoin(p);
+      return;
+    }
+    const y = this.game.col?.floor(p.x, p.z, 0.6) ?? 0.12;
+    if (y > -0.4) p.y += (y - p.y) * Math.min(1, dt * 12);
   }
 
   /** Pavement point at arc length s of edge e, on side ±1. */
@@ -193,15 +288,36 @@ export class People {
     return out;
   }
 
-  /** Height of walkable pavement at a walk point, or null if it is water or behind a wall. */
+  /** Pavement, plaza or grass (y 0.12) - never the carriageway, water or indoors. */
+  _paved(x, z) {
+    const col = this.game.col;
+    if (!col) return true;
+    const y = col.floor(x, z, 0.6);
+    return y > 0.08 && y < 0.3;
+  }
+
+  /** Height of walkable pavement at a walk point, or null if it is road, water or behind a wall. */
   _ground(q) {
     const col = this.game.col;
     if (!col) return 0.12;
-    const y = col.floor(q.x, q.z, 1.1);
-    if (!(y > -0.4)) return null;
+    if (!this._paved(q.x, q.z)) return null;
+    const y = col.floor(q.x, q.z, 0.6);
     const dx = q.x - q.cx, dz = q.z - q.cz, d = Math.hypot(dx, dz);
     if (d > 0.1 && col.ray(q.cx, y + 1.2, q.cz, dx / d, 0, dz / d, d + 0.3) < d + 0.25) return null;
     return y;
+  }
+
+  /** How many metres of the straight walk a -> b are on the road. */
+  _roadOn(ax, az, bx, bz) {
+    const d = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(d / 1.5));
+    let off = 0;
+    for (let i = 1; i < n; i++) if (!this._paved(ax + (bx - ax) * i / n, az + (bz - az) * i / n)) off += d / n;
+    return off;
+  }
+
+  _crowded(x, z, r) {
+    for (const o of this.list) if (o.state && Math.abs(o.x - x) < r && Math.abs(o.z - z) < r && o.y < 2) return true;
+    return false;
   }
 
   _free() { for (const p of this.list) if (!p.state) return p; return null; }
@@ -212,7 +328,7 @@ export class People {
   }
 
   _reset(p, state) {
-    p.state = state; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null;
+    p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null;
     p.phase = this.rand() * 6.28;
     this._dress(p);
   }
@@ -233,7 +349,7 @@ export class People {
     const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
     if (d > 125 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
     const y = this._ground(q);
-    if (y === null) return;
+    if (y === null || this._crowded(q.x, q.z, 3.5)) return;
     const p = this._free();
     if (!p) return;
     this._reset(p, 'walk');
@@ -249,7 +365,7 @@ export class People {
       this.benches.instanceMatrix.needsUpdate = true;
     } else if (r < 0.17) {
       const o = this._free();
-      if (!o) return;
+      if (!o || !this._paved(p.x + q.dx * 0.95, p.z + q.dz * 0.95)) return;
       this._reset(o, 'chat');
       o.e = ei; o.side = side; o.s = s; o.dir = p.dir; o.speed = p.speed;
       o.x = p.x + q.dx * 0.95; o.z = p.z + q.dz * 0.95; o.y = y;
@@ -265,7 +381,7 @@ export class People {
     let p = this._free();
     if (!p) { p = this.list.find(p => p.state === 'walk'); if (!p) return; this.remove(p); }
     this._reset(p, 'angry');
-    p.x = x + hz * 1.7; p.z = z - hx * 1.7; p.y = 0.02; p.t = 4.5;
+    p.x = x + hz * 1.7; p.z = z - hx * 1.7; p.y = this.game.col?.floor(p.x, p.z, 0.6) ?? 0.02; p.t = 4.5;
     p.yaw = Math.atan2(hz, -hx);
     p.e = -1;
     this.game.audio?.shout?.(x, z);
@@ -281,30 +397,43 @@ export class People {
         const e = g.edges[i];
         for (let s = 0; s <= e.len; s += 10) for (let k = -1; k <= 1; k += 2) {
           const q = this._walkPoint(e, s, k, this._q), d = (q.x - p.x) ** 2 + (q.z - p.z) ** 2;
-          if (d < bd) { bd = d; best = i; bs = s; side = k; }
+          if (d < bd && this._paved(q.x, q.z)) { bd = d; best = i; bs = s; side = k; }
         }
       }
     }
     if (best < 0) return this.remove(p);
-    p.e = best; p.s = bs; p.side = side; p.state = 'walk'; p.pose = 0; p.speed = 1.3;
+    p.e = best; p.s = bs; p.side = side; p.state = 'walk'; p.ty = undefined; p.crossing = false; p.pose = 0; p.speed = 1.3;
   }
 
   _nextEdge(p) {
     const g = this.game.city.graph, e = g.edges[p.e], node = p.dir > 0 ? e.b : e.a;
+    const signed = (this.game.traffic?.roads?.owner[node] ?? -1) >= 0;
+    if (signed && p.cool <= 0 && this.rand() < 0.4 && this._useWalk(p, 12)) return;
     const list = this.at[node];
-    let ei = p.e;
-    if (list.length > 1) do ei = list[(this.rand() * list.length) | 0]; while (ei === p.e);
-    const n = g.edges[ei], dir = n.a === node ? 1 : -1;
-    const s = ei === p.e ? p.s : dir > 0 ? Math.min(this.inset[node], n.len * 0.4) : Math.max(n.len - this.inset[node], n.len * 0.6);
-    let side = 1, bd = Infinity;
-    for (let k = -1; k <= 1; k += 2) {
-      const q = this._walkPoint(n, s, k, this._q), d = Math.hypot(q.x - p.x, q.z - p.z);
-      if (d < bd) { bd = d; side = k; }
+    const here = this._walkPoint(e, p.s, p.side, this._q), ex = here.dx, ez = here.dz;
+    let count = 0, pick = -1, pickS = 0, pickSide = 1, pickRoad = 0;
+    for (const ei of list) {
+      if (ei === p.e) continue;
+      const n = g.edges[ei], dir = n.a === node ? 1 : -1;
+      const s = dir > 0 ? Math.min(this.inset[node], n.len * 0.45) : Math.max(n.len - this.inset[node], n.len * 0.55);
+      for (let side = -1; side <= 1; side += 2) {
+        const q = this._walkPoint(n, s, side, this._q), qx = q.x, qz = q.z;
+        if (this._ground(q) === null) continue;
+        const d = Math.hypot(qx - p.x, qz - p.z), road = this._roadOn(p.x, p.z, qx, qz);
+        if (d > 45 || (signed && road > 1)) continue;
+        if (road > 1) {
+          // only square across: along the street we are on, or straight over it
+          const c = Math.abs((qx - p.x) * ex + (qz - p.z) * ez) / d;
+          if (d > 32 || (c > 0.35 && c < 0.93)) continue;
+        }
+        const weight = road > 1 ? 0.5 : 1;
+        count += weight;
+        if (this.rand() * count < weight) { pick = ei; pickS = s; pickSide = side; pickRoad = road; }
+      }
     }
-    const q = this._walkPoint(n, s, side, this._q);
-    if (this._ground(q) === null) { p.dir = -p.dir; return; }
-    p.e = ei; p.dir = ei === p.e && list.length < 2 ? -p.dir : dir; p.s = s; p.side = side;
-    if (bd > 6 && g.sig[node]) { p.state = 'cross'; p.node = node; p.t = 0; }
+    if (pick < 0) { if (!signed || !this._useWalk(p, 14)) p.dir = -p.dir; return; }
+    p.e = pick; p.s = pickS; p.side = pickSide; p.dir = g.edges[pick].a === node ? 1 : -1;
+    p.crossing = pickRoad > 1;
   }
 
   _walkTo(p, x, z, speed, dt) {
@@ -326,21 +455,32 @@ export class People {
     let q = this._walkPoint(e, p.s, p.side, this._q);
     const off = Math.hypot(q.x - p.x, q.z - p.z);
     if (off < 0.5) {
+      p.crossing = false;
       p.s += p.dir * p.speed * dt;
       const inA = Math.min(this.inset[e.a], e.len * 0.4), inB = Math.min(this.inset[e.b], e.len * 0.4);
       if ((p.dir > 0 && p.s > e.len - inB) || (p.dir < 0 && p.s < inA)) { this._nextEdge(p); return; }
       q = this._walkPoint(e, p.s, p.side, this._q);
     }
     this._walkTo(p, q.x, q.z, off > 0.5 ? p.speed * 1.15 : p.speed * 1.02, dt);
+    p.cool -= dt;
+    // passing a crosswalk: sometimes use it
+    if (((this.frame + p.i) & 15) === 0 && p.cool <= 0 && off < 0.5 && this.rand() < 0.3 && this._useWalk(p, 3)) return;
     // staggered: follow the kerb height and turn back from water and walls
-    if (((this.frame + p.i) & 15) === 0) {
-      const ahead = this._walkPoint(e, Math.max(0, Math.min(e.len, p.s + p.dir * 2)), p.side, this._q);
-      if (this._ground(ahead) === null) p.dir = -p.dir;
-      const y = this.game.col?.floor(p.x, p.z, 1.1) ?? 0.12;
+    if (((this.frame + p.i) & 7) === 0) {
+      if (off < 0.5) {
+        const s = p.s + p.dir * 1.5;
+        const ahead = this._walkPoint(e, Math.max(0, Math.min(e.len, s)), p.side, this._q);
+        if (this._ground(ahead) === null) {
+          // an alley or driveway mouth may be stepped over; anything wider means turn back
+          const far = this._walkPoint(e, Math.max(0, Math.min(e.len, s + p.dir * 7)), p.side, this._q);
+          if (this._ground(far) === null) p.dir = -p.dir;
+        }
+      }
+      const y = this.game.col?.floor(p.x, p.z, 0.6) ?? 0.12;
       if (y > -0.4) p.ty = y;
     }
     if (p.ty !== undefined) p.y += (p.ty - p.y) * Math.min(1, dt * 12);
-    if (this.rand() < dt * 0.004) { p.state = 'phone'; p.t = 4 + this.rand() * 8; }
+    if (this.rand() < dt * 0.004 && !p.crossing && this._paved(p.x, p.z)) { p.state = 'phone'; p.t = 4 + this.rand() * 8; }
   }
 
   /** Jump clear of cars and a sprinting player; get knocked down if a car arrives anyway. */
@@ -385,16 +525,7 @@ export class People {
   _step(p, dt) {
     switch (p.state) {
       case 'walk': this._walk(p, dt); break;
-      case 'cross': {
-        const g = this.game.city.graph, e = g.edges[p.e], q = this._walkPoint(e, p.s, p.side, this._q);
-        const dx = q.x - p.x, dz = q.z - p.z;
-        p.t += dt;
-        p.amp *= Math.exp(-8 * dt);
-        p.yaw += wrap(Math.atan2(-dx, -dz) - p.yaw) * Math.min(1, dt * 5);
-        // cross with the parallel traffic
-        if ((this.game.city.signal(p.node, dx, dz) === 0 && p.t > 0.5) || p.t > 35) p.state = 'walk';
-        break;
-      }
+      case 'cross': this._cross(p, dt); break;
       case 'phone': p.pose = POSE.phone; p.amp = 0; if ((p.t -= dt) <= 0) { if (p.plat) p.state = 'pwait'; else p.state = 'walk'; p.pose = 0; } break;
       case 'chat':
         p.pose = POSE.talk; p.amp = 0; p.phase += dt * 3;

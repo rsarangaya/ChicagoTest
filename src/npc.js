@@ -62,7 +62,7 @@ export class Npc {
     for (let r = 0; r <= 24; r += 2) for (let k = 0; k < (r ? 12 : 1); k++) {
       const x = n.x + Math.cos(k / 12 * 6.283) * r, z = n.z + Math.sin(k / 12 * 6.283) * r;
       const y = col.floor(x, z, 1.2);
-      if (!(y > 0.05) || col.floor(x, z, 1000) > 3) continue; // pavement, open sky
+      if (!(y > 0.08 && y < 0.3) || col.floor(x, z, 1000) > 3) continue; // pavement, open sky
       this._p.set(x, y, z);
       if (col.push(this._p, 0.8, y + 0.4, y + 1.7)) continue;
       n.x = x; n.z = z; n.y = y;
@@ -83,6 +83,8 @@ export class Npc {
 
   interact(player) {
     if (this.talking) { this.close(); return true; }
+    // a bus standing with its doors open beside the player comes first
+    if ((this.game.traffic?.buses?.near?.doors ?? 0) > 0.9) return false;
     const n = this.near;
     if (!n || Math.hypot(n.x - player.pos.x, n.z - player.pos.z) > 2.8) return false;
     this.talking = n;

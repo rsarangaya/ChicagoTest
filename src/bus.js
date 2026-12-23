@@ -121,7 +121,11 @@ export class Buses {
       const d = edges[ri], lane = T.lanes(d) - 1, P = T.path(d, lane);
       since += P.len;
       if (since < 260 || P.len - P.t0 - P.t1 < 22) continue;
-      const s = Math.max(P.t0 + HALF + 2, P.len - P.t1 - HALF - 5);
+      // short of the stop line, never on a crosswalk or inside a junction
+      const line = T.stopLine(d), R = T.roads;
+      if (R.owner[T.startNode(d)] >= 0 && R.owner[T.startNode(d)] === R.owner[T.endNode(d)]) continue;
+      const s = Math.min(P.len - P.t1 - HALF - 5, line < 0 ? Infinity : P.len - line - HALF - 3);
+      if (s < P.t0 + HALF + 2) continue;
       const q = T.sample(P, s, { x: 0, z: 0, tx: 0, tz: 0 });
       const curb = T.graph.edges[d >> 1].w / 2 - T.laneOffset(d, lane) + 2.2;
       stops.push({ ri, s, x: q.x - q.tz * curb, z: q.z + q.tx * curb, hx: q.tx, hz: q.tz });

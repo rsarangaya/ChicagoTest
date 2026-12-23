@@ -17,11 +17,10 @@ const raw = zlib.gunzipSync(fs.readFileSync(new URL('../public/city.bin', import
 const map = decode(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
 const col = new Collision();
 for (const t of map.tiles) col.addTile(meshTile(t, map).col);
-const offset = Float32Array.from(map.graph.nx, (x, i) => ((Math.round(x / 150) + Math.round(map.graph.nz[i] / 150)) & 1) * 6);
 
 export function makeGame() {
   const game = { scene: new Scene(), camera: new PerspectiveCamera(), col, time: 0, dt: 0, paused: false, vehicles: { list: [] } };
-  game.city = { graph: map.graph, loop: map.loop, _offset: offset, game, signal: City.prototype.signal };
+  game.city = { graph: map.graph, loop: map.loop, _offset: null, game, signal: City.prototype.signal };
   game.player = { pos: new Vector3(120, 0.12, 60), vel: new Vector3(), yaw: 0, mode: 'foot', stamina: 3, hits: 0, hitBy() { this.hits++; } };
   game.player.focus = game.player.pos;
   game.camera.position.set(120, 4, 70);
@@ -32,6 +31,9 @@ export function makeGame() {
 function traffic() {
   console.log('--- traffic, 5 minutes ---');
   const game = makeGame(), tr = new Traffic(game), dt = 1 / 30;
+  game.city._offset = tr.roads.offsets;
+  let inBox = 0, ran = 0, atLine = 0;
+  const lines = new Map();
   const spots = [[120, 60], [-450, 600], [-200, 1100]];
   game.player.pos.y = 30; // out of the road, so nothing waits for the player
   let speedSum = 0, speedN = 0, stoppedLong = 0, overlapFrames = 0, worstOverlap = 0, offLane = 0, bad = 0, total = 0, worst = 0, knockedOverlaps = 0;
@@ -44,6 +46,13 @@ function traffic() {
     const t0 = performance.now();
     tr.update(dt);
     const el = performance.now() - t0;
+    // stopping at signals: never past the painted line, never on an edge inside a junction
+    if (f % 15 === 0) for (const c of tr.cars) {
+      if (!c.active || c.knocked || c.v > 0.05) continue;
+      const e = map.graph.edges[c.d >> 1], R = tr.roads;
+      if (!c.conn && c.blocker === -1 && R.owner[e.a] >= 0 && R.owner[e.a] === R.owner[e.b]) inBox++;
+      if (c.atLight) { const d = tr._toLine(c); atLine++; if (d < -1.6) ran++; }
+    }
     if (f > 60) { times.push(el); total += el; worst = Math.max(worst, el); }
     if (f % 30) continue;
     const cars = tr.cars.filter(c => c.active);
@@ -73,6 +82,8 @@ function traffic() {
   const active = tr.cars.slice(0, CARS).filter(c => c.active).length;
   times.sort((a, b) => a - b);
   check(bad === 0, 'no NaN');
+  check(atLine > 100 && ran / atLine < 0.02, 'cars stop at the painted line', `${ran} of ${atLine} waiting samples over it`);
+  check(inBox < atLine * 0.02, 'no stopping inside a junction', `${inBox} samples`);
   check(active > 90, 'cars alive', `${active}/${CARS}, buses ${tr.buses.count} on ${tr.buses.routes.length} routes`);
   check(worstOverlap <= 6, 'no pile-ups', `samples with a pair closer than 1.5 m: ${overlapFrames}/${frames / 30}, worst ${worstOverlap} pairs, longest-lived pair ${Math.max(0, ...stuck.values())} s`);
   check(speedSum / speedN > 3.5, 'traffic flows', `mean speed ${(speedSum / speedN).toFixed(2)} m/s, car-seconds waiting over 45 s: ${stoppedLong}`);
@@ -183,6 +194,7 @@ function crowd() {
     exit() { this.current = null; P.vehicle = null; P.mode = 'foot'; },
   };
   game.traffic = new Traffic(game);
+  game.city._offset = game.traffic.roads.offsets;
   game.people = new People(game);
   game.train = new Train(game);
   game.missions = new Missions(game);
@@ -213,6 +225,15 @@ function crowd() {
   }
   check(road / walkers < 0.04, 'walkers stay off the road', `${road} of ${walkers} walkers on the carriageway`);
   check(close / walkers < 0.05, 'no crowd clumps', `${close} of ${walkers} walkers with more than 5 neighbours in 4 m`);
+  // signalled crossings happen on the painted crosswalks
+  let over = 0, off = 0;
+  for (const p of game.people.list) {
+    if (p.state !== 'cross' || p.leg !== 2) continue;
+    const { a, b } = p.xw, dx = b[0] - a[0], dz = b[1] - a[1];
+    over++;
+    if (Math.abs((p.x - a[0]) * dz - (p.z - a[1]) * dx) / Math.hypot(dx, dz) > 1.5) off++;
+  }
+  check(game.people.walks.size > 20 && off === 0, 'pedestrians cross on the painted crosswalks', `${over} crossing now, ${off} off the paint`);
   const M = game.missions, G = map.graph, problems = [];
   for (const m of M.list) for (const p of [m.start, ...m.points]) {
     M._snap(p);

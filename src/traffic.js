@@ -3,6 +3,7 @@
 import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, Vector3, Color } from 'three/webgpu';
 import * as body from './body.js';
 import { Buses } from './bus.js';
+import { prepareRoads } from './city.worker.js';
 
 export const CARS = 140;
 // body.js convention: forward is -Z at yaw 0, so forward = (-sin yaw, -cos yaw).
@@ -46,7 +47,7 @@ function makeCar() {
     active: false, type: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
     p: new Float32Array(8), x: 0, z: 0, hx: 0, hz: 1, v: 0, a: 0, vx: 0, vz: 0, spin: 0, age: 0, pace: 1, color: 0,
     gap: 1e3, waited: 0, blocker: -1, hold: -1, turnV: 20, turnDot: 1, turnSide: 0, honkT: 0, dwell: 0,
-    route: null, ri: 0, stops: null, nearPlayer: false, lookT: 0,
+    route: null, ri: 0, stops: null, atLight: 0,
   };
 }
 
@@ -61,6 +62,10 @@ export class Traffic {
     this._color = new Color();
     this._rand = 12345;
     this._buildGraph(g);
+    // The same intersection grouping and stop-line offsets the worker paints with. Only the pole placement needs
+    // the tiles, so empty ones are enough here.
+    const empty = { layers: [[], [], [], [], [], []], buildings: [] };
+    this.roads = prepareRoads({ graph: g, NX: 7, NZ: 10, TILE: 512, X0: -1792, Z0: -2560, lLines: [], tiles: new Array(70).fill(empty) });
     this.buses = new Buses(game, this);
     const nb = this.buses.count;
     this.cars = [];
@@ -386,6 +391,49 @@ export class Traffic {
     return true;
   }
 
+  /** Painted stop line of directed edge d: metres from its end node, or -1 if it has none. */
+  stopLine(d) {
+    const t = this.roads.trims.get((d >> 1) * 2 + (d & 1 ? 0 : 1));
+    return t === undefined ? -1 : t - 1;
+  }
+
+  /** Metres from the front bumper to the next stop line on the route; sets this._appr to its edge. */
+  _toLine(c) {
+    const nose = c.half + 0.25;
+    if (c.conn) {
+      const T = this.stopLine(c.next);
+      if (T < 0) return Infinity;
+      const Q = this.path(c.next, c.nlane);
+      this._appr = c.next; this._apprLane = c.nlane;
+      return c.clen - c.u + Q.len - Q.t0 - T - nose;
+    }
+    const P = this.path(c.d, c.lane), T = this.stopLine(c.d);
+    if (T >= 0) { this._appr = c.d; this._apprLane = c.lane; return P.len - c.s - T - nose; }
+    if (c.next < 0) return Infinity;
+    // a very short approach: its line lies back on the edge before it
+    const T2 = this.stopLine(c.next);
+    if (T2 < 0) return Infinity;
+    const Q = this.path(c.next, c.nlane);
+    if (T2 <= Q.len) return Infinity;
+    this._appr = c.next; this._apprLane = c.nlane;
+    return P.len - c.s + Q.len - T2 - nose;
+  }
+
+  /** Is a stopped car sitting where this one would come out of the junction? */
+  _boxBlocked(c, from) {
+    const h = this.hash, cs = h.cell, pt = this._pt2;
+    for (let k = from; k < from + 18; k += 3.5) {
+      const q = this.ahead(c, k, pt);
+      for (let ix = Math.floor((q.x - 3) / cs); ix <= Math.floor((q.x + 3) / cs); ix++)
+        for (let iz = Math.floor((q.z - 3) / cs); iz <= Math.floor((q.z + 3) / cs); iz++)
+          for (let id = h.head[h.key(ix, iz)]; id >= 0; id = h.next[id]) {
+            const o = this._ent(id);
+            if (o !== c && o.v < 0.7 && o.hx * c.hx + o.hz * c.hz > 0.4 && (o.x - q.x) ** 2 + (o.z - q.z) ** 2 < 7) return true;
+          }
+    }
+    return false;
+  }
+
   _drive(c, i, dt, player, near) {
     const g = this.graph;
     const e = g.edges[c.d >> 1];
@@ -401,22 +449,24 @@ export class Traffic {
     if (!c.conn) {
       if (c.turnV < target) target = Math.min(target, Math.sqrt(c.turnV * c.turnV + 4.4 * Math.max(0, rest)));
       const node = this.endNode(c.d);
-      if (this.deg[node] > 2) {
+      // unsignalled junctions take turns; signalled ones are ruled by their stop lines below
+      if (this.deg[node] > 2 && this.roads.owner[node] < 0) {
         const reach = c.v * c.v / 6 + 5;
         const toLine = rest - c.half - 0.3;
-        if (toLine < reach && c.hold !== node) {
-          let stop = false;
-          if (g.sig[node] && toLine > -1.5) {
-            const t = this.sample(P, P.len - P.t1, this._pt2);
-            const state = this.game.city.signal(node, t.tx, t.tz);
-            if (state === 2 || (state === 1 && toLine > c.v * c.v / 9)) stop = true;
-          }
-          if (!stop && !this._tryEnter(c, node, rest)) stop = true;
-          if (stop) { gap = Math.min(gap, Math.max(0, toLine)); c.atLight = g.sig[node]; }
-          else c.atLight = 0;
-        }
+        if (toLine < reach && c.hold !== node && !this._tryEnter(c, node, rest)) gap = Math.min(gap, Math.max(0, toLine));
       }
     } else target = Math.min(target, c.turnV);
+
+    const line = this._toLine(c);
+    c.atLight = 0;
+    if (line > -1.5 && line < c.v * c.v / 6 + 8) {
+      const d = this._appr, A = this.path(d, this._apprLane), t = this.sample(A, A.len - A.t1, this._pt2);
+      const state = this.game.city.signal(this.endNode(d), t.tx, t.tz);
+      if (state === 2 || (state === 1 && line > c.v * c.v / 9) || (c.waited < 25 && line < c.v * c.v / 8 + 4 && this._boxBlocked(c, line + c.half + 8))) {
+        gap = Math.min(gap, Math.max(0, line));
+        c.atLight = 1;
+      }
+    }
 
     if (c.stops) gap = Math.min(gap, this.buses.stopGap(c, i, dt));
 
