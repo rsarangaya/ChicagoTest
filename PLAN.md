@@ -1,0 +1,74 @@
+# Chicago: plan
+
+Third-person open-world browser game on a true-scale (1:1), low-poly downtown Chicago. Desktop only.
+Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
+
+## Rules (from the owner)
+- Performance and fast loading first, but never cut a corner the player can see or feel.
+- One runtime dependency (three.js, `three/webgpu` + `three/tsl`). No texture, model or sound files: generate in code.
+- WebGPU first, automatic WebGL2 fallback, `powerPreference: 'high-performance'`.
+- Merge static scenery, instance repeats. No per-frame allocations. Heavy work in a worker.
+- Loading bar; start when the area around the spawn is ready, stream the rest in nearest-first.
+- Always third person: on foot, driving, sailing, flying.
+- Movement must be clean and smooth, like Deadlock.
+- Report real FPS, draw calls and load time before calling anything done.
+
+## Phases
+1. **Downtown (now):** map, on-foot movement, car / boat / helicopter, traffic, pedestrians, L train, landmarks, first missions.
+2. **Action:** police and chases, combat if wanted, more missions.
+3. **Depth:** Lower Wacker and other stacked streets, opening bridges, stations.
+4. **Whole city:** more tile files streamed around the player.
+
+## World
+- Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
+- Playable box x -1792..1792, z -2560..2560, 7 x 10 tiles of 512 m. Player is kept 10 m inside it.
+- Road y=0, sidewalk/grass y=0.12, bridge underside y=-0.9, water surface `WATER_Y=-5`, L deck 5.6..6.6.
+- `tools/fetch.py` -> `tools/build_map.py` -> `public/city.bin` (gzip of little-endian int16). The "write" section of
+  build_map.py is the format's source of truth. 0.1 m units, 0.4 m in the far ring. Rings: first point absolute, then deltas.
+  Order: header; per tile (z outer, x inner): buildings, 6 ground layers (road, walk, grass, sand, rail, bridge underside),
+  shore lines, bridge railing lines, trees; then graph nodes, edges, L loop, L track lines, far land, far buildings.
+- Building style byte: 0 plain (roof, steel), 1 masonry, 2 glass, 3 dark steel grid, 4 concrete bands, 5 vertical piers.
+- Map data licence is ODbL: "© OpenStreetMap contributors, Overture Maps Foundation" must stay visible in the pause menu.
+
+## Files and interfaces (one owner each; do not edit another owner's file)
+| File | Owner | Exports |
+|---|---|---|
+| tools/*.py, public/city.bin, src/landmarks.js | MAP | `addLandmarks(scene)` |
+| index.html, vite.config.js, src/main.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
+| src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js | MOVE | below |
+| src/traffic.js, src/people.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
+
+`game` is one plain object created in main.js: `{scene, camera, renderer, city, col, input, cam, player, vehicles, traffic, people, train, missions, hud, audio, time, dt, paused}`.
+Every system is `new X(game)` with `update(dt)`. dt is clamped to 0.05. Update order: input, player, vehicles, traffic, people, train, missions, camera, hud, audio, render, `input.endFrame()`.
+
+- **Collision** (`game.col`), zero allocation:
+  - `floor(x, z, yMax)` -> highest walkable surface y <= yMax, or -Infinity (over water)
+  - `push(p, r, y0, y1)` -> moves p.x/p.z out of walls overlapping the [y0,y1] range; returns true on hit and sets `col.nx, col.nz` (unit normal)
+  - `ray(ox,oy,oz, dx,dy,dz, max)` -> hit distance or max (walls, floors, roofs)
+- **City** (`game.city`): `graph = {nx, nz: Float32Array, sig: Uint8Array, edges:[{a,b,cls,oneway,w,pts:Float32Array(x,z..),len}], out:[[edgeIndex*2 + (reversed?1:0)...] per node]}`; cls index: motorway, trunk, primary, secondary, tertiary, residential, unclassified, living_street. `loop: Float32Array(x,z..)`. `signal(node, dirx, dirz)` -> 0 green, 1 yellow, 2 red (time based, N-S and E-W alternate).
+- **Input:** `down(code)`, `hit(code)` (this frame only), `mx, my` (mouse delta), `wheel`, gamepad merged into `moveX, moveY` (-1..1).
+- **Player:** `pos` (feet, Vector3), `vel`, `yaw`, `mode: 'foot'|'car'|'boat'|'heli'`, `vehicle`, `stamina` 0..3, `teleport(x,z)`, `focus` (Vector3 used by camera, shadows, streaming).
+- **Vehicles:** `list` of `{type, pos, vel, yaw, speed, occupied}`, `spawn(type,x,z,yaw,color)`, `nearest(pos,r)`, `enter(v)`, `exit()`. Car geometry comes from `body.js: carGeometry()`, person from `personGeometry()`; LIFE reuses both in instanced meshes.
+- **Traffic:** `takeNearest(pos, r)` -> `{x,z,yaw,color}` and removes that car (MOVE turns it into a drivable one), `obstacles(x,z,r,fn)`; `player.hitBy(vx,vz)` knocks the player over.
+- **HUD:** `prompt(text|null)`, `toast(text)`, `setMission({title, line, time}|null)`.
+
+## Look
+Stylized low-poly, late-afternoon sun from the south-west (elevation ~38 deg), warm light, cool shadows, light lake haze.
+One city material for all static geometry; facades drawn in the shader from wall-space UVs already scaled to whole bays and floors
+(no cut-off windows), windows fade to their average tone with distance (no shimmer). Shop-front ground floor. Sky-coloured
+glass reflections. Roof boxes and Chicago water tanks. Near dynamic shadow map (140 m) + a whole-city shadow map drawn only when tiles arrive,
+joined through `material.receivedShadowNode`.
+
+## Movement targets
+**On foot (Deadlock-like):** run 7 m/s, sprint ramps to 10.5 after 0.6 s of moving; ground accel reaches speed in ~0.12 s, stops in ~0.1 s, no ice.
+Camera-relative strafing, body turns toward travel. Jump apex 1.5 m, gravity 24 (30 falling), 0.1 s coyote, 0.12 s buffer. Air control steers without killing momentum.
+Double jump, dash (Shift, 0.22 s burst at ~19 m/s, any direction, ground or air) each use one of 3 stamina pips (1 back per 2.2 s).
+Slide (Ctrl/C while fast): low friction, keeps dash speed, jump out of it keeps momentum (dash-jump and slide-jump are the skill moves).
+Wall jump. Mantle ledges up to 2.4 m above feet. Swim; Space near the river wall climbs out. Falls never kill.
+**Camera:** over the right shoulder, mouse look has zero smoothing; only position lag is eased (exponential, framerate independent). Pulls in at once for walls, eases back out. FOV widens with speed. No jitter at 30, 60, 144 Hz.
+**Car:** arcade grip with handbrake drift, 0-100 km/h in ~5 s, ~190 km/h top, body roll/pitch, steering eases with speed, chase camera that swings behind but yields to the mouse.
+**Boat:** planing hull, drift, bob, wake. **Helicopter:** W/S pitch, A/D yaw, Q/E strafe, Space/Ctrl up/down, self-levelling, lands on roofs.
+F enters/exits anything, including traffic cars.
+
+## Budgets (desktop, 1080p)
+60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.
