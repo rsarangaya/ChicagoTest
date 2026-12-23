@@ -19,6 +19,16 @@ Updated 2026-12-23. Phase 1, downtown.
 | Stations matched to real photos | MAP | done; remaining differences in docs/stations.md |
 | Trains and buses matched to real photos | LIFE | done, live |
 
+## Whole city (phase 4)
+| Piece | Owner | State |
+|---|---|---|
+| 4a Region files for all of Chicago | MAP | started |
+| 4a Streaming, detail rings, neighbourhood look | WORLD | started |
+| 4b Traffic, people, signs, city map everywhere | LIFE | started |
+| 4b Movement across regions, vehicles, fast travel | MOVE | started |
+| 4c All CTA lines and stations | MAP + LIFE | after 4a |
+| 4d Landmarks outside downtown | MAP | after 4a |
+
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.
 - CTA Red and Blue line subways need an underground level (phase 3).

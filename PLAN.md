@@ -115,5 +115,39 @@ mipmaps, drawn at load. All signs instanced: at most 3 extra draw calls for stre
 mezzanine, transfer bridge, stair positions by street corner, railings, windbreaks, real name signs. Facts and sources go in `docs/stations.md` before modelling.
 Where the real station is closed or being rebuilt, model its last open form and say so.
 
+## Phase 4: the whole city
+All of Chicago inside the city limits at 1:1 (O'Hare to Hegewisch), streamed around the player. Downtown must stay at least as good and as fast as it is now.
+
+**4a. Streaming core (MAP, WORLD)**
+- **Regions** of 2048 m, index rx=floor(x/2048), rz=floor(z/2048), each 4 x 4 tiles of 512 m (tiles now aligned to multiples of 512). Every region that touches the
+  city limits is playable (Overture `divisions` gives the boundary); beyond that only the far ring.
+- `public/city/r_<rx>_<rz>.json` = `[base64 gzip int16, {names, edges}]`, same sections and order as city.json but coordinates relative to the region's north-west corner (0.1 m).
+  Items belong to the region holding their centre; graph edges to the region holding their midpoint. Graph nodes are joined across regions by exact world position in 0.1 m units.
+- `public/city/index.json` = `{version, regions:[[rx,rz,bytes]], bounds, boundary}`. `public/city/far.json` = whole-city coarse layer at 4 m units: water, parks, major roads,
+  rail lines and every building >= 25 m, for the skyline and the city map. `city.json` goes away.
+- **Rings:** full detail within ~700 m; simplified (no markings, props, garages, roof detail) to ~2 km; far layer beyond. Hysteresis, no popping that a player would notice, haze covers the hand-over.
+- Load order: spawn tiles, view direction, then outward; prefetch ahead by velocity (helicopter 70 m/s must never outrun loading). Unload beyond ~3.5 km, freeing GPU and collision memory.
+  Never fall through unloaded ground: hold or slow the player until collision exists.
+- Uploads are spread over frames: no frame over 4 ms of streaming work.
+- **Neighbourhood look:** Chicago's houses, not downtown blocks: gable, hip and flat roofs by footprint and height; bungalows, two-flats and three-flats with stoops, brick courtyard blocks,
+  garages on alleys, corner shops on arterials, warehouses in industrial areas, parkway trees, wooden utility poles in alleys.
+
+**4b. Life everywhere (LIFE, MOVE)**
+- Traffic, people, signals, street signs and pedestrians work in any region through a graph that gains and loses regions at run time.
+- City map (M) for the whole city with zoom and pan; click a station or landmark already visited to fast travel. Vehicles parked across the city, boats in harbours, helicopters at a few pads.
+- Missions stay downtown first; then one per side of the city.
+
+**4c. CTA everywhere**
+- All eight lines on their real tracks with every station (about 145), by type (elevated, embankment, expressway median, street level), distinct designs where the real ones are distinctive.
+- Red and Blue subway sections: trains run through tunnels between portals; underground stations come with the underground level (phase 3).
+- Main bus routes on the arterial grid.
+
+**4d. Landmarks outside downtown**
+Wrigley Field, United Center, Rate Field, Soldier Field and Museum Campus, Museum of Science and Industry, Garfield Park Conservatory, Lincoln Park Zoo, University of Chicago,
+Pullman, Humboldt Park, Uptown and Aragon, Logan Square column, Chinatown gate, Midway and O'Hare terminals and runways, Calumet bridges, Chicago Skyway, harbours and beaches.
+
+**Budgets:** first playable no slower than today, <= 250 draw calls, <= 3 M triangles in view, JS heap + buffers <= 1 GB, <= 60 MB repo data, median region <= 350 KB gzipped.
+Expressways, embankments and hills are at street level for now.
+
 ## Budgets (desktop, 1080p)
 60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.
