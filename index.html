@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chicago</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e141b; font: 14px system-ui, sans-serif; color: #eef2f6; }
+  #game { display: block; width: 100%; height: 100%; }
+  #loading, #pause { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #loading { background: linear-gradient(#1c2c40, #0e141b 70%); z-index: 20; }
+  h1 { margin: 0 0 18px; font-size: 44px; letter-spacing: .3em; font-weight: 800; padding-left: .3em; }
+  #track { width: min(340px, 70vw); height: 5px; background: #ffffff1f; border-radius: 3px; overflow: hidden; }
+  #bar { height: 100%; width: 4%; background: #f2b661; transition: width .2s; }
+  #loadtext { margin-top: 12px; opacity: .7; }
+  #pause { background: #0b1017b3; z-index: 10; cursor: pointer; }
+  #pause[hidden], #stats[hidden] { display: none; }
+  .panel { text-align: center; max-width: 560px; max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 12px 20px; line-height: 1.7; }
+  @media (max-height: 700px) { .panel { line-height: 1.45; font-size: 13px; } .panel h1 { margin-bottom: 8px; font-size: 34px; } }
+  #pause-hint { font-size: 18px; color: #f2b661; margin-bottom: 14px; }
+  .keys { opacity: .8; }
+  .credit { margin-top: 18px; font-size: 12px; opacity: .6; }
+  #gpu-note { margin-top: 16px; padding: 10px 14px; border: 1px solid #f2b66166; border-radius: 6px; font-size: 13px; line-height: 1.5; cursor: default; }
+  #gpu-note button { margin-left: 10px; font: inherit; color: inherit; background: #ffffff1a; border: 0; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+  #stats { position: fixed; top: 8px; left: 8px; z-index: 15; margin: 0; padding: 8px 10px; background: #000a; border-radius: 4px; font: 12px ui-monospace, monospace; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="loading"><h1>CHICAGO</h1><div id="track"><div id="bar"></div></div><div id="loadtext">Starting</div></div>
+<canvas id="game"></canvas>
+<div id="pause" hidden><div class="panel">
+  <h1 id="pause-title">Paused</h1>
+  <div id="pause-hint">Click to resume</div>
+  <div class="keys">
+    WASD move &middot; mouse look &middot; Space jump &middot; Shift dash &middot; Ctrl / C slide<br>
+    F enter or leave a vehicle &middot; Esc pause &middot; F3 statistics
+  </div>
+  <div class="credit">Map data &copy; OpenStreetMap contributors, Overture Maps Foundation</div>
+</div></div>
+<pre id="stats" hidden></pre>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

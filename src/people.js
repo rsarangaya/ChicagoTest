@@ -1,0 +1,567 @@
+// Pedestrians: one instanced draw, limbs animated in the vertex shader from body.js pivots.
+// States: walk, wait at crossing, chat, sit, phone, run, knocked, angry driver, and on the CTA: wait, board, ride, leave.
+import {
+  Mesh, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
+  InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
+} from 'three/webgpu';
+import {
+  attribute, positionGeometry, normalGeometry, vec3, float, uniformArray, cos, sin, max, select, varying, transformNormalToView,
+} from 'three/tsl';
+import { personGeometry, PIVOTS } from './body.js';
+import { boxes, instanced } from './bus.js';
+import { putMatrix, addInteract } from './traffic.js';
+import { Npc } from './npc.js';
+
+export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
+export const CROWD = 176;
+const SHIRTS = [0xd9534a, 0x3f6fb5, 0xe8e2d4, 0x2f8f6b, 0xe0a33a, 0x8a5aa8, 0x333a45, 0xc4633f, 0x6fa8c7, 0xb8324f, 0xf1c9a0, 0x59724a];
+const PANTS = [0x2b3650, 0x23262b, 0x6b5a45, 0x3d4a5c, 0x8d8a82, 0x4a3326];
+const SKIN = [0xf0c4a0, 0xd9a07a, 0xb97a52, 0x8d5634, 0x66402a, 0xe8b490];
+const HAIR = [0x1d1512, 0x3a2617, 0x6b4423, 0xb58a4a, 0x8c8c8c, 0x7a2e1c, 0x111111];
+const HIP = 0.95, FLOOR = 7.6;
+
+/** Person geometry with `limb` = (part, colour slot) so clothes can be recoloured per instance. */
+function crowdGeometry() {
+  const src = personGeometry({ skin: 0xff0000, shirt: 0x00ff00, pants: 0x0000ff, hair: 0xffff00, shoe: 0xff00ff, trim: 0x00ffff });
+  const col = src.getAttribute('color').array, part = src.getAttribute('part').array, n = part.length;
+  const limb = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const r = col[i * 3] > 0.5, g = col[i * 3 + 1] > 0.5, b = col[i * 3 + 2] > 0.5;
+    limb[i * 2] = part[i];
+    limb[i * 2 + 1] = r && !g && !b ? 0 : !r && g && !b ? 1 : !r && !g && b ? 2 : r && g ? 3 : 4;
+  }
+  const geo = new InstancedBufferGeometry();
+  geo.setIndex(src.getIndex());
+  geo.setAttribute('position', src.getAttribute('position'));
+  geo.setAttribute('normal', src.getAttribute('normal'));
+  geo.setAttribute('limb', new BufferAttribute(limb, 2));
+  return geo;
+}
+
+function crowdMaterial() {
+  const limb = attribute('limb', 'vec2'), inst = attribute('inst', 'vec4'), anim = attribute('anim', 'vec4');
+  const part = limb.x.add(0.5).floor(), slot = limb.y;
+  const is = v => part.equal(v);
+  const right = is(5).or(is(6)).or(is(9)).or(is(10)).or(is(12));
+  const isUA = is(3).or(is(5)), isFA = is(4).or(is(6)), isTh = is(7).or(is(9));
+  const isSh = is(8).or(is(10)).or(is(11)).or(is(12)), isHead = is(2);
+  const phase = anim.x, amp = anim.y, pose = anim.z, lie = anim.w;
+  const P = v => pose.greaterThan(v - 0.5).and(pose.lessThan(v + 0.5));
+  const sitting = P(POSE.sit), phone = P(POSE.phone), talk = P(POSE.talk), shout = P(POSE.shout);
+  const off = select(right, float(Math.PI), float(0)), ph = phase.add(off);
+  const walkAmp = select(pose.lessThan(0.5), amp, float(0));
+
+  const aTh = select(sitting, float(1.5), sin(ph).mul(walkAmp).mul(0.62));
+  const aSh = select(sitting, float(-1.5), max(float(0), cos(ph)).mul(walkAmp).mul(-1.15).sub(walkAmp.mul(0.08)));
+  let aUA = sin(ph).mul(walkAmp).mul(-0.55);
+  aUA = select(sitting, float(0.35), aUA);
+  aUA = select(phone.and(right), float(0.4), aUA);
+  aUA = select(talk.and(right), sin(phase.mul(1.3)).mul(0.3).add(0.55), aUA);
+  aUA = select(shout, sin(phase.add(off)).mul(0.35).add(2.5), aUA);
+  let aFA = walkAmp.mul(0.7).add(0.18);
+  aFA = select(sitting, float(0.75), aFA);
+  aFA = select(phone.and(right), float(1.7), aFA);
+  aFA = select(talk.and(right), sin(phase.mul(1.9)).mul(0.4).add(1.2), aFA);
+  aFA = select(shout, float(0.6), aFA);
+  const aHead = select(phone, float(-0.4), select(talk, sin(phase.mul(0.9)).mul(0.08), float(0)));
+
+  const own = select(isUA, aUA, select(isFA, aFA, select(isTh, aTh, select(isSh, aSh, select(isHead, aHead, float(0))))));
+  const parent = select(isFA, aUA, select(isSh, aTh, float(0)));
+  const pivots = uniformArray(PIVOTS.map(p => new Vector3(...p)), 'vec3');
+  const idx = part.toInt();
+  const pivot1 = pivots.element(select(is(11).or(is(12)), idx.sub(3), idx));
+  const pivot2 = pivots.element(select(isFA, idx.sub(1), select(right, float(9), float(7)).toInt()));
+
+  const rot = (p, pivot, a) => {
+    const q = p.sub(pivot), c = cos(a), s = sin(a);
+    return vec3(q.x, q.y.mul(c).sub(q.z.mul(s)), q.y.mul(s).add(q.z.mul(c))).add(pivot);
+  };
+  const turn = p => {
+    const c = cos(inst.w), s = sin(inst.w);
+    return vec3(p.x.mul(c).add(p.z.mul(s)), p.y, p.z.mul(c).sub(p.x.mul(s)));
+  };
+  const zero = vec3(0, 0, 0), ground = vec3(0, 0.12, 0);
+  const size = attribute('size', 'float');
+  let p = rot(rot(positionGeometry, pivot1, own), pivot2, parent);
+  p = rot(p, ground, lie);
+  const position = turn(p.mul(size)).add(inst.xyz);
+  let n = rot(rot(normalGeometry, zero, own), zero, parent);
+  n = turn(rot(n, zero, lie));
+
+  const m = new MeshLambertNodeMaterial();
+  m.positionNode = position;
+  m.normalNode = transformNormalToView(varying(n)).normalize();
+  const s = varying(slot);
+  m.colorNode = select(s.lessThan(0.5), attribute('cSkin', 'vec3'),
+    select(s.lessThan(1.5), attribute('cShirt', 'vec3'),
+      select(s.lessThan(2.5), attribute('cPants', 'vec3'),
+        select(s.lessThan(3.5), attribute('cHair', 'vec3'), vec3(0.12, 0.1, 0.09)))));
+  return m;
+}
+
+/** An instanced crowd of `count` people. set() places one, colour() dresses one, flush() uploads. */
+export class Figures {
+  constructor(scene, count) {
+    const geo = this.geometry = crowdGeometry();
+    geo.instanceCount = count;
+    const dyn = n => { const a = new InstancedBufferAttribute(new Float32Array(count * n), n); a.setUsage(DynamicDrawUsage); return a; };
+    this.inst = dyn(4); this.anim = dyn(4);
+    geo.setAttribute('inst', this.inst);
+    geo.setAttribute('anim', this.anim);
+    // one buffer for all colours and the size: stays within the 8 vertex buffer limit
+    this.look = new InstancedInterleavedBuffer(new Float32Array(count * 13), 13);
+    ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => geo.setAttribute(n, new InterleavedBufferAttribute(this.look, 3, i * 3)));
+    geo.setAttribute('size', new InterleavedBufferAttribute(this.look, 1, 12));
+    this.mesh = new Mesh(geo, crowdMaterial());
+    this.mesh.frustumCulled = false; this.mesh.castShadow = true; this.mesh.receiveShadow = true;
+    scene?.add(this.mesh);
+    this._c = new Color();
+  }
+  colour(i, skin, shirt, pants, hair, size = 1) {
+    const a = this.look.array, o = i * 13;
+    for (const [k, hex] of [skin, shirt, pants, hair].entries()) { this._c.setHex(hex); a[o + k * 3] = this._c.r; a[o + k * 3 + 1] = this._c.g; a[o + k * 3 + 2] = this._c.b; }
+    a[o + 12] = size;
+    this.look.needsUpdate = true;
+  }
+  /** yaw uses the body.js convention (forward = -z at 0). */
+  set(i, x, y, z, yaw, phase, amp, pose, lie) {
+    const a = this.inst.array, b = this.anim.array, o = i * 4;
+    a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = yaw;
+    b[o] = phase; b[o + 1] = amp; b[o + 2] = pose; b[o + 3] = lie;
+  }
+  hide(i) { this.inst.array[i * 4 + 1] = -500; }
+  flush() { this.inst.needsUpdate = true; this.anim.needsUpdate = true; }
+}
+
+const wrap = a => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
+const key = (x, z) => (Math.floor(x / 64) + 512) * 4096 + Math.floor(z / 64) + 512;
+
+export class People {
+  constructor(game) {
+    this.game = game;
+    this.figures = new Figures(game.scene, CROWD);
+    this.list = [];
+    for (let i = 0; i < CROWD; i++) {
+      this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
+        e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, plat: null, leg: 0, buddy: null });
+      this.figures.hide(i);
+    }
+    const bench = boxes([
+      [0, 0.45, 0, 1.6, 0.07, 0.45, 0x6b4a32], [0, 0.82, 0.24, 1.6, 0.35, 0.06, 0x6b4a32],
+      [-0.7, 0.22, 0, 0.08, 0.45, 0.42, 0x2a2e31], [0.7, 0.22, 0, 0.08, 0.45, 0.42, 0x2a2e31],
+    ]);
+    this.benches = instanced(game.scene, bench, CROWD);
+    this._graph();
+    this._p = new Vector3(); this._q = { x: 0, z: 0, nx: 0, nz: 0 }; this._dir = new Vector3(); this._v = new Vector3();
+    this.seed = 991;
+    this.last = null; this.frame = 0; this.platT = 0;
+    this.doorSeen = new Set();
+    this.npc = game.npc = new Npc(game, this);
+  }
+
+  rand() { this.seed = (this.seed * 16807) % 2147483647; return (this.seed - 1) / 2147483646; }
+  pick(a) { return a[(this.rand() * a.length) | 0]; }
+
+  _graph() {
+    const g = this.game.city.graph;
+    this.at = Array.from({ length: g.nx.length }, () => []);
+    this.cells = new Map();
+    g.edges.forEach((e, i) => {
+      if (e.cls === 0 || e.cls === 1 || e.len < 8) return; // no pavements on motorways
+      this.at[e.a].push(i); this.at[e.b].push(i);
+      const m = (e.pts.length >> 2) << 1, k = key(e.pts[m], e.pts[m + 1]);
+      if (!this.cells.has(k)) this.cells.set(k, []);
+      for (let j = 0; j < Math.ceil(Math.min(e.len, 200) / 50); j++) this.cells.get(k).push(i);
+    });
+    this.inset = new Float32Array(g.nx.length);
+    for (let n = 0; n < g.nx.length; n++) this.inset[n] = this.at[n].length > 1 ? Math.max(...this.at[n].map(i => g.edges[i].w)) / 2 + 1.5 : 0;
+  }
+
+  /** Pavement point at arc length s of edge e, on side ±1. */
+  _walkPoint(e, s, side, out) {
+    const p = e.pts;
+    let i = 0, rest = s, l = 0;
+    for (;;) {
+      l = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
+      if (rest <= l || i + 4 >= p.length) break;
+      rest -= l; i += 2;
+    }
+    const dx = (p[i + 2] - p[i]) / (l || 1), dz = (p[i + 3] - p[i + 1]) / (l || 1), off = side * (e.w / 2 + 1.8);
+    out.cx = p[i] + dx * rest; out.cz = p[i + 1] + dz * rest;
+    out.x = out.cx - dz * off; out.z = out.cz + dx * off;
+    out.dx = dx; out.dz = dz;
+    return out;
+  }
+
+  /** Height of walkable pavement at a walk point, or null if it is water or behind a wall. */
+  _ground(q) {
+    const col = this.game.col;
+    if (!col) return 0.12;
+    const y = col.floor(q.x, q.z, 1.1);
+    if (!(y > -0.4)) return null;
+    const dx = q.x - q.cx, dz = q.z - q.cz, d = Math.hypot(dx, dz);
+    if (d > 0.1 && col.ray(q.cx, y + 1.2, q.cz, dx / d, 0, dz / d, d + 0.3) < d + 0.25) return null;
+    return y;
+  }
+
+  _free() { for (const p of this.list) if (!p.state) return p; return null; }
+
+  _dress(p) {
+    p.size = 0.92 + this.rand() * 0.14;
+    this.figures.colour(p.i, this.pick(SKIN), this.pick(SHIRTS), this.pick(PANTS), this.pick(HAIR), p.size);
+  }
+
+  _reset(p, state) {
+    p.state = state; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null;
+    p.phase = this.rand() * 6.28;
+    this._dress(p);
+  }
+
+  remove(p) {
+    if (p.state === 'sit') { this.benches.instanceMatrix.array.fill(0, p.i * 16, p.i * 16 + 16); this.benches.instanceMatrix.needsUpdate = true; }
+    p.state = null;
+    this.figures.hide(p.i);
+  }
+
+  _spawnStreet(fx, fz, cx, cz, anywhere) {
+    const rx = fx + (this.rand() - 0.5) * 240, rz = fz + (this.rand() - 0.5) * 240;
+    const list = this.cells.get(key(rx, rz));
+    if (!list) return;
+    const ei = list[(this.rand() * list.length) | 0], g = this.game.city.graph, e = g.edges[ei];
+    const s = this.rand() * e.len, side = this.rand() < 0.5 ? -1 : 1;
+    const q = this._walkPoint(e, s, side, this._q);
+    const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
+    if (d > 125 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
+    const y = this._ground(q);
+    if (y === null) return;
+    const p = this._free();
+    if (!p) return;
+    this._reset(p, 'walk');
+    p.e = ei; p.side = side; p.s = s; p.dir = this.rand() < 0.5 ? -1 : 1;
+    p.x = q.x; p.z = q.z; p.y = y; p.speed = 1.1 + this.rand() * 0.7;
+    p.yaw = Math.atan2(-q.dx * p.dir, -q.dz * p.dir);
+    const r = this.rand();
+    if (r < 0.05) { p.state = 'phone'; p.t = 5 + this.rand() * 12; }
+    else if (r < 0.1) {
+      p.state = 'sit';
+      p.yaw = Math.atan2((q.x - q.cx), (q.z - q.cz)); // facing the street
+      putMatrix(this.benches.instanceMatrix.array, p.i, p.x, p.y, p.z, Math.sin(p.yaw), Math.cos(p.yaw));
+      this.benches.instanceMatrix.needsUpdate = true;
+    } else if (r < 0.17) {
+      const o = this._free();
+      if (!o) return;
+      this._reset(o, 'chat');
+      o.e = ei; o.side = side; o.s = s; o.dir = p.dir; o.speed = p.speed;
+      o.x = p.x + q.dx * 0.95; o.z = p.z + q.dz * 0.95; o.y = y;
+      p.state = 'chat';
+      p.yaw = Math.atan2(-q.dx, -q.dz); o.yaw = Math.atan2(q.dx, q.dz);
+      p.buddy = o; o.buddy = p;
+      p.t = o.t = 8 + this.rand() * 25;
+    }
+  }
+
+  /** The driver of a car the player just took: gets out, shouts, then walks off. */
+  driverOut(x, z, hx, hz) {
+    let p = this._free();
+    if (!p) { p = this.list.find(p => p.state === 'walk'); if (!p) return; this.remove(p); }
+    this._reset(p, 'angry');
+    p.x = x + hz * 1.7; p.z = z - hx * 1.7; p.y = 0.02; p.t = 4.5;
+    p.yaw = Math.atan2(hz, -hx);
+    p.e = -1;
+    this.game.audio?.shout?.(x, z);
+    this.game.hud?.toast?.(this.pick(['Driver: Hey! That is my car!', 'Driver: Are you kidding me?', 'Driver: I just washed that!', 'Driver: Somebody stop them!']));
+  }
+
+  _rejoin(p) {
+    // nearest pavement to carry on walking from
+    const g = this.game.city.graph;
+    let best = -1, bd = Infinity, bs = 0, side = 1;
+    for (let dx = -64; dx <= 64; dx += 64) for (let dz = -64; dz <= 64; dz += 64) {
+      for (const i of this.cells.get(key(p.x + dx, p.z + dz)) ?? []) {
+        const e = g.edges[i];
+        for (let s = 0; s <= e.len; s += 10) for (let k = -1; k <= 1; k += 2) {
+          const q = this._walkPoint(e, s, k, this._q), d = (q.x - p.x) ** 2 + (q.z - p.z) ** 2;
+          if (d < bd) { bd = d; best = i; bs = s; side = k; }
+        }
+      }
+    }
+    if (best < 0) return this.remove(p);
+    p.e = best; p.s = bs; p.side = side; p.state = 'walk'; p.pose = 0; p.speed = 1.3;
+  }
+
+  _nextEdge(p) {
+    const g = this.game.city.graph, e = g.edges[p.e], node = p.dir > 0 ? e.b : e.a;
+    const list = this.at[node];
+    let ei = p.e;
+    if (list.length > 1) do ei = list[(this.rand() * list.length) | 0]; while (ei === p.e);
+    const n = g.edges[ei], dir = n.a === node ? 1 : -1;
+    const s = ei === p.e ? p.s : dir > 0 ? Math.min(this.inset[node], n.len * 0.4) : Math.max(n.len - this.inset[node], n.len * 0.6);
+    let side = 1, bd = Infinity;
+    for (let k = -1; k <= 1; k += 2) {
+      const q = this._walkPoint(n, s, k, this._q), d = Math.hypot(q.x - p.x, q.z - p.z);
+      if (d < bd) { bd = d; side = k; }
+    }
+    const q = this._walkPoint(n, s, side, this._q);
+    if (this._ground(q) === null) { p.dir = -p.dir; return; }
+    p.e = ei; p.dir = ei === p.e && list.length < 2 ? -p.dir : dir; p.s = s; p.side = side;
+    if (bd > 6 && g.sig[node]) { p.state = 'cross'; p.node = node; p.t = 0; }
+  }
+
+  _walkTo(p, x, z, speed, dt) {
+    const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz);
+    const step = Math.min(d, speed * dt);
+    if (d > 1e-3) {
+      p.x += dx / d * step; p.z += dz / d * step;
+      if (d > 0.05) p.yaw += wrap(Math.atan2(-dx, -dz) - p.yaw) * Math.min(1, dt * 8);
+    }
+    p.amp += (Math.min(1.15, speed * 0.55) - p.amp) * Math.min(1, dt * 8);
+    // stride length grows with speed so feet match the ground
+    p.phase += step / (0.55 + speed * 0.16) * Math.PI;
+    p.pose = 0;
+    return d - step;
+  }
+
+  _walk(p, dt) {
+    const g = this.game.city.graph, e = g.edges[p.e];
+    let q = this._walkPoint(e, p.s, p.side, this._q);
+    const off = Math.hypot(q.x - p.x, q.z - p.z);
+    if (off < 0.5) {
+      p.s += p.dir * p.speed * dt;
+      const inA = Math.min(this.inset[e.a], e.len * 0.4), inB = Math.min(this.inset[e.b], e.len * 0.4);
+      if ((p.dir > 0 && p.s > e.len - inB) || (p.dir < 0 && p.s < inA)) { this._nextEdge(p); return; }
+      q = this._walkPoint(e, p.s, p.side, this._q);
+    }
+    this._walkTo(p, q.x, q.z, off > 0.5 ? p.speed * 1.15 : p.speed * 1.02, dt);
+    // staggered: follow the kerb height and turn back from water and walls
+    if (((this.frame + p.i) & 15) === 0) {
+      const ahead = this._walkPoint(e, Math.max(0, Math.min(e.len, p.s + p.dir * 2)), p.side, this._q);
+      if (this._ground(ahead) === null) p.dir = -p.dir;
+      const y = this.game.col?.floor(p.x, p.z, 1.1) ?? 0.12;
+      if (y > -0.4) p.ty = y;
+    }
+    if (p.ty !== undefined) p.y += (p.ty - p.y) * Math.min(1, dt * 12);
+    if (this.rand() < dt * 0.004) { p.state = 'phone'; p.t = 4 + this.rand() * 8; }
+  }
+
+  /** Jump clear of cars and a sprinting player; get knocked down if a car arrives anyway. */
+  _danger(p) {
+    if (p.y > 2 || p.state === 'knocked') return;
+    const tr = this.game.traffic, P = this.game.player;
+    let ax = 0, az = 0, hit = 0, hvx = 0, hvz = 0;
+    const test = (x, z, vx, vz, reach) => {
+      const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz), v = Math.hypot(vx, vz);
+      if (v < 2.5) return;
+      if (d < reach * 0.55) { hit = v; hvx = vx; hvz = vz; return; }
+      const along = (dx * vx + dz * vz) / v, lat = (dz * vx - dx * vz) / v;
+      if (along > 0 && along < 2 + v * 0.6 && Math.abs(lat) < reach) { const s = Math.sign(lat || 1); ax = -vz / v * s; az = vx / v * s; }
+    };
+    if (tr?.hash) {
+      const h = tr.hash, cs = h.cell;
+      for (let ix = Math.floor((p.x - 10) / cs); ix <= Math.floor((p.x + 10) / cs); ix++)
+        for (let iz = Math.floor((p.z - 10) / cs); iz <= Math.floor((p.z + 10) / cs); iz++)
+          for (let id = h.head[h.key(ix, iz)]; id >= 0; id = h.next[id]) {
+            if (id >= tr.total) continue;
+            const c = tr.cars[id];
+            if (c.active) test(c.x, c.z, c.vx, c.vz, c.half + 0.2);
+          }
+    }
+    if (P) {
+      const v = P.mode === 'car' ? P.vehicle : null;
+      if (v) test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6);
+      else if (P.mode === 'foot' && Math.abs(P.pos.y - p.y) < 1.5 && Math.hypot(P.vel.x, P.vel.z) > 8) {
+        const dx = p.x - P.pos.x, dz = p.z - P.pos.z, d = Math.hypot(dx, dz);
+        if (d < 2.2 && dx * P.vel.x + dz * P.vel.z > 0) { ax = dx / (d || 1); az = dz / (d || 1); }
+      }
+    }
+    if (p.state === 'sit') this.benches.instanceMatrix.needsUpdate = true;
+    if (hit) {
+      p.state = 'knocked'; p.t = 0; p.vx = hvx * 0.6; p.vz = hvz * 0.6; p.vy = 3;
+      p.yaw = Math.atan2(-hvx, -hvz) + Math.PI;
+    } else if ((ax || az) && p.state !== 'run') {
+      p.state = 'run'; p.t = 0.8; p.vx = ax * 5; p.vz = az * 5; p.vy = 3.2;
+    }
+  }
+
+  _step(p, dt) {
+    switch (p.state) {
+      case 'walk': this._walk(p, dt); break;
+      case 'cross': {
+        const g = this.game.city.graph, e = g.edges[p.e], q = this._walkPoint(e, p.s, p.side, this._q);
+        const dx = q.x - p.x, dz = q.z - p.z;
+        p.t += dt;
+        p.amp *= Math.exp(-8 * dt);
+        p.yaw += wrap(Math.atan2(-dx, -dz) - p.yaw) * Math.min(1, dt * 5);
+        // cross with the parallel traffic
+        if ((this.game.city.signal(p.node, dx, dz) === 0 && p.t > 0.5) || p.t > 35) p.state = 'walk';
+        break;
+      }
+      case 'phone': p.pose = POSE.phone; p.amp = 0; if ((p.t -= dt) <= 0) { if (p.plat) p.state = 'pwait'; else p.state = 'walk'; p.pose = 0; } break;
+      case 'chat':
+        p.pose = POSE.talk; p.amp = 0; p.phase += dt * 3;
+        if ((p.t -= dt) <= 0) { p.state = 'walk'; p.pose = 0; }
+        break;
+      case 'sit': p.pose = POSE.sit; p.amp = 0; break;
+      case 'angry':
+        p.pose = POSE.shout; p.phase += dt * 11;
+        if ((p.t -= dt) <= 0) this._rejoin(p);
+        break;
+      case 'run':
+        p.t -= dt;
+        p.x += p.vx * dt; p.z += p.vz * dt;
+        this._p.set(p.x, p.y, p.z);
+        if (this.game.col?.push(this._p, 0.3, p.y + 0.4, p.y + 1.6)) { p.x = this._p.x; p.z = this._p.z; }
+        p.vy -= 16 * dt;
+        p.y = Math.max(p.ty ?? 0.12, p.y + p.vy * dt);
+        p.yaw += wrap(Math.atan2(-p.vx, -p.vz) - p.yaw) * Math.min(1, dt * 14);
+        p.amp = 1.15; p.pose = 0; p.phase += dt * 13;
+        p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt);
+        if (p.t <= 0) { if (p.e < 0) this._rejoin(p); else p.state = 'walk'; }
+        break;
+      case 'knocked': {
+        p.t += dt;
+        const drag = Math.exp(-3 * dt);
+        p.x += p.vx * dt; p.z += p.vz * dt; p.vx *= drag; p.vz *= drag;
+        p.vy -= 16 * dt;
+        p.y = Math.max(p.y > 0.05 ? 0.02 : p.y, p.y + p.vy * dt);
+        p.lie = p.t < 2.6 ? Math.min(1.5, p.t * 6) : Math.max(0, 1.5 - (p.t - 2.6) * 1.8);
+        p.amp = 0.3 * Math.max(0, 1 - p.t); p.pose = 0;
+        if (p.t > 3.6) { p.lie = 0; if (p.e < 0 || p.plat) this._rejoin(p); else p.state = 'walk'; }
+        break;
+      }
+      case 'pwait':
+        p.amp *= Math.exp(-6 * dt);
+        if (this.rand() < dt * 0.05) { p.state = 'phone'; p.t = 4 + this.rand() * 6; }
+        break;
+      case 'board': {
+        const t = p.train;
+        if (!t.active || (!t.atStop && p.leg === 0)) { p.state = 'pwait'; break; }
+        const d = this.game.train.local(p.car, p.leg ? p.u : t.side * 2.1, p.v, FLOOR, this._v);
+        if (this._walkTo(p, d.x, d.z, p.leg ? 1.8 : 2.2, dt) < 0.15) {
+          if (p.leg === 0) { p.leg = 1; p.u = t.side * 0.75; }
+          else { p.state = 'ride'; p.u = (this.rand() < 0.5 ? -1 : 1) * (this.rand() < 0.6 ? 0.95 : 0.3); p.v += (this.rand() - 0.5) * 2.4; }
+        }
+        break;
+      }
+      case 'ride': {
+        if (!p.train.active) { this.remove(p); break; }
+        const c = p.car, d = this.game.train.local(c, p.u, p.v, FLOOR, this._v);
+        const sit = Math.abs(p.u) > 0.6 && (Math.abs(p.v) < 2.2 || Math.abs(p.v) > 4.8);
+        p.x = d.x; p.z = d.z; p.y = FLOOR; p.amp = 0;
+        p.pose = sit ? POSE.sit : 0;
+        // seated riders face across the car, standing ones along it
+        p.yaw = Math.atan2(-c.hx, -c.hz) + (sit ? Math.sign(p.u) * Math.PI / 2 : 0);
+        break;
+      }
+      case 'leave':
+        p.t -= dt;
+        if (p.leg === 0) { if (this._walkTo(p, p.tx, p.tz, 1.7, dt) < 0.15) { p.leg = 1; p.tx += p.vx; p.tz += p.vz; } }
+        else if (this._walkTo(p, p.tx, p.tz, 1.5, dt) < 0.15) p.t = Math.min(p.t, 0);
+        if (p.t <= 0) this.remove(p);
+        break;
+    }
+  }
+
+  /** Riders, waiting passengers and boarding around the stations near the player. */
+  _stations(dt, fx, fz) {
+    const train = this.game.train;
+    if (!train?.trains) return;
+    if ((this.platT -= dt) <= 0) {
+      this.platT = 0.4;
+      for (const st of train.stations) {
+        if (Math.hypot(st.x - fx, st.z - fz) > 170) continue;
+        for (const plat of st.platforms) {
+          let n = 0, total = 0;
+          for (const p of this.list) { if (p.plat) { total++; if (p.plat === plat) n++; } }
+          if (n >= 7 || total >= 30) continue;
+          const p = this._free();
+          if (!p) return;
+          this._reset(p, 'pwait');
+          p.plat = plat; p.e = -1;
+          const along = (this.rand() - 0.5) * 52, out = 0.3 + this.rand() * 0.8;
+          // platforms sit to the right of their track
+          p.x = plat.x + plat.dirx * along - plat.dirz * out; p.z = plat.z + plat.dirz * along + plat.dirx * out; p.y = FLOOR;
+          p.yaw = Math.atan2(-plat.dirz, plat.dirx);
+        }
+      }
+      // some passengers already aboard trains that come near
+      for (const t of train.trains) {
+        if (!t.active || Math.hypot(t.cars[1].x - fx, t.cars[1].z - fz) > 160) continue;
+        let n = 0, total = 0;
+        for (const p of this.list) if (p.state === 'ride') { total++; if (p.train === t) n++; }
+        if (n >= 8 || total >= 30) continue;
+        const p = this._free();
+        if (!p) break;
+        this._reset(p, 'ride');
+        p.train = t; p.car = t.cars[(this.rand() * t.cars.length) | 0]; p.e = -1;
+        p.u = (this.rand() < 0.5 ? -1 : 1) * 0.95; p.v = (this.rand() - 0.5) * 12;
+        if (Math.abs(Math.abs(p.v) - 3.6) < 1) p.v *= 0.5;
+      }
+    }
+    for (const t of train.trains) {
+      if (!t.active || !t.atStop?.platform || t.open < 0.9) { if (!t.atStop) this.doorSeen.delete(t.id); continue; }
+      const plat = t.atStop.platform;
+      if (this.doorSeen.has(t.id) || Math.hypot(plat.x - fx, plat.z - fz) > 170) continue;
+      this.doorSeen.add(t.id);
+      // some get off ...
+      for (const p of this.list) {
+        if (p.state !== 'ride' || p.train !== t || this.rand() > 0.35) continue;
+        const v = (this.rand() < 0.5 ? -1 : 1) * 3.6, d = train.local(p.car, t.side * 2.6, v, FLOOR, this._v);
+        p.state = 'leave'; p.tx = d.x; p.tz = d.z; p.leg = 0; p.t = 9;
+        const way = this.rand() < 0.5 ? -1 : 1;
+        p.vx = plat.dirx * way * 9; p.vz = plat.dirz * way * 9;
+        const at = train.local(p.car, t.side * 0.5, v, FLOOR, this._v);
+        p.x = at.x; p.z = at.z; p.pose = 0; p.plat = plat;
+      }
+      // ... and those waiting here get on
+      for (const p of this.list) {
+        if ((p.state !== 'pwait' && !(p.state === 'phone' && p.plat)) || p.plat !== plat) continue;
+        let bd = Infinity;
+        for (const c of t.cars) for (let k = -1; k <= 1; k += 2) {
+          const d = train.local(c, t.side * 2.1, k * 3.6, FLOOR, this._v), dist = (d.x - p.x) ** 2 + (d.z - p.z) ** 2;
+          if (dist < bd) { bd = dist; p.car = c; p.v = k * 3.6 + (this.rand() - 0.5) * 0.5; }
+        }
+        if (bd < 14 * 14) { p.state = 'board'; p.train = t; p.leg = 0; p.pose = 0; p.plat = null; }
+      }
+    }
+  }
+
+  update(dt) {
+    if (!(dt > 0)) return;
+    const game = this.game, focus = game.player?.focus ?? game.player?.pos;
+    if (!focus) return;
+    this.frame++;
+    const fx = focus.x, fz = focus.z;
+    let cx = 0, cz = 0;
+    if (game.camera) { game.camera.getWorldDirection(this._dir); const l = Math.hypot(this._dir.x, this._dir.z) || 1; cx = this._dir.x / l; cz = this._dir.z / l; }
+    let fill = false;
+    if (!this.last) { this.last = new Vector3(fx, 0, fz); fill = true; }
+    else if (Math.hypot(fx - this.last.x, fz - this.last.z) > 80) {
+      fill = true;
+      for (const p of this.list) if (p.state && Math.hypot(p.x - fx, p.z - fz) > 130) this.remove(p);
+    }
+    this.last.set(fx, 0, fz);
+    let street = 0;
+    for (const p of this.list) if (p.state && !p.plat && p.state !== 'ride') street++;
+    for (let tries = fill ? 900 : 4; tries > 0 && street < 135; tries--) {
+      const before = this._free();
+      this._spawnStreet(fx, fz, cx, cz, fill);
+      if (before?.state) street++;
+    }
+    this._stations(dt, fx, fz);
+    const f = this.figures;
+    for (let i = 0; i < CROWD; i++) {
+      const p = this.list[i];
+      if (!p.state) continue;
+      if (((this.frame + i) & 31) === 0 && Math.hypot(p.x - fx, p.z - fz) > (p.state === 'ride' ? 220 : 160)) { this.remove(p); continue; }
+      if (p.state !== 'ride' && ((this.frame + i) & 1) === 0) this._danger(p);
+      this._step(p, dt);
+      if (!p.state) continue;
+      f.set(i, p.x, p.y - (p.pose === POSE.sit ? (HIP - 0.5) * p.size : 0) + (p.amp > 0.1 && !p.lie ? Math.abs(Math.cos(p.phase)) * 0.045 * p.amp : 0),
+        p.z, p.yaw, p.phase, p.amp, p.pose, p.lie);
+    }
+    f.flush();
+    this.npc.update(dt);
+  }
+}
+
+export { addInteract };

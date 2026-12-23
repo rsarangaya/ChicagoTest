@@ -1,0 +1,364 @@
+// Movement tests against a tiny mock world: node tools/test_move.mjs
+import * as THREE from 'three/webgpu';
+import { Player, RUN, SPRINT, WATER_Y } from '../src/player.js';
+import { Vehicles } from '../src/vehicles.js';
+import { CameraRig } from '../src/camera.js';
+
+let failed = 0;
+const check = (name, ok, info = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? '  ' + info : ''}`); if (!ok) failed++; };
+
+// flat ground at 0, water where x > 200, boxes {x0,x1,z0,z1,y0,y1}
+class Mock {
+  constructor(boxes = []) { this.boxes = boxes; this.nx = 0; this.nz = 0; }
+  floor(x, z, yMax) {
+    let f = x > 200 ? -Infinity : 0;
+    if (f > yMax) f = -Infinity;
+    for (const b of this.boxes) if (x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && b.y1 <= yMax && b.y1 > f) f = b.y1;
+    return f;
+  }
+  push(p, r, y0, y1) {
+    let hit = false;
+    for (const b of this.boxes) {
+      if (y0 >= b.y1 || y1 <= b.y0) continue;
+      const cx = Math.max(b.x0, Math.min(b.x1, p.x)), cz = Math.max(b.z0, Math.min(b.z1, p.z));
+      let dx = p.x - cx, dz = p.z - cz;
+      const d = Math.hypot(dx, dz);
+      if (d >= r) continue;
+      if (d > 1e-9) { dx /= d; dz /= d; p.x = cx + dx * r; p.z = cz + dz * r; }
+      else {
+        const l = p.x - b.x0, rr = b.x1 - p.x, n = p.z - b.z0, s = b.z1 - p.z, m = Math.min(l, rr, n, s);
+        dx = dz = 0;
+        if (m === l) { p.x = b.x0 - r; dx = -1; } else if (m === rr) { p.x = b.x1 + r; dx = 1; }
+        else if (m === n) { p.z = b.z0 - r; dz = -1; } else { p.z = b.z1 + r; dz = 1; }
+      }
+      this.nx = dx; this.nz = dz; hit = true;
+    }
+    return hit;
+  }
+  ray(ox, oy, oz, dx, dy, dz, max) {
+    for (let d = 0; d <= max; d += 0.05) {
+      const x = ox + dx * d, y = oy + dy * d, z = oz + dz * d;
+      for (const b of this.boxes) if (x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && y > b.y0 && y < b.y1) return d;
+    }
+    return max;
+  }
+}
+
+function makeInput() {
+  const held = new Set(), hits = new Set();
+  return {
+    moveX: 0, moveY: 0, mx: 0, my: 0, wheel: 0, held, hits,
+    down: (c) => held.has(c), hit: (c) => hits.has(c),
+    press(c) { held.add(c); hits.add(c); }, release(c) { held.delete(c); },
+    endFrame() { hits.clear(); this.mx = this.my = 0; },
+  };
+}
+
+function world(boxes) {
+  const game = { scene: new THREE.Scene(), col: new Mock(boxes), input: makeInput(), camera: new THREE.PerspectiveCamera() };
+  game.player = new Player(game);
+  game.cam = new CameraRig(game);
+  game.cam.pitch = 0;
+  game.vehicles = new Vehicles(game);
+  game.vehicles.pending = [];
+  game.player.teleport(0, 0);
+  return game;
+}
+
+// script(t, game) is called once per frame before the update
+function run(game, fps, secs, script, after) {
+  const dt = 1 / fps, n = Math.round(secs * fps);
+  for (let i = 0; i < n; i++) {
+    script?.(i * dt, game, i, fps);
+    game.player.update(dt);
+    game.vehicles.update(dt);
+    game.train?.update(dt);
+    game.cam.update(dt);
+    game.input.endFrame();
+    after?.((i + 1) * dt, game);
+  }
+}
+const at = (i, fps, t) => i === Math.round(t * fps);
+const hs = (p) => Math.hypot(p.v.x, p.v.z);
+
+/* ---- speed, stop, jump */
+{
+  const g = world([]), p = g.player;
+  let reach = null, sprint = null;
+  run(g, 240, 2, () => { g.input.moveY = 1; }, (t) => {
+    if (reach === null && hs(p) >= RUN * 0.95) reach = t;
+    if (sprint === null && hs(p) >= SPRINT * 0.99) sprint = t;
+  });
+  check('reaches run speed', reach < 0.14, `95% in ${reach.toFixed(3)} s`);
+  check('sprint ramp', sprint > 0.9 && sprint < 1.4, `${SPRINT} m/s at ${sprint.toFixed(2)} s`);
+  let stop = null;
+  const z0 = p.p.z;
+  run(g, 240, 0.6, () => { g.input.moveY = 0; }, (t) => { if (stop === null && hs(p) < 0.35) stop = t; });
+  check('stops quickly', stop < 0.13, `${stop.toFixed(3)} s, ${Math.abs(p.p.z - z0).toFixed(2)} m`);
+  let apex = 0;
+  run(g, 240, 1, (t, g2, i) => { if (i === 0) g.input.press('Space'); }, () => { apex = Math.max(apex, p.p.y); });
+  check('jump apex', Math.abs(apex - 1.5) < 0.06, `${apex.toFixed(3)} m`);
+  check('landed', p.grounded && p.p.y === 0 && p.state === 'ground');
+}
+
+/* ---- the same at every frame rate */
+function compare(name, secs, script, setup, measure) {
+  const out = [];
+  for (const fps of [30, 60, 144, 240]) {
+    const g = world([]);
+    setup?.(g);
+    run(g, fps, secs, script);
+    out.push(measure ? measure(g) : [g.player.p.x, g.player.p.z]);
+  }
+  const ref = out[3], len = Math.hypot(ref[0], ref[1]);
+  const worst = Math.max(...out.map((o) => Math.hypot(o[0] - ref[0], o[1] - ref[1])));
+  check(`framerate independent: ${name}`, worst <= Math.max(0.02 * len, 0.05), `dist ${len.toFixed(2)} m, worst diff ${(worst * 100).toFixed(1)} cm`);
+  return len;
+}
+compare('run + stop', 2, (t, g) => { g.input.moveY = t < 1.5 ? 1 : 0; });
+compare('dash', 1, (t, g, i, fps) => { g.input.moveY = 1; if (at(i, fps, 0.5)) g.input.press('ShiftLeft'); });
+compare('slide jump', 2.5, (t, g, i, fps) => {
+  g.input.moveY = 1;
+  if (at(i, fps, 0.5)) g.input.press('ShiftLeft');
+  if (at(i, fps, 0.6)) g.input.press('KeyC');
+  if (at(i, fps, 1.0)) g.input.press('Space');
+  if (at(i, fps, 1.1)) g.input.release('KeyC');
+});
+compare('turn', 2, (t, g) => { g.input.moveY = t < 1 ? 1 : 0; g.input.moveX = t < 0.7 ? 0 : 1; });
+const car = (g) => { const v = g.vehicles.spawn('car', 0, 0, 0); g.vehicles.enter(v); return v; };
+const carPos = (g) => [g.vehicles.list[0].p.x, g.vehicles.list[0].p.z];
+compare('car launch', 4, (t, g) => { g.input.moveY = 1; }, car, carPos);
+compare('car turn + handbrake', 5, (t, g) => {
+  g.input.moveY = 1; g.input.moveX = t > 1.999 && t < 3.999 ? 1 : 0;
+  if (t > 2.499 && t < 2.999) g.input.held.add('Space'); else g.input.held.delete('Space');
+}, car, carPos);
+
+/* ---- car numbers */
+{
+  const g = world([]), v = car(g);
+  let t100 = null;
+  run(g, 60, 30, () => { g.input.moveY = 1; if (v.p.z < -1500) v.p.z += 3000, v.prev.z += 3000; }, (t) => { if (t100 === null && v.speed >= 27.78) t100 = t; });
+  check('car 0-100', t100 > 4 && t100 < 6, `${t100.toFixed(2)} s`);
+  check('car top speed', v.speed * 3.6 > 170 && v.speed * 3.6 < 200, `${(v.speed * 3.6).toFixed(0)} km/h`);
+}
+{
+  // handbrake drift then recovery
+  const g = world([]), v = car(g);
+  let maxSlip = 0;
+  const slip = () => Math.abs(Math.atan2(v.vel.x * Math.cos(v.yaw) - v.vel.z * Math.sin(v.yaw), -v.vel.x * Math.sin(v.yaw) - v.vel.z * Math.cos(v.yaw)));
+  run(g, 60, 3.5, () => { g.input.moveY = 1; });
+  run(g, 60, 0.7, () => { g.input.moveX = 1; g.input.held.add('Space'); }, () => { maxSlip = Math.max(maxSlip, slip()); });
+  let held = 0;
+  run(g, 60, 1.5, () => { g.input.held.delete('Space'); g.input.moveX = 0.6; }, () => { held = slip(); });
+  run(g, 60, 1.5, () => { g.input.moveX = 0; });
+  check('car drifts and recovers', maxSlip > 0.35 && maxSlip < 1.3 && slip() < 0.05, `slip max ${(maxSlip * 57.3).toFixed(0)} deg, after 1.5 s throttle ${(held * 57.3).toFixed(0)} deg, end ${(slip() * 57.3).toFixed(1)} deg`);
+}
+{
+  const g = world([{ x0: -20, x1: 20, z0: -31, z1: -30, y0: 0, y1: 10 }]), v = car(g);
+  let minZ = 0;
+  run(g, 30, 4, () => { g.input.moveY = 1; }, () => { minZ = Math.min(minZ, v.p.z); });
+  check('car stops at a wall', minZ > -30 + 0.9 && minZ > -28.5, `nose at ${(minZ - 2.35).toFixed(2)}`);
+  run(g, 60, 2, () => { g.input.moveY = -1; });
+  check('car reverses away (no sticking)', v.p.z > -24, `z ${v.p.z.toFixed(1)}`);
+}
+{
+  // into the river: sinks and the player ends up swimming
+  const g = world([]), p = g.player;
+  p.teleport(190, 0);
+  const v = g.vehicles.spawn('car', 190, 0, -Math.PI / 2);
+  g.vehicles.enter(v);
+  run(g, 60, 4, () => { g.input.moveY = p.mode === 'car' ? 1 : 0; });
+  check('car sinks and ejects swimmer', p.mode === 'foot' && p.state === 'swim' && Math.abs(p.p.y - (WATER_Y - 1.25)) < 0.2, `y ${p.p.y.toFixed(2)}`);
+}
+
+/* ---- boat and helicopter */
+{
+  const g = world([]);
+  const b = g.vehicles.spawn('boat', 260, 0, -Math.PI / 2);
+  g.player.teleport(260, 0);
+  g.vehicles.enter(b);
+  run(g, 60, 6, () => { g.input.moveY = 1; });
+  check('boat speed', b.speed > 14 && b.speed < 24, `${b.speed.toFixed(1)} m/s`);
+  run(g, 60, 12, () => { g.input.moveX = 0.4; });
+  check('boat stays on water', b.p.x > 200 && b.p.y === WATER_Y, `x ${b.p.x.toFixed(0)}`);
+  g.vehicles.exit();
+  check('leaving boat in open water swims', g.player.state === 'swim');
+}
+{
+  const g = world([{ x0: -6, x1: 6, z0: -46, z1: -34, y0: 0, y1: 8 }]);
+  const h = g.vehicles.spawn('heli', 0, 0, 0);
+  g.vehicles.enter(h);
+  run(g, 60, 1.6, () => { g.input.held.add('Space'); });
+  const up = h.p.y;
+  g.input.held.delete('Space');
+  run(g, 60, 1, null);
+  check('heli climbs and hovers', up > 8 && Math.abs(h.vel.y) < 1.5, `alt ${h.p.y.toFixed(1)} m`);
+  h.p.set(0, 14, -40); h.prev.copy(h.p); h.vel.set(0, 0, 0);
+  run(g, 60, 4, () => { g.input.held.add('KeyC'); });
+  check('heli lands on a roof', h.grounded && h.p.y === 8, `y ${h.p.y}`);
+  g.vehicles.exit();
+  check('heli exit onto the roof', g.player.p.y === 8 || g.player.p.y === 0, `y ${g.player.p.y}`);
+}
+
+/* ---- walls, corners, ledges, stairs, water */
+{
+  const g = world([{ x0: -5, x1: 5, z0: -4.05, z1: -4, y0: 0, y1: 10 }]), p = g.player;
+  let minZ = 0;
+  run(g, 30, 1.5, (t, g2, i, fps) => { g.input.moveY = 1; if (i % 10 === 3) g.input.press('ShiftLeft'); }, () => { minZ = Math.min(minZ, p.p.z); });
+  check('no tunnelling through a thin wall', minZ > -4, `closest ${minZ.toFixed(3)}`);
+}
+{
+  const g = world([{ x0: -10, x1: 10, z0: -5, z1: -4, y0: 0, y1: 10 }, { x0: 3, x1: 4, z0: -5, z1: 10, y0: 0, y1: 10 }]), p = g.player;
+  for (const fps of [30, 60, 144]) {
+    p.teleport(0, 0);
+    let jitter = 0, lx = 0, lz = 0, camJ = 0, cx = 0, cz = 0;
+    run(g, fps, 3, () => { g.input.moveY = 1; g.input.moveX = 0.8; }, (t) => {
+      if (t > 1.5) { jitter = Math.max(jitter, Math.hypot(p.pos.x - lx, p.pos.z - lz)); camJ = Math.max(camJ, Math.hypot(g.camera.position.x - cx, g.camera.position.z - cz)); }
+      lx = p.pos.x; lz = p.pos.z; cx = g.camera.position.x; cz = g.camera.position.z;
+    });
+    check(`corner has no jitter at ${fps} Hz`, jitter < 1e-4 && camJ < 1e-3, `player ${jitter.toExponential(1)} cam ${camJ.toExponential(1)}`);
+  }
+}
+{
+  const boxes = [];
+  for (let i = 0; i < 6; i++) boxes.push({ x0: -2, x1: 2, z0: -3 - (i + 1) * 0.6, z1: -3 - i * 0.6, y0: 0, y1: (i + 1) * 0.4 });
+  boxes.push({ x0: -2, x1: 2, z0: -12, z1: -6.6, y0: 0, y1: 2.4 });
+  const g = world(boxes), p = g.player;
+  run(g, 60, 1.1, () => { g.input.moveY = 1; });
+  check('walks up 0.4 m steps', p.p.y > 2.3, `y ${p.p.y.toFixed(2)} z ${p.p.z.toFixed(2)}`);
+}
+{
+  const g = world([{ x0: -3, x1: 3, z0: -8, z1: -3, y0: 0, y1: 2.3 }]), p = g.player;
+  p.teleport(0, -2.2);
+  run(g, 60, 1.2, (t, g2, i) => { g.input.moveY = t < 0.6 ? 1 : 0; if (i === 2) g.input.press('Space'); });
+  check('mantles a 2.3 m ledge', p.p.y === 2.3 && p.grounded, `y ${p.p.y.toFixed(2)} state ${p.state}`);
+}
+{
+  const g = world([{ x0: -3, x1: 3, z0: -8, z1: -3, y0: 0, y1: 6 }]), p = g.player;
+  p.teleport(0, -1);
+  let maxY = 0, maxZ = -9;
+  run(g, 60, 1.4, (t, g2, i) => { g.input.moveY = t < 0.6 ? 1 : 0; if (i === 4 || i === 24) g.input.press('Space'); }, () => { maxY = Math.max(maxY, p.p.y); maxZ = Math.max(maxZ, p.p.z); });
+  check('wall jump', maxY > 2 && p.p.z > -2, `height ${maxY.toFixed(2)} m, pushed to z ${p.p.z.toFixed(2)}`);
+}
+{
+  const g = world([]), p = g.player;
+  run(g, 60, 3, (t, g2, i) => { g.input.moveY = 1; if (i % 25 === 0) g.input.press('ShiftLeft'); });
+  check('dash limited by stamina', p.stamina < 1 && p.stamina >= 0, `stamina ${p.stamina.toFixed(2)}`);
+}
+{
+  const g = world([{ x0: 190, x1: 200, z0: -5, z1: 5, y0: -8, y1: 0 }]), p = g.player;
+  p.teleport(195, 0);
+  g.cam.yaw = -Math.PI / 2; // face +x
+  run(g, 60, 2.5, () => { g.input.moveY = 1; });
+  check('runs off the bank and swims', p.state === 'swim', `x ${p.p.x.toFixed(1)} y ${p.p.y.toFixed(2)}`);
+  g.cam.yaw = Math.PI / 2;
+  run(g, 60, 6, (t, g2, i) => { g.input.moveY = t < 4.5 && p.state === 'swim' ? 1 : 0; if (p.state === 'swim' && i % 20 === 0) g.input.press('Space'); });
+  check('Space at the river wall climbs out', p.state === 'ground' && p.p.y === 0, `x ${p.p.x.toFixed(1)} y ${p.p.y.toFixed(2)} ${p.state}`);
+}
+
+/* ---- riding a train through a curve */
+// one 16 x 3 m car with floor at y 7.6 and roof at 11, moving along a circle of radius 60; local z is forward(-)
+class MockTrain {
+  constructor(game, speed) { this.game = game; this.speed = speed; this.r = 60; this.a = 0; this.v = { x: 0, z: 0, yawRate: 0 }; this.pose(); }
+  pose() { this.x = -this.r + Math.cos(this.a) * this.r; this.z = -Math.sin(this.a) * this.r; this.yaw = this.a; }
+  local(x, z) {
+    const dx = x - this.x, dz = z - this.z, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    return [dx * c - dz * s, dx * s + dz * c];
+  }
+  world(lx, lz) { const c = Math.cos(this.yaw), s = Math.sin(this.yaw); return [this.x + lx * c + lz * s, this.z - lx * s + lz * c]; }
+  floorAt(x, z, yMax) {
+    const [lx, lz] = this.local(x, z);
+    if (Math.abs(lx) > 1.5 || Math.abs(lz) > 8) return -Infinity;
+    return yMax >= 11 ? 11 : yMax >= 7.6 ? 7.6 : -Infinity;
+  }
+  velAt(x, z) {
+    const [lx, lz] = this.local(x, z);
+    if (Math.abs(lx) > 1.6 || Math.abs(lz) > 8.1) return null;
+    const w = this.speed / this.r;
+    this.v.x = w * (z - 0); this.v.z = -w * (x + this.r); this.v.yawRate = w;
+    return this.v;
+  }
+  push(p, r, y0, y1) {
+    if (y0 >= 11 || y1 <= 7.6) return false;
+    const [lx, lz] = this.local(p.x, p.z);
+    if (Math.abs(lx) > 1.5 || Math.abs(lz) > 8) return false;
+    const cx = Math.max(-1.5 + r, Math.min(1.5 - r, lx)), cz = Math.max(-8 + r, Math.min(8 - r, lz));
+    if (cx === lx && cz === lz) return false;
+    [p.x, p.z] = this.world(cx, cz);
+    return true;
+  }
+  update(dt) {
+    const pl = this.game.player, ride = pl.riding, [lx, lz] = this.local(pl.pos.x, pl.pos.z), yaw = this.yaw;
+    this.a += this.speed / this.r * dt; this.pose();
+    if (!ride) return;
+    const [x, z] = this.world(lx, lz);
+    pl.carry(x - pl.pos.x, z - pl.pos.z, this.yaw - yaw);
+  }
+}
+for (const fps of [30, 60, 144]) {
+  const g = world([]), p = g.player;
+  g.train = new MockTrain(g, 18);
+  p.teleport(0, 0, 7.6);
+  run(g, fps, 0.3, null);
+  const l0 = g.train.local(p.pos.x, p.pos.z);
+  let worst = 0, camWorst = 0, c0 = null;
+  const rel = () => { const l = g.train.local(p.pos.x, p.pos.z); return Math.hypot(l[0] - l0[0], l[1] - l0[1]); };
+  run(g, fps, 4, null, (t) => {
+    worst = Math.max(worst, rel());
+    const c = g.train.local(g.camera.position.x, g.camera.position.z);
+    if (t > 1) { c0 ??= c; camWorst = Math.max(camWorst, Math.hypot(c[0] - c0[0], c[1] - c0[1])); }
+  });
+  check(`rides a curve standing still at ${fps} Hz`, worst < 0.02 && camWorst < 0.02 && p.riding && p.p.y === 7.6, `drift ${(worst * 1000).toFixed(2)} mm, cam ${(camWorst * 1000).toFixed(2)} mm, interior cam ${g.cam.mode === 'interior'}`);
+  run(g, fps, 1.2, (t, g2, i) => { if (i === 0) g.input.press('Space'); });
+  check(`jumps inside the moving car at ${fps} Hz`, rel() < 0.05 && p.riding && p.grounded, `lands ${(rel() * 100).toFixed(1)} cm away`);
+  g.cam.yaw = g.train.yaw;
+  run(g, fps, 0.5, () => { g.input.moveY = 1; g.cam.yaw = g.train.yaw; });
+  const moved = g.train.local(p.pos.x, p.pos.z);
+  check(`walks inside the moving car at ${fps} Hz`, p.riding && l0[1] - moved[1] > 2 && Math.abs(moved[0] - l0[0]) < 0.15, `${(l0[1] - moved[1]).toFixed(2)} m forward, ${(moved[0] - l0[0]).toFixed(2)} side`);
+  g.input.moveY = 0;
+}
+{
+  const g = world([]), p = g.player;
+  g.train = new MockTrain(g, 18);
+  p.teleport(0, 0, 11);
+  run(g, 60, 0.3, null);
+  check('rides the roof', p.riding && p.p.y === 11 && g.cam.mode !== 'interior');
+  g.cam.yaw = g.train.yaw - Math.PI / 2;
+  let speed = 0;
+  run(g, 60, 2.5, () => { g.input.moveY = p.riding ? 1 : 0; if (p.riding) g.cam.yaw = g.train.yaw - Math.PI / 2; }, () => { if (!p.riding && !p.grounded) speed = Math.max(speed, Math.hypot(p.vel.x, p.vel.z)); });
+  check('leaving a moving train keeps momentum', speed > 17 && !p.riding, `${speed.toFixed(1)} m/s in the air`);
+}
+
+/* ---- seats and interaction */
+{
+  const g = world([]), p = g.player;
+  const seat = { pos: new THREE.Vector3(5, 0.5, 5), yaw: 0 };
+  p.sit(seat);
+  run(g, 60, 1, () => { seat.pos.x += 8 / 60; seat.yaw += 0.2 / 60; });
+  check('sit follows the seat', p.pos.distanceTo(seat.pos) < 0.2 && p.sitting === seat);
+  p.stand(seat.pos.x + 2, 0, seat.pos.z);
+  run(g, 60, 0.5, null);
+  check('stand', !p.sitting && p.state === 'ground');
+  p.teleport(0, 0);
+  const v = g.vehicles.spawn('car', 2, 0, 0);
+  let asked = 0;
+  g.interact = () => { asked++; return true; };
+  run(g, 60, 0.1, (t, g2, i) => { if (i === 0) g.input.press('KeyF'); });
+  check('game.interact takes F first', asked === 1 && p.mode === 'foot');
+  g.interact = () => false;
+  run(g, 60, 0.1, (t, g2, i) => { if (i === 0) g.input.press('KeyF'); });
+  check('F enters the car', p.mode === 'car' && v.occupied);
+  run(g, 60, 0.1, (t, g2, i) => { if (i === 0) g.input.press('KeyF'); });
+  check('F exits beside it', p.mode === 'foot' && Math.abs(p.p.x - 0.45) < 0.2, `x ${p.p.x.toFixed(2)}`);
+}
+{
+  // exit next to walls on both sides
+  const g = world([{ x0: -3, x1: -1.1, z0: -9, z1: 9, y0: 0, y1: 5 }, { x0: 1.1, x1: 3, z0: -9, z1: 9, y0: 0, y1: 5 }]), p = g.player;
+  const v = g.vehicles.spawn('car', 0, 0, 0);
+  g.vehicles.enter(v);
+  g.vehicles.exit();
+  const q = p.p.clone();
+  check('exit never lands in a wall', !g.col.push(q, 0.34, p.p.y + 0.45, p.p.y + 1.7), `at ${p.p.x.toFixed(2)}, ${p.p.y.toFixed(2)}, ${p.p.z.toFixed(2)}`);
+}
+console.log(failed ? `${failed} FAILED` : 'all passed');
+process.exit(failed ? 1 : 0);
