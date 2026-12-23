@@ -2,14 +2,15 @@
 as plain building boxes, and writes src/cta.js. Used by build_map.py."""
 import heapq, collections, math, json
 import shapely
-from shapely.geometry import Polygon, LineString, Point
+from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
+import stations as st_
+from stations import IN, frame
 
-FLOOR, IN, WIDE, RUN = 7.6, 1.6, 3.2, 0.42   # platform top, inner edge from track centre, platform width
-STATIONS = dict([("Sedgwick", (-1072, -2378)), ("Chicago", (-800, -760)), ("Merchandise Mart", (-663, 18)),
-    ("Clinton", (-1315, 364)), ("Clark/Lake", (-500, 361)), ("State/Lake", (-149, 360)), ("Washington/Wabash", (-17, 721)),
-    ("Adams/Wabash", (-10, 1041)), ("Harold Washington Library", (-245, 1343)), ("LaSalle/Van Buren", (-447, 1346)),
-    ("Quincy", (-643, 1139)), ("Washington/Wells", (-651, 732)), ("Roosevelt", (-55, 2395))])
+STATIONS = dict([("Sedgwick", (-1072, -2378)), ("Chicago", (-800, -763)), ("Merchandise Mart", (-663, 19)),
+    ("Clinton", (-1315, 364)), ("Clark/Lake", (-446, 361)), ("State/Lake", (-149, 360)), ("Washington/Wabash", (-16, 724)),
+    ("Adams/Wabash", (-10, 1050)), ("Harold Washington Library", (-245, 1343)), ("LaSalle/Van Buren", (-450, 1346)),
+    ("Quincy", (-643, 1137)), ("Washington/Wells", (-650, 734)), ("Roosevelt", (-55, 2412))])
 E, W, N, S = (1, 0), (-1, 0), (0, -1), (0, 1)
 # waypoints: (x, z, heading). None as x or z means "where the track crosses that edge of the map".
 NW_IN, NW_OUT, W_IN, W_OUT = (-1788, None, S), (-1788, None, N), (-1788, 365, E), (-1788, 365, W)
@@ -89,34 +90,17 @@ class Tracks:
         return [segs[0][0]] + [s[1] for s in segs]
 
 
-def frame(line, s):
-    a, b = line.interpolate(max(0, s - 1.5)), line.interpolate(min(line.length, s + 1.5))
-    d = math.dist((a.x, a.y), (b.x, b.y))
-    p = line.interpolate(s)
-    tx, tz = (b.x - a.x) / d, (b.y - a.y) / d
-    return p.x, p.y, tx, tz
-
-
-def strip(line, s0, s1, o0, o1):
-    """Polygon covering distance s0..s1 along the line, o0..o1 metres to the right of travel."""
-    n = max(1, math.ceil((s1 - s0) / 6))
-    fr = [frame(line, s0 + (s1 - s0) * i / n) for i in range(n + 1)]
-    side = lambda o: [(x - tz * o, z + tx * o) for x, z, tx, tz in fr]
-    return Polygon(side(o0) + side(o1)[::-1])
-
-
-def build(elev, walk, grass, footprints):
+def build(elev, walk, grass, footprints, streets):
     T = Tracks(elev)
     lines = []
     for name, color, wp in LINES:
         lines.append((name, color, LineString(T.route(wp)).simplify(0.05)))
     track = shapely.union_all(elev)
-    clear = track.buffer(IN - 0.05)
 
     # stops, and one platform per track at each station
-    stations = [dict(name=k, x=x, z=z, lines=[], platforms=[], stairs=[]) for k, (x, z) in STATIONS.items()]
+    stations = [dict(name=k, x=x, z=z, lines=[], platforms=[], stairs=[], houses=[]) for k, (x, z) in STATIONS.items()]
     stops = [[] for _ in lines]
-    plats = []   # (station index, line, s, length)
+    plats = []
     for li, (name, color, ln) in enumerate(lines):
         for si, st in enumerate(stations):
             p = Point(st["x"], st["z"])
@@ -129,92 +113,30 @@ def build(elev, walk, grass, footprints):
                 s = min(r, key=lambda s: ln.interpolate(s).distance(p))
                 x, z, tx, tz = frame(ln, s)
                 for q in plats:
-                    if q[0] == si:
-                        qx, qz, ux, uz = frame(q[1], q[2])
+                    if q.si == si:
+                        qx, qz, ux, uz = frame(q.line, q.s)
                         if math.dist((x, z), (qx, qz)) < 3 and tx * ux + tz * uz > 0.9:
                             s = ln.project(Point(qx, qz)) if len(runs) == 1 else s
                             break
-                else:
-                    plats.append((si, ln, s, 90 if st["name"] == "Roosevelt" else 80))
+                else:   # right-hand running: an island between the tracks is left of travel
+                    plats.append(st_.Platform(si, st["name"], ln, s, -1 if st["name"] == "Roosevelt" else 1))
                 stops[li].append((si, round(s, 1)))
                 if name not in st["lines"]: st["lines"].append(name)
         stops[li].sort(key=lambda q: q[1])
 
-    deck = track.buffer(2.45)
-    pf = [shapely.make_valid(strip(l, s - n / 2, s + n / 2, IN, IN + WIDE)).difference(clear) for _, l, s, n in plats]
-    platform_area = shapely.union_all(pf)
-    solid = shapely.union_all(footprints)
-    free = shapely.union(walk, grass).difference(shapely.union_all([solid.buffer(0.3), deck, platform_area.buffer(0.3)]))
-    shapely.prepare(free); shapely.prepare(solid)
-
-    boxes, stair_area, missing = [], [], []
-    def box_(lo, hi, col, g):
-        for p in getattr(g, "geoms", [g]):
-            if p.geom_type == "Polygon" and p.area > 0.02: boxes.append((lo, hi, col, p))
-
-    taken = []
-    for (si, ln, s, length), area in zip(plats, pf):
-        st = stations[si]
-        x, z, tx, tz = frame(ln, s)
-        st["platforms"].append(dict(x=round(x - tz * (IN + WIDE / 2), 1), z=round(z + tx * (IN + WIDE / 2), 1),
-                                    dirx=round(tx, 3), dirz=round(tz, 3), len=length))
-        box_(6.2, FLOOR, 0x8F8A80, area)
-        box_(FLOOR, FLOOR + 0.02, 0xC9A227, strip(ln, s - length / 2, s + length / 2, IN, IN + 0.45))
-        # a stair on the pavement: nearest to the platform that fits, one near each end if possible
-        half, gaps = length / 2, []
-        # along-the-street stairs first (way = +-1, climbing with or against travel), then ones climbing straight at the platform (0)
-        cand = [(way == 0, d / 2, a, way) for d in range(48) for a in range(-int(half) + 1, int(half), 2) for way in (1, -1, 0)]
-        for _, d, a, way in sorted(cand):
-            if len(gaps) == 2: break
-            if gaps and abs(a - gaps[0][0]) < 30: continue
-            sa = s + a
-            g0, g1 = sorted((a, a + way * 2.2)) if way else (a - 1.1, a + 1.1)
-            if g0 < -half + 0.3 or g1 > half - 0.3 or sa - 12 < 0 or sa + 12 > ln.length: continue
-            fx, fz, tx_, tz_ = frame(ln, sa)
-            lat = IN + WIDE + d + (1 if way else 0)
-            # u = the direction of climbing, (px, pz) = top of the stair
-            ux, uz = (tx_ * way, tz_ * way) if way else (tz_, -tx_)
-            px, pz = fx - tz_ * lat, fz + tx_ * lat
-            def rect(u0, u1, v0=-1.0, v1=1.0):
-                return Polygon([(px + ux * u - uz * v, pz + uz * u + ux * v) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))])
-            foot = rect(-RUN * 20 - 1.2, 0)
-            over = strip(ln, s + g0, s + g1, IN + WIDE - 0.05, lat + (1 if way else 0.05))
-            if way: over = shapely.union(over, rect(0, 2.2))
-            if not free.contains(foot) or solid.intersects(over) or over.intersects(clear) or any(t.intersects(shapely.union(foot, over)) for t in taken):
-                continue
-            taken.append(shapely.union(foot, over)); stair_area.append(foot); gaps.append((g0, g1))
-            for i in range(20):
-                top = round(0.12 + (FLOOR - 0.12) * (i + 1) / 20, 1)   # thin slabs, open underneath
-                box_(round(top - 0.5, 1) if top > 1.3 else 0, top, 0x6E6A64, rect(RUN * (i - 20), RUN * (i - 19)))
-            box_(7.2, FLOOR, 0x8F8A80, over)
-            if way:   # rails on the two closed sides of the landing
-                box_(FLOOR, FLOOR + 1, 0x3F4A4C, rect(2.2, 2.35))
-                box_(FLOOR, FLOOR + 1, 0x3F4A4C, rect(0, 2.2, way - 0.08, way + 0.08))
-            st["stairs"].append(dict(x=round(px - ux * (RUN * 20 + 0.6), 1), z=round(pz - uz * (RUN * 20 + 0.6), 1)))
-        if not gaps: missing.append((st["name"], round(x), round(z)))
-        # outer railing with openings at the stairs, posts and a canopy over the middle
-        at = -half
-        for g0, g1 in sorted(gaps) + [[half, half]]:
-            if g0 - at > 0.3: box_(FLOOR, FLOOR + 1.05, 0x3F4A4C, strip(ln, s + at, s + g0, IN + WIDE - 0.16, IN + WIDE))
-            at = max(at, g1)
-        for a in range(-24, 25, 12):
-            if not any(g0 - 0.4 < a < g1 + 0.4 for g0, g1 in gaps):
-                box_(FLOOR, 10.6, 0x39493F, strip(ln, s + a - 0.12, s + a + 0.12, IN + WIDE - 0.4, IN + WIDE - 0.16))
-        box_(10.6, 10.85, 0x3E6353, strip(ln, s - 26, s + 26, IN + 0.4, IN + WIDE))
-
+    boxes, platform_area, taken = st_.build(plats, stations, track, walk, grass, footprints, streets)
     write_js(stations, lines, stops)
     ring = T.route(LOOP)
     l = LineString(ring[1:])            # starts and ends on the same waypoint segment
     loop = list(l.simplify(0.15).coords)[:-1]
     for (n, _, ln), st in zip(lines, stops): print(n, "m", round(ln.length), "stops", len(st))
-    print("platforms", len(plats), "stairs", len(stair_area), "platforms without stairs", missing)
-    return dict(boxes=boxes, loop=loop, trim=shapely.union(track.buffer(1.7), platform_area),
-                stairs=shapely.union_all(stair_area), lines=lines, platforms=pf, track=track)
+    return dict(boxes=boxes, loop=loop, trim=shapely.union(track.buffer(1.7), platform_area), stairs=taken)
 
 
 def write_js(stations, lines, stops):
-    out = ["// Generated by tools/build_map.py (tools/cta.py). Metres, x east, z south.",
-           "// STATIONS[i].platforms: centre, travel direction of the adjacent track (on the platform's left), length; top y=7.6.",
+    out = ["// Generated by tools/build_map.py (tools/cta.py, tools/stations.py). Metres, x east, z south.",
+           "// STATIONS[i].platforms: x,z centre; dirx,dirz travel of the adjacent track; len; side: 1 = right of travel, -1 = left (island);",
+           "//   signs [{x,y,z,yaw}]: name boards, front normal (sin yaw, cos yaw). The rest (axis, edge, rails, flights...) is for stations.js.",
            "// STATIONS[i].stairs: foot of each stair on the pavement. LINES[j].stops: {station: index into STATIONS, s: metres along pts}.",
            "export const STATIONS = ["]
     out += ["  " + json.dumps(s, separators=(",", ":")) + "," for s in stations]

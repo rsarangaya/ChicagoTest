@@ -1,5 +1,6 @@
 // The streamed city on the main thread: meshes per tile, instanced props, traffic signals.
 import * as THREE from 'three/webgpu';
+import { addSigns } from './signs.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
 const MARKS_RANGE = 600, TREE_RANGE = 800, LAMP_RANGE = 450;
@@ -98,6 +99,9 @@ export class City {
     this.lLines = meta.lLines;
     this.posts = meta.posts; // x, z, yaw, node per traffic light
     this._offset = meta.offsets; // one phase per real intersection
+    this._indexStreets(meta);
+    this.streetSigns = meta.signs?.report || []; // {x, z, names} per signed corner
+    this.signs = addSigns(this.game.scene, meta.signs || { labels: [{ text: '', bg: '#3a3f44', w: 16, h: 16 }], boxes: [] });
 
     const posts = meta.posts, n = posts.length / 4;
     if (!n) return;
@@ -115,6 +119,58 @@ export class City {
     mesh.castShadow = true;
     mesh.computeBoundingSphere();
     this.game.scene.add(mesh);
+  }
+
+  // named road segments in 32 m cells, for streetAt
+  _indexStreets({ names, edgeName, graph }) {
+    const x0 = this.bounds.x0, z0 = this.bounds.z0, cell = 32, reach = 20;
+    const nx = Math.ceil((this.bounds.x1 - x0) / cell), nz = Math.ceil((this.bounds.z1 - z0) / cell);
+    const segs = [], lists = new Map();
+    graph.edges.forEach((e, i) => {
+      const id = edgeName[i];
+      if (id < 0) return;
+      const p = e.pts;
+      for (let k = 0; k + 3 < p.length; k += 2) {
+        const s = segs.length / 6;
+        segs.push(p[k], p[k + 1], p[k + 2], p[k + 3], e.w / 2, id);
+        const cx = (v) => Math.min(nx - 1, Math.max(0, Math.floor((v - x0) / cell)));
+        const cz = (v) => Math.min(nz - 1, Math.max(0, Math.floor((v - z0) / cell)));
+        for (let z = cz(Math.min(p[k + 1], p[k + 3]) - reach); z <= cz(Math.max(p[k + 1], p[k + 3]) + reach); z++) {
+          for (let x = cx(Math.min(p[k], p[k + 2]) - reach); x <= cx(Math.max(p[k], p[k + 2]) + reach); x++) {
+            const c = z * nx + x;
+            if (!lists.has(c)) lists.set(c, []);
+            lists.get(c).push(s);
+          }
+        }
+      }
+    });
+    const start = new Uint32Array(nx * nz + 1);
+    for (let c = 0; c < nx * nz; c++) start[c + 1] = start[c] + (lists.get(c)?.length || 0);
+    const items = new Uint32Array(start[nx * nz]);
+    for (const [c, l] of lists) items.set(l, start[c]);
+    this._streets = { names, x0, z0, cell, nx, nz, reach, start, items, segs: Float32Array.from(segs) };
+  }
+
+  // name of the nearest named road within about 20 m, or null
+  streetAt(x, z) {
+    const s = this._streets;
+    if (!s) return null;
+    const cx = Math.floor((x - s.x0) / s.cell), cz = Math.floor((z - s.z0) / s.cell);
+    if (cx < 0 || cz < 0 || cx >= s.nx || cz >= s.nz) return null;
+    const c = cz * s.nx + cx, S = s.segs;
+    let best = s.reach, id = -1;
+    for (let i = s.start[c], end = s.start[c + 1]; i < end; i++) {
+      const o = s.items[i] * 6;
+      const ax = S[o], az = S[o + 1], dx = S[o + 2] - ax, dz = S[o + 3] - az;
+      const l2 = dx * dx + dz * dz;
+      let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = x - ax - dx * t, ez = z - az - dz * t;
+      // distance from the kerb, so a wide avenue beats the alley beside it
+      const d = Math.max(0, Math.sqrt(ex * ex + ez * ez) - S[o + 4]) + Math.sqrt(ex * ex + ez * ez) * 0.02;
+      if (d < best) { best = d; id = S[o + 5]; }
+    }
+    return id < 0 ? null : s.names[id];
   }
 
   _static(geo, material, cast) {
@@ -174,6 +230,7 @@ export class City {
   // small detail is only drawn near the camera
   update() {
     const p = this.game.camera.position;
+    this.signs?.update(p);
     const tiles = this.tiles;
     for (let i = 0; i < tiles.length; i++) {
       const t = tiles[i];

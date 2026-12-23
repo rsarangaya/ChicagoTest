@@ -68,6 +68,16 @@ use = collections.Counter()
 drive = [s for s in segs if s["subtype"] == "road" and s["class"] in CLS]
 for s in drive:
     for c in s["connectors"]: use[c["connector_id"]] += 1
+SUFFIX = dict(Street="St", Avenue="Ave", Drive="Dr", Boulevard="Blvd", Place="Pl", Court="Ct", Road="Rd", Parkway="Pkwy",
+              Lane="Ln", Terrace="Ter", Plaza="Plz", Expressway="Expy", Highway="Hwy")
+def street(s):   # "North Michigan Avenue" -> "N Michigan Ave"; ramps and the lower levels get no name
+    n = (s["names"] or {}).get("primary") or ""
+    if not n or s["subclass"] == "link" or "Lower" in n or "Ramp" in n: return ""
+    w = n.replace("Upper ", "").split()
+    if len(w) > 2 and w[0] in ("North", "South", "East", "West"): w[0] = w[0][0]
+    for i in range(len(w) - 1, 0, -1):
+        if w[i] in SUFFIX: w[i] = SUFFIX[w[i]]; break
+    return " ".join(w)
 surface, edges, elev, grade, paths, nodes = [], [], [], [], [], {}
 for s in segs:
     g, L = s["g"], s["g"].length
@@ -99,7 +109,7 @@ for s in segs:
                 k = con.get(at) or f"{s['id']}@{at:.6f}"
                 nodes.setdefault(k, pt); ends.append(k)
             if ow == -1: q.reverse(); ends.reverse()
-            edges.append((ends[0], ends[1], CLS.index(c), abs(ow), w, q))
+            edges.append((ends[0], ends[1], CLS.index(c), abs(ow), w, q, street(s)))
 
 # ---------- ground ----------
 wat = load("water", box(-6000, -6500, 9000, 6500))
@@ -199,7 +209,12 @@ raw = [q for q in raw if q[1] not in REPLACED]
 rails_up = shapely.union_all(elev)
 # station canopies and station houses straddling the L in the data give way to ours
 raw = [q for q in raw if not (q[0]["class"] in ("shelter", "train_station", "roof") and q[2].distance(rails_up) < 6)]
-L = cta.build(elev, walk, grass, [q[2] for q in raw])   # also writes src/cta.js
+named = collections.defaultdict(list)
+for r in segs:
+    if r["subtype"] == "road" and r["g"].geom_type == "LineString" and r["class"] in CLS + ["service"]:
+        named[street(r)].append(r["g"])
+streets = {n: shapely.union_all(g) for n, g in named.items() if n}
+L = cta.build(elev, walk, grass, [q[2] for q in raw], streets)   # also writes src/cta.js
 loop, trim = L["loop"], L["trim"]
 shapely.prepare(trim)
 def put(lo, hi, apex, col, st, p):
@@ -213,7 +228,7 @@ def put(lo, hi, apex, col, st, p):
     c = p.centroid
     k = (min(NX - 1, max(0, int((c.x - X0) // TILE))), min(NZ - 1, max(0, int((c.y - Z0) // TILE))))
     tiles[k].append((round(lo * 10), round(hi * 10), round(apex * 10), col, st, q))
-for lo, hi, col, p in L["boxes"]: put(lo, hi, 0, col, 0, p.simplify(0.05))
+for lo, hi, col, st, p in L["boxes"]: put(lo, hi, 0, col, st, p.simplify(0.05))
 def block(lo, hi, col, x, z, hx, hz=None):   # hz None: a round block of radius hx
     put(lo, hi, 0, col, 0, box(x - hx, z - hz, x + hx, z + hz) if hz else Point(x, z).buffer(hx, quad_segs=4))
 for i in range(12):   # 875 N Michigan: steps inside the taper (same numbers as landmarks.js)
@@ -314,7 +329,7 @@ for k in ids:
     p = nodes[k]; s = deg[k] > 2 and len(sig.query(Point(p).buffer(22), predicate="intersects")) > 0
     out.extend((round(p[0] * 10), round(p[1] * 10), int(s))); stat["signals"] += s
 out.append(len(edges))
-for a, b, c, o, w, q in edges:
+for a, b, c, o, w, q, _ in edges:
     out.extend((ids[a], ids[b], c, o, round(w * 10))); ring(q)
 ring(loop)
 out.append(len(elev))
@@ -341,7 +356,10 @@ a = np.array(out, dtype=np.int64)
 assert a.min() >= -32768 and a.max() < 65536, (a.min(), a.max())
 data = (a & 0xFFFF).astype("<u2").tobytes()
 gz = gzip.compress(data, 9, mtime=0)
+names = sorted({e[6] for e in edges} - {""})
+nid = {n: i for i, n in enumerate(names)}
 with open("public/city.json", "w") as f:
-    json.dump([base64.b64encode(gz).decode()], f)
+    json.dump([base64.b64encode(gz).decode(), {"names": names, "edges": [nid.get(e[6], -1) for e in edges]}], f, separators=(",", ":"))
+print("street names", len(names), "unnamed edges", sum(not e[6] for e in edges), names[:8])
 print(dict(stat), "edges", len(edges), "nodes", len(ids), "guessed heights", guessed, "of", len(raw), "parts", nparts, "far", len(fb),
       "loop m", round(LineString(loop).length), "heights cut by >10 m", len(fixed), fixed, "raw KB", len(data) // 1000, "gz KB", len(gz) // 1000)

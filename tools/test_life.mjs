@@ -30,8 +30,7 @@ function traffic() {
   console.log('--- traffic, 5 minutes ---');
   const game = makeGame(), tr = new Traffic(game), dt = 1 / 30;
   game.city._offset = tr.roads.offsets;
-  let inBox = 0, ran = 0, atLine = 0;
-  const lines = new Map();
+  let inBox = 0, ran = 0, atLine = 0, onPaint = 0, rest = 0;
   const spots = [[120, 60], [-450, 600], [-200, 1100]];
   game.player.pos.y = 30; // out of the road, so nothing waits for the player
   let speedSum = 0, speedN = 0, stoppedLong = 0, overlapFrames = 0, worstOverlap = 0, offLane = 0, bad = 0, total = 0, worst = 0, knockedOverlaps = 0;
@@ -50,6 +49,17 @@ function traffic() {
       const e = map.graph.edges[c.d >> 1], R = tr.roads;
       if (!c.conn && c.blocker === -1 && R.owner[e.a] >= 0 && R.owner[e.a] === R.owner[e.b]) inBox++;
       if (c.atLight) { const d = tr._toLine(c); atLine++; if (d < -1.6) ran++; }
+    }
+    // at rest inside a junction or on its crosswalks, over every signalled crossing
+    if (f % 30 === 0 && f > 900) for (const c of tr.cars) {
+      if (!c.active || c.knocked || c.v > 0.1 || c.waited < 3) continue;
+      rest++;
+      for (const s of tr.roads.crossings) {
+        const o = s.along(0, 0);
+        if (Math.abs(c.x - o[0]) > 40 || Math.abs(c.z - o[1]) > 40) continue;
+        const u = s.along(1, 0), v = s.along(0, 1), d = (c.x - o[0]) * (u[0] - o[0]) + (c.z - o[1]) * (u[1] - o[1]), l = (c.x - o[0]) * (v[0] - o[0]) + (c.z - o[1]) * (v[1] - o[1]);
+        if (l > s.lo && l < s.hi && d > 0 && d < s.D + 2.8 + c.half - 0.6) { onPaint++; break; }
+      }
     }
     if (f > 60) { times.push(el); total += el; worst = Math.max(worst, el); }
     if (f % 30) continue;
@@ -80,6 +90,7 @@ function traffic() {
   const active = tr.cars.slice(0, CARS).filter(c => c.active).length;
   times.sort((a, b) => a - b);
   check(bad === 0, 'no NaN');
+  check(onPaint / rest < 0.005, 'junctions and crosswalks are kept clear', `${onPaint} of ${rest} standing (3 s+) samples inside`);
   check(atLine > 100 && ran / atLine < 0.02, 'cars stop at the painted line', `${ran} of ${atLine} waiting samples over it`);
   check(inBox < atLine * 0.02, 'no stopping inside a junction', `${inBox} samples`);
   check(active > 90, 'cars alive', `${active}/${CARS}, buses ${tr.buses.count} on ${tr.buses.routes.length} routes`);

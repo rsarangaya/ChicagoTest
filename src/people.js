@@ -197,9 +197,19 @@ export class People {
     const g = this.game.city.graph;
     this.at = Array.from({ length: g.nx.length }, () => []);
     this.cells = new Map();
+    this.along = new Map(); // every cell an edge passes through, for finding the pavement nearby
     g.edges.forEach((e, i) => {
       if (e.cls === 0 || e.cls === 1 || e.len < 8) return; // no pavements on motorways
       this.at[e.a].push(i); this.at[e.b].push(i);
+      for (let k = 0; k + 3 < e.pts.length; k += 2) {
+        const n = Math.ceil(Math.hypot(e.pts[k + 2] - e.pts[k], e.pts[k + 3] - e.pts[k + 1]) / 24) || 1;
+        for (let j = 0; j <= n; j++) {
+          const c = key(e.pts[k] + (e.pts[k + 2] - e.pts[k]) * j / n, e.pts[k + 1] + (e.pts[k + 3] - e.pts[k + 1]) * j / n);
+          let set = this.along.get(c);
+          if (!set) this.along.set(c, set = new Set());
+          set.add(i);
+        }
+      }
       const m = (e.pts.length >> 2) << 1, k = key(e.pts[m], e.pts[m + 1]);
       if (!this.cells.has(k)) this.cells.set(k, []);
       for (let j = 0; j < Math.ceil(Math.min(e.len, 200) / 50); j++) this.cells.get(k).push(i);
@@ -396,11 +406,16 @@ export class People {
     const g = this.game.city.graph;
     let best = -1, bd = Infinity, bs = 0, side = 1;
     for (let dx = -64; dx <= 64; dx += 64) for (let dz = -64; dz <= 64; dz += 64) {
-      for (const i of this.cells.get(key(p.x + dx, p.z + dz)) ?? []) {
+      for (const i of this.along.get(key(p.x + dx, p.z + dz)) ?? []) {
         const e = g.edges[i];
-        for (let s = 0; s <= e.len; s += 10) for (let k = -1; k <= 1; k += 2) {
-          const q = this._walkPoint(e, s, k, this._q), d = (q.x - p.x) ** 2 + (q.z - p.z) ** 2;
-          if (d < bd && this._paved(q.x, q.z)) { bd = d; best = i; bs = s; side = k; }
+        for (let s = 0; s <= e.len; s += 4) for (let k = -1; k <= 1; k += 2) {
+          const q = this._walkPoint(e, s, k, this._q);
+          let d = (q.x - p.x) ** 2 + (q.z - p.z) ** 2;
+          if (d >= bd || !this._paved(q.x, q.z)) continue;
+          // a point reached without stepping into the road counts as much nearer
+          if (this._roadOn(p.x, p.z, q.x, q.z) > 1) d += 3600;
+          d += this.rand() * 25; // so that people coming off one kerb do not all head for one spot
+          if (d < bd) { bd = d; best = i; bs = s; side = k; }
         }
       }
     }
@@ -541,7 +556,11 @@ export class People {
         break;
       case 'run':
         p.t -= dt;
-        p.x += p.vx * dt; p.z += p.vz * dt;
+        {
+          // jump clear, but never off the kerb into the traffic
+          const x = p.x + p.vx * dt, z = p.z + p.vz * dt;
+          if (this._paved(x, z) || !this._paved(p.x, p.z)) { p.x = x; p.z = z; } else p.vx = p.vz = 0;
+        }
         this._p.set(p.x, p.y, p.z);
         if (this.game.col?.push(this._p, 0.3, p.y + 0.4, p.y + 1.6)) { p.x = this._p.x; p.z = this._p.z; }
         p.vy -= 16 * dt;
@@ -549,7 +568,7 @@ export class People {
         p.yaw += wrap(Math.atan2(-p.vx, -p.vz) - p.yaw) * Math.min(1, dt * 14);
         p.amp = 1.15; p.pose = 0; p.phase += dt * 13;
         p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt);
-        if (p.t <= 0) { if (p.e < 0) this._rejoin(p); else p.state = 'walk'; }
+        if (p.t <= 0) this._rejoin(p);
         break;
       case 'knocked': {
         p.t += dt;
@@ -559,7 +578,7 @@ export class People {
         p.y = Math.max(p.y > 0.05 ? 0.02 : p.y, p.y + p.vy * dt);
         p.lie = p.t < 2.6 ? Math.min(1.5, p.t * 6) : Math.max(0, 1.5 - (p.t - 2.6) * 1.8);
         p.amp = 0.3 * Math.max(0, 1 - p.t); p.pose = 0;
-        if (p.t > 3.6) { p.lie = 0; if (p.e < 0 || p.plat) this._rejoin(p); else p.state = 'walk'; }
+        if (p.t > 3.6) { p.lie = 0; this._rejoin(p); }
         break;
       }
       case 'pwait':

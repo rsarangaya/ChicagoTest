@@ -14,18 +14,17 @@ Updated 2026-12-23. Phase 1, downtown.
 | CTA: running trains, buses | LIFE | done |
 | NPCs: crowd behaviour, 8 named characters | LIFE | done |
 | Integration and review | Opus + Sonnet | played through; needs FPS and feel check on real hardware |
-| Destination signs on trains and buses | LIFE | started |
-| Street signs, station name signs | WORLD + MAP | started |
-| Stations rebuilt to match the real ones | MAP | started |
+| Destination signs, CTA-style trains and buses | LIFE | done |
+| Street signs, station name signs | WORLD + MAP | done |
+| Stations rebuilt one by one | MAP | first version done; checking against real photos next |
 
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.
 - CTA Red and Blue line subways need an underground level (phase 3).
-- Roosevelt station has side platforms instead of its real island platform; CTA stairs have no handrails.
+- Station colours and canopy shapes are partly unconfirmed (see docs/stations.md); mezzanines can't be entered; some station houses are missing.
 - No police or combat yet (phase 2).
 - Real-GPU FPS is unmeasured (built on a machine without a graphics card).
-- About 2% of queued cars can stop inside a junction. Pedestrians pass through each other.
-- Train cars are not connected inside; no 3D station signs.
+- Pedestrians pass through each other. Train cars are not connected inside.
 
 ## Measured (software renderer, local)
 Playable 1.5 s, all tiles 3.3 s, 88-143 draw calls, ~1.0 MB download.

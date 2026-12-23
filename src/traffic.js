@@ -66,6 +66,8 @@ export class Traffic {
     // the tiles, so empty ones are enough here.
     const empty = { layers: [[], [], [], [], [], []], buildings: [] };
     this.roads = prepareRoads({ graph: g, NX: 7, NZ: 10, TILE: 512, X0: -1792, Z0: -2560, lLines: [], tiles: new Array(70).fill(empty) });
+    this._seen = new Int32Array(16);
+    this._depths();
     this.buses = new Buses(game, this);
     const nb = this.buses.count;
     this.cars = [];
@@ -391,6 +393,24 @@ export class Traffic {
     return true;
   }
 
+  /** Per signalled approach (directed edge): metres from its stop line to the far side of the junction. */
+  _depths() {
+    const g = this.graph, R = this.roads, size = new Map(), at = [];
+    for (const c of R.crossings) {
+      const o = c.along(0, 0), k = `${Math.round(o[0])},${Math.round(o[1])}`;
+      size.set(k, Math.max(size.get(k) ?? 0, c.D));
+      at.push([o, k]);
+    }
+    this.depth = new Map();
+    for (let d = 0; d < g.edges.length * 2; d++) {
+      if (this.stopLine(d) < 0) continue;
+      const n = this.endNode(d);
+      let best = null, bd = Infinity;
+      for (const [o, k] of at) { const q = (o[0] - g.nx[n]) ** 2 + (o[1] - g.nz[n]) ** 2; if (q < bd) { bd = q; best = k; } }
+      this.depth.set(d, 2 * (size.get(best) ?? 8) + 8);
+    }
+  }
+
   /** Painted stop line of directed edge d: metres from its end node, or -1 if it has none. */
   stopLine(d) {
     const t = this.roads.trims.get((d >> 1) * 2 + (d & 1 ? 0 : 1));
@@ -419,16 +439,25 @@ export class Traffic {
     return P.len - c.s + Q.len - T2 - nose;
   }
 
-  /** Is a stopped car sitting where this one would come out of the junction? */
-  _boxBlocked(c, from) {
-    const h = this.hash, cs = h.cell, pt = this._pt2;
-    for (let k = from; k < from + 18; k += 3.5) {
-      const q = this.ahead(c, k, pt);
-      for (let ix = Math.floor((q.x - 3) / cs); ix <= Math.floor((q.x + 3) / cs); ix++)
-        for (let iz = Math.floor((q.z - 3) / cs); iz <= Math.floor((q.z + 3) / cs); iz++)
+  /** Keep clear: is there room past the junction for this car, after those already on their way out? */
+  _noRoom(c, line, depth) {
+    const h = this.hash, cs = h.cell, pt = this._pt2, seen = this._seen;
+    const need = c.half * 2 + 2, from = line + c.half;
+    let n = 0, coming = 0;
+    for (let k = from + 2; k < from + depth + 45; k += 3.5) {
+      const q = this.ahead(c, k, pt), qx = q.x, qz = q.z, tx = q.tx ?? c.hx, tz = q.tz ?? c.hz;
+      for (let ix = Math.floor((qx - 3) / cs); ix <= Math.floor((qx + 3) / cs); ix++)
+        for (let iz = Math.floor((qz - 3) / cs); iz <= Math.floor((qz + 3) / cs); iz++)
           for (let id = h.head[h.key(ix, iz)]; id >= 0; id = h.next[id]) {
             const o = this._ent(id);
-            if (o !== c && o.v < 0.7 && o.hx * c.hx + o.hz * c.hz > 0.4 && (o.x - q.x) ** 2 + (o.z - q.z) ** 2 < 7) return true;
+            if (o === c || o.hx * tx + o.hz * tz < 0.6 || (o.x - qx) ** 2 + (o.z - qz) ** 2 > 7) continue;
+            let old = false;
+            for (let j = 0; j < n; j++) if (seen[j] === id) old = true;
+            if (old || n >= seen.length) continue;
+            seen[n++] = id;
+            // a standing car ends the free road; moving ones will take their share of it
+            if (o.v < 1.5) return k - from - o.half - coming < depth + need;
+            coming += o.half * 2 + 2;
           }
     }
     return false;
@@ -462,7 +491,7 @@ export class Traffic {
     if (line > -1.5 && line < c.v * c.v / 6 + 8) {
       const d = this._appr, A = this.path(d, this._apprLane), t = this.sample(A, A.len - A.t1, this._pt2);
       const state = this.game.city.signal(this.endNode(d), t.tx, t.tz);
-      if (state === 2 || (state === 1 && line > c.v * c.v / 9) || (c.waited < 25 && line < c.v * c.v / 8 + 4 && this._boxBlocked(c, line + c.half + 8))) {
+      if (state === 2 || (state === 1 && line > c.v * c.v / 9) || (c.waited < 40 && line < c.v * c.v / 8 + 4 && this._noRoom(c, line, this.depth.get(d)))) {
         gap = Math.min(gap, Math.max(0, line));
         c.atLight = 1;
       }

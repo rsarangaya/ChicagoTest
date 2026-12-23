@@ -5,48 +5,20 @@ import * as THREE from 'three/webgpu';
 import { attribute, cameraPosition, color, float, floor, hash, atan, mix, normalWorld, positionLocal, positionWorld,
   reflect, smoothstep, step, time, vec3 } from 'three/tsl';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Soup, addStations } from './stations.js';
 
 const TAU = Math.PI * 2;
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const lerp = (a, b, t) => add(a, add(b, a, -1), t);
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const unit = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
-// Triangle soup with flat normals and vertex colours. Rings run with increasing angle from +x to +z.
-class Soup {
-  p = []; n = []; c = []; pivot = []; at = null;   // `at` pins following vertices to a wheel pivot
-  tri(a, b, c, col) {
-    const n = unit(cross(add(b, a, -1), add(c, a, -1))), k = new THREE.Color(col);
-    for (const v of [a, b, c]) { this.p.push(...v); this.n.push(...n); this.c.push(k.r, k.g, k.b); this.pivot.push(...(this.at || v)); }
-  }
-  quad(a, b, c, d, col) { this.tri(a, b, c, col); this.tri(a, c, d, col); }
-  both(a, b, c, d, col) { this.quad(a, b, c, d, col); this.quad(d, c, b, a, col); }
-  cap(ring, col) {
-    const m = ring.reduce((s, v) => add(s, v, 1 / ring.length), [0, 0, 0]);
-    ring.forEach((v, i) => this.tri(m, ring[(i + 1) % ring.length], v, col));
-  }
-  loft(low, high, col, top = true) {
-    low.forEach((v, i) => { const j = (i + 1) % low.length; this.quad(v, high[i], high[j], low[j], col); });
-    if (top) this.cap(high, col);
-  }
+// the shared triangle builder, plus upright solids
+class Shapes extends Soup {
   // upright round solid: radius r0 at y0 to r1 at y1
   drum(x, z, y0, y1, r0, r1, col, sides = 12) { this.loft(circle(x, y0, z, r0, sides), circle(x, y1, z, r1, sides), col); }
   box(x, y0, z, hx, y1, hz, col, yaw = 0) {
     const low = rect(x, y0, z, hx, hz, yaw), high = rect(x, y1, z, hx, hz, yaw);
     this.loft(low, high, col);
     this.cap([...low].reverse(), col);
-  }
-  beam(a, b, r, col, r1 = r, sides = 4) {
-    const d = unit(add(b, a, -1)), u = unit(cross(d, Math.abs(d[1]) > 0.9 ? [0, 0, 1] : [0, 1, 0])), v = cross(u, d);
-    const ring = (m, s) => Array.from({ length: sides }, (_, i) => add(add(m, u, Math.cos(i / sides * TAU) * s), v, Math.sin(i / sides * TAU) * s));
-    this.loft(ring(a, r), ring(b, r1), col);
-  }
-  geometry() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    return g;
   }
 }
 const circle = (x, y, z, r, n) => Array.from({ length: n }, (_, i) => [x + Math.cos(i / n * TAU) * r, y, z + Math.sin(i / n * TAU) * r]);
@@ -213,7 +185,7 @@ function wheelLegs(m) {
   m.box(HUB[0], 0, HUB[2], 3.5, 0.9, 6, 0x7A7F86);
 }
 function wheel() {
-  const m = new Soup(), at = (i, n, x) => [HUB[0] + x, HUB[1] + Math.sin(i / n * TAU) * R, HUB[2] + Math.cos(i / n * TAU) * R];
+  const m = new Shapes(), at = (i, n, x) => [HUB[0] + x, HUB[1] + Math.sin(i / n * TAU) * R, HUB[2] + Math.cos(i / n * TAU) * R];
   for (const x of [-1.7, 1.7]) {
     for (let i = 0; i < 56; i++) m.beam(at(i, 56, x), at(i + 1, 56, x), 0.28, 0xF2F2F4);
     for (let i = 0; i < 21; i++) m.beam([HUB[0] + x * 0.6, HUB[1], HUB[2]], at(i, 21, x), 0.13, 0xDADCE0);
@@ -265,7 +237,7 @@ function cloudGate() {
 }
 
 export function addLandmarks(scene) {
-  const m = new Soup();
+  const m = new Shapes();
   hancock(m);
   marina(m, -260.2, 115.8);
   marina(m, -206.1, 88);
@@ -284,5 +256,6 @@ export function addLandmarks(scene) {
   const bean = cloudGate();
   bean.castShadow = true;
   scene.add(still, bean, wheel());
+  addStations(scene);
   return { update() {} };   // the wheel turns on the GPU clock
 }

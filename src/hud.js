@@ -53,7 +53,8 @@ const CSS = `
 #hud [hidden]{display:none!important}
 body:has(#pause:not([hidden])) #hud{display:none}
 #hud-set input{accent-color:#f2b661}
-#hud-mini{position:absolute;left:18px;bottom:18px;width:204px;height:204px;border-radius:50%;border:3px solid #f7e3bd;box-shadow:0 4px 18px #0007;background:#4f86a6}
+#hud-street{position:absolute;left:18px;bottom:10px;width:210px;text-align:center;font-weight:700;letter-spacing:.04em;white-space:nowrap}
+#hud-mini{position:absolute;left:18px;bottom:36px;width:204px;height:204px;border-radius:50%;border:3px solid #f7e3bd;box-shadow:0 4px 18px #0007;background:#4f86a6}
 #hud-pips{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);display:flex;gap:7px}
 #hud-pips i{width:34px;height:8px;border-radius:4px;background:#1b2433cc;border:1px solid #fff6;overflow:hidden}
 #hud-pips b{display:block;height:100%;width:100%;background:#ffc35c;transform-origin:left}
@@ -100,6 +101,7 @@ export class Hud {
     root.innerHTML = `
       <div id="hud-full" hidden><canvas width="${MW / 2}" height="${MH / 2}"></canvas><ul class="p"></ul></div>
       <canvas id="hud-mini" width="408" height="408"></canvas>
+      <div id="hud-street"></div>
       <div id="hud-pips"><i><b></b></i><i><b></b></i><i><b></b></i></div>
       <div id="hud-speed" class="p" hidden><b></b><span>mph</span><div></div></div>
       <div id="hud-nav" class="p" hidden><svg viewBox="-16 -16 32 32"><path d="M0-13 10 9 0 4-10 9Z" fill="#59d8ff" stroke="#0b1017" stroke-width="1.5"/></svg><span></span></div>
@@ -110,7 +112,7 @@ export class Hud {
     document.body.append(root);
     const $ = s => root.querySelector(s);
     this.el = {
-      mini: $('#hud-mini'), pips: $('#hud-pips'), pipBars: root.querySelectorAll('#hud-pips b'),
+      mini: $('#hud-mini'), street: $('#hud-street'), pips: $('#hud-pips'), pipBars: root.querySelectorAll('#hud-pips b'),
       speed: $('#hud-speed'), speedN: $('#hud-speed b'), alt: $('#hud-speed div'),
       nav: $('#hud-nav'), arrow: $('#hud-nav svg'), dist: $('#hud-nav span'),
       mission: $('#hud-mission'), mTitle: $('#hud-mission b'), mTime: $('#hud-mission em'), mLine: $('#hud-mission small'),
@@ -248,6 +250,7 @@ export class Hud {
     if ((this.acc += dt) >= (this.full ? 0.1 : 1 / 30)) {
       this.acc = 0;
       if (this.full) this._drawFull(); else this._drawMini();
+      this._set(this.el.street, 'text', game.city.streetAt?.(P.pos.x, P.pos.z) ?? '');
     }
   }
 

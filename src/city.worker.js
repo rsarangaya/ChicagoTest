@@ -501,7 +501,7 @@ function intersections(city, at, tileOf) {
   });
 
   const trims = new Map(); // edge * 2 + end -> distance the markings stop short
-  const crossings = [], posts = [];
+  const crossings = [], posts = [], mounts = [];
   const tile = (x, z) => city.tiles[tileOf(x, z)];
   const onRoad = (x, z) => inPolys(tile(x, z).layers[0], x, z);
   const onWalk = (x, z) => {
@@ -567,7 +567,7 @@ function intersections(city, at, tileOf) {
       for (const [start, dir] of [[lo - 0.7, -1], [hi + 0.7, 1]]) {
         for (let o = 0; o <= 9 && !found; o += 0.5) for (const d of [D + 3.6, D + 1, D + 6]) {
           const [x, z] = along(d, start + dir * o);
-          if (onWalk(x, z)) { found = [x, z]; break; }
+          if (onWalk(x, z)) { found = [x, z]; found.side = -dir; break; }
         }
         if (found) break;
       }
@@ -578,9 +578,10 @@ function intersections(city, at, tileOf) {
       let a = Math.atan2(dz, dx);
       a -= Math.round(a / (Math.PI / 2)) * Math.PI / 2;
       posts.push(found[0], found[1], -a, c.nodes[0]);
+      mounts.push({ x: found[0], z: found[1], dx, dz, cluster: k, side: found.side });
     }
   });
-  return { owner, offsets, trims, crossings, posts: new Float32Array(posts), onRoad };
+  return { owner, offsets, trims, crossings, posts: new Float32Array(posts), onRoad, onWalk, clusters, mounts, at };
 }
 
 export function prepareRoads(city) {
@@ -746,6 +747,171 @@ export function meshMarks(city, roads, ti) {
   return m.arrays();
 }
 
+// ---------------------------------------------------------------- street signs
+const ABBR = {
+  North: 'N', South: 'S', East: 'E', West: 'W', Street: 'St', Avenue: 'Ave', Boulevard: 'Blvd', Drive: 'Dr', Place: 'Pl', Road: 'Rd',
+  Court: 'Ct', Parkway: 'Pkwy', Terrace: 'Ter', Lane: 'Ln', Square: 'Sq', Highway: 'Hwy', Expressway: 'Expy', Saint: 'St',
+};
+/** "North Michigan Avenue" -> "N Michigan Ave" */
+export function shortName(name) {
+  return name.replace(/Jean Baptiste Point /, '').trim().split(/\s+/).map((w, i, words) => {
+    // a direction is only a prefix: "West" in "West Street" stays
+    if (/^(North|South|East|West)$/.test(w)) return i === 0 && words.length > 2 ? ABBR[w] : w;
+    return ABBR[w] || w;
+  }).join(' ');
+}
+const STATE_X = -141, MADISON_Z = 783; // fallback grid origin, refined from the map when the names are there
+function gridOrigin(city, names, ids) {
+  const { nx, nz, edges } = city.graph;
+  const on = (re) => {
+    const set = new Set();
+    edges.forEach((e, i) => { if (ids[i] >= 0 && re.test(names[ids[i]])) { set.add(e.a); set.add(e.b); } });
+    return set;
+  };
+  const state = on(/\bState (St|Street)$/), madison = on(/\bMadison (St|Street)$/);
+  for (const n of state) if (madison.has(n)) return [nx[n], nz[n]];
+  return [STATE_X, MADISON_Z];
+}
+// The number on a Chicago blade is the street's own place on the grid ("N Michigan Ave 100 E").
+// Real values for downtown streets; negative is west or south. Downtown blocks are not evenly spaced.
+const NS_STREETS = {
+  State: 0, Wabash: 44, Rush: 65, Michigan: 100, Columbus: 300, Dearborn: -36, Clark: -100, LaSalle: -150, Wells: -200, Franklin: -300,
+  Orleans: -340, Sedgwick: -400, Canal: -500, Clinton: -540, Jefferson: -600, Desplaines: -670, Halsted: -800,
+};
+const EW_STREETS = {
+  Madison: 0, Washington: 100, Randolph: 150, Lake: 200, Kinzie: 400, Hubbard: 430, Illinois: 500, Grand: 530, Ohio: 600, Ontario: 628,
+  Erie: 658, Huron: 700, Superior: 732, Chicago: 800, Pearson: 830, Chestnut: 860, Delaware: 900, Walton: 930, Oak: 1000, Division: 1200,
+  North: 1600, Monroe: -100, Adams: -200, Jackson: -300, 'Van Buren': -400, Harrison: -600, Polk: -800, Taylor: -1000, Roosevelt: -1200,
+};
+/** name: the short street name; (x, z): a point on it; ns: it runs north-south. */
+export function gridNumber(name, x, z, ns, origin) {
+  const base = name.replace(/^[NSEW] /, '').replace(/ (St|Ave|Blvd|Dr|Rd|Pkwy|Pl|Ct)$/, '');
+  let n = (ns ? NS_STREETS : EW_STREETS)[base];
+  // streets off the table: metres from State or Madison, 800 to the mile
+  const d = ns ? x - origin[0] : origin[1] - z;
+  if (n === undefined) n = Math.round(d / 1609.34 * 8) * 100;
+  const side = n || d;
+  return `${Math.abs(n)}\n${ns ? (side < 0 ? 'W' : 'E') : (side < 0 ? 'S' : 'N')}`;
+}
+
+// Boxes for every blade, post and arm: x, y, z, yaw, width, height, depth, label.
+export function streetSigns(city, roads, names, ids) {
+  const { nx, nz, edges } = city.graph;
+  const GREEN = '#00694e';
+  const labels = [{ text: '', bg: '#3a3f44', w: 16, h: 16 }];
+  const index = new Map();
+  const label = (text, w) => {
+    const key = w + text;
+    let i = index.get(key);
+    if (i === undefined) {
+      i = labels.length;
+      labels.push({ text, bg: GREEN, fg: '#ffffff', border: '#e8f2ee', size: 0.84, w, h: 80 });
+      index.set(key, i);
+    }
+    return i;
+  };
+  const origin = gridOrigin(city, names, ids);
+  const short = names.map(shortName);
+  const boxes = [], report = [];
+  const inBuilding = (x, z, y) => city.tiles[roads.tileOf(x, z)].buildings.some((b) => b.lo < y && b.hi > y && inRing(b.ring, x, z));
+  const push = (x, y, z, yaw, w, h, d, l) => boxes.push(x, y, z, yaw, w, h, d, l);
+
+  // a street-name blade of height h centred on (x, y, z), running along (ux, uz)
+  const blade = (x, y, z, ux, uz, h, street, at, depth) => {
+    if (inBuilding(x, z, y)) return;
+    const ns = Math.abs(street.dz) > Math.abs(street.dx);
+    const wName = h * 4.4, wNum = h;
+    // always read with the name to the left of the number from the south or the east
+    if (ux < -0.5 || (Math.abs(ux) <= 0.5 && uz > 0)) { ux = -ux; uz = -uz; }
+    const yaw = Math.atan2(-uz, ux);
+    const a = -wNum / 2, b = wName / 2;
+    push(x + ux * a, y, z + uz * a, yaw, wName, h, depth, label(short[street.id], 352));
+    push(x + ux * b, y, z + uz * b, yaw, wNum, h, depth, label(gridNumber(short[street.id], at[0], at[1], ns, origin), 80));
+  };
+  // keep a blade out of the walls: slide it along itself
+  const clear = (x, z, y, ux, uz, half) => {
+    for (const o of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
+      const cx = x + ux * o, cz = z + uz * o;
+      if (!inBuilding(cx + ux * half, cz + uz * half, y) && !inBuilding(cx - ux * half, cz - uz * half, y)) return [cx, cz];
+    }
+    return [x, z];
+  };
+  // the named streets meeting at a set of nodes, most important first
+  const streetsAt = (nodes) => {
+    const found = new Map();
+    for (const n of nodes) for (const [i, end] of roads.at[n]) {
+      const e = edges[i], id = ids[i];
+      if (id < 0 || e.cls === 0) continue;
+      let [dx, dz] = endDir(e, end);
+      let s = found.get(id);
+      if (!s) found.set(id, s = { id, dx, dz, cls: e.cls, w: e.w, len: 0 });
+      else if (s.dx * dx + s.dz * dz < 0) { s.dx -= dx; s.dz -= dz; } else { s.dx += dx; s.dz += dz; }
+      s.cls = Math.min(s.cls, e.cls); s.w = Math.max(s.w, e.w); s.len += e.len;
+    }
+    const list = [...found.values()].sort((a, b) => a.cls - b.cls || b.len - a.len);
+    for (const s of list) { const l = Math.hypot(s.dx, s.dz) || 1; s.dx /= l; s.dz /= l; }
+    if (!list.length) return list;
+    const second = list.find((s) => Math.abs(s.dx * list[0].dx + s.dz * list[0].dz) < 0.7);
+    return second ? [list[0], second] : [list[0]];
+  };
+
+  // signalled intersections: blades under each signal head, one large blade on an arm for drivers
+  const streets = roads.clusters.map((c, k) => {
+    const members = [];
+    for (let n = 0; n < nx.length; n++) if (roads.owner[n] === k) members.push(n);
+    return streetsAt(members);
+  });
+  for (const m of roads.mounts) {
+    const c = roads.clusters[m.cluster], list = streets[m.cluster];
+    list.forEach((s, j) => {
+      const y = 3.5 + j * 0.46;
+      const [x, z] = clear(m.x, m.z, y, s.dx, s.dz, 1.2);
+      blade(x, y, z, s.dx, s.dz, 0.42, s, [c.cx, c.cz], 0.23); // thicker than the pole
+    });
+    const cross = list.find((s) => Math.abs(s.dx * m.dx + s.dz * m.dz) < 0.7);
+    if (!cross) continue;
+    // arm over the road, unless the L runs overhead
+    const px = -m.dz * m.side, pz = m.dx * m.side;
+    let free = true;
+    for (let o = 0; o <= 5; o += 1) if (inBuilding(m.x + px * o, m.z + pz * o, 5.8) || inBuilding(m.x + px * o, m.z + pz * o, 5.2)) free = false;
+    if (!free) continue;
+    push(m.x, 5.6, m.z, 0, 0.12, 0.5, 0.12, 0);
+    push(m.x + px * 2.5, 5.82, m.z + pz * 2.5, Math.atan2(-pz, px), 5, 0.09, 0.09, 0);
+    blade(m.x + px * 3, 5.42, m.z + pz * 3, px, pz, 0.6, cross, [c.cx, c.cz], 0.06);
+  }
+  roads.clusters.forEach((c, k) => report.push({ x: c.cx, z: c.cz, signal: true, names: streets[k].map((s) => short[s.id]) }));
+
+  // other corners of named streets get their own post
+  const done = roads.clusters.map((c) => [c.cx, c.cz, c.R + 25]);
+  for (let n = 0; n < nx.length; n++) {
+    if (roads.owner[n] >= 0 || roads.at[n].length < 3) continue;
+    if (done.some(([x, z, r]) => Math.hypot(nx[n] - x, nz[n] - z) < r)) continue;
+    const near = [];
+    for (let m = 0; m < nx.length; m++) if (Math.hypot(nx[m] - nx[n], nz[m] - nz[n]) < 22) near.push(m);
+    const list = streetsAt(near);
+    if (list.length < 2) continue;
+    const [a, b] = list;
+    let spot = null;
+    for (let t = 0.8; t <= 6 && !spot; t += 0.7) {
+      for (const [sa, sb] of [[1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        const x = nx[n] + a.dx * sa * (b.w / 2 + t) + b.dx * sb * (a.w / 2 + t);
+        const z = nz[n] + a.dz * sa * (b.w / 2 + t) + b.dz * sb * (a.w / 2 + t);
+        if (roads.onWalk(x, z)) { spot = [x, z]; break; }
+      }
+    }
+    if (!spot) continue;
+    done.push([nx[n], nz[n], 40]);
+    push(spot[0], 1.75, spot[1], 0, 0.11, 3.5, 0.11, 0);
+    list.forEach((s, j) => {
+      const y = 3.05 + j * 0.4;
+      const [x, z] = clear(spot[0], spot[1], y, s.dx, s.dz, 1);
+      blade(x, y, z, s.dx, s.dz, 0.36, s, [nx[n], nz[n]], 0.14);
+    });
+    report.push({ x: nx[n], z: nz[n], signal: false, names: list.map((s) => short[s.id]) });
+  }
+  return { labels, boxes: new Float32Array(boxes), report, origin };
+}
+
 // ---------------------------------------------------------------- street lamps and trees
 export function placeProps(t, city, roads) {
   const trees = [];
@@ -809,9 +975,9 @@ export function tileOrder(city, x, z) {
   return city.tiles.slice().sort((a, b) => d(a) - d(b));
 }
 
-/** The text of city.json (a one-element JSON array: the gzipped map as base64) to the raw map bytes. */
-export async function unpackCity(text) {
-  const b64 = JSON.parse(text)[0];
+/** city.json (the gzipped map as base64, then optional street names) to the raw map bytes. Takes the text or the parsed array. */
+export async function unpackCity(json) {
+  const b64 = (typeof json === 'string' ? JSON.parse(json) : json)[0];
   let gz = Uint8Array.fromBase64?.(b64);
   if (!gz) {
     const bin = atob(b64);
@@ -835,7 +1001,8 @@ export async function fetchCity(url, onProgress, init) {
     if (onProgress && performance.now() - last > 60) { last = performance.now(); onProgress(loaded, total); }
   }
   onProgress?.(loaded, loaded);
-  return { buffer: await unpackCity(await new Blob(chunks).text()), bytes: loaded };
+  const data = JSON.parse(await new Blob(chunks).text());
+  return { buffer: await unpackCity(data), bytes: loaded, extra: data[1] || null };
 }
 
 const buffers = (o, list = []) => {
@@ -849,15 +1016,17 @@ const buffers = (o, list = []) => {
 
 async function run({ url, x, z }) {
   const t0 = performance.now();
-  const { buffer, bytes } = await fetchCity(url, (loaded, total) => self.postMessage({ type: 'progress', loaded, total }));
+  const { buffer, bytes, extra } = await fetchCity(url, (loaded, total) => self.postMessage({ type: 'progress', loaded, total }));
   const t1 = performance.now();
   const city = decode(buffer);
   const roads = prepareRoads(city);
   const { posts, offsets } = roads;
+  const names = extra?.names || [], edgeName = Int16Array.from(extra?.edges || city.graph.edges.map(() => -1));
+  const signs = names.length ? streetSigns(city, roads, names, edgeName) : null;
   const t2 = performance.now();
   const { nx, nz, sig, edges, out } = city.graph;
   self.postMessage({
-    type: 'meta', graph: { nx, nz, sig, edges, out }, loop: city.loop, lLines: city.lLines, posts: posts.slice(), offsets: offsets.slice(),
+    type: 'meta', graph: { nx, nz, sig, edges, out }, loop: city.loop, lLines: city.lLines, posts: posts.slice(), offsets: offsets.slice(), names: names.map(shortName), edgeName, signs,
     grid: { NX: city.NX, NZ: city.NZ, TILE: city.TILE, X0: city.X0, Z0: city.Z0 },
     timing: { fetch: t1 - t0, decode: t2 - t1, bytes },
   });
