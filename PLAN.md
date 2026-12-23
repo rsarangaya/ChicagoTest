@@ -14,9 +14,9 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 - Report real FPS, draw calls and load time before calling anything done.
 
 ## Phases
-1. **Downtown (now):** map, on-foot movement, car / boat / helicopter, traffic, pedestrians, L train, landmarks, first missions.
+1. **Downtown (now):** map, on-foot movement, car / boat / helicopter, traffic, pedestrians, rideable L train with stations, NPCs you can talk to, landmarks, first missions.
 2. **Action:** police and chases, combat if wanted, more missions.
-3. **Depth:** Lower Wacker and other stacked streets, opening bridges, stations.
+3. **Depth:** Lower Wacker and other stacked streets, opening bridges, subway stations.
 4. **Whole city:** more tile files streamed around the player.
 
 ## World
@@ -33,10 +33,10 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 ## Files and interfaces (one owner each; do not edit another owner's file)
 | File | Owner | Exports |
 |---|---|---|
-| tools/*.py, public/city.bin, src/landmarks.js | MAP | `addLandmarks(scene)` |
+| tools/*.py, public/city.bin, src/landmarks.js, src/stations.js | MAP | `addLandmarks(scene)`, `STATIONS` |
 | index.html, vite.config.js, src/main.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
 | src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js | MOVE | below |
-| src/traffic.js, src/people.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
+| src/traffic.js, src/people.js, src/npc.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
 
 `game` is one plain object created in main.js: `{scene, camera, renderer, city, col, input, cam, player, vehicles, traffic, people, train, missions, hud, audio, time, dt, paused}`.
 Every system is `new X(game)` with `update(dt)`. dt is clamped to 0.05. Update order: input, player, vehicles, traffic, people, train, missions, camera, hud, audio, render, `input.endFrame()`.
@@ -69,6 +69,19 @@ Wall jump. Mantle ledges up to 2.4 m above feet. Swim; Space near the river wall
 **Car:** arcade grip with handbrake drift, 0-100 km/h in ~5 s, ~190 km/h top, body roll/pitch, steering eases with speed, chase camera that swings behind but yields to the mouse.
 **Boat:** planing hull, drift, bob, wake. **Helicopter:** W/S pitch, A/D yaw, Q/E strafe, Space/Ctrl up/down, self-levelling, lands on roofs.
 F enters/exits anything, including traffic cars.
+
+## L train system
+- The 8 real Loop stations, in real positions: Clark/Lake, State/Lake, Washington/Wabash, Adams/Wabash, Harold Washington Library, LaSalle/Van Buren, Quincy, Washington/Wells.
+- MAP builds platforms (top y=7.6, both sides clear of the train), canopies and walkable stairs down to the sidewalk as ordinary boxes in `city.bin`, so
+  rendering and collision come for free, and writes `src/stations.js`: `STATIONS = [{name, x, z, dirx, dirz, stairs:[{x,z}..]}]`.
+- LIFE runs the trains: 3 trains, timetable, spacing, braking, doors that open, ~12 s dwell, next-train countdown in the HUD, station announcements.
+- Riding: walk in through open doors (or F at the doors), stand or walk inside while the train carries you, get off at any stop, ride the roof. Third-person camera throughout.
+- `train.floorAt(x,z,yMax)`, `train.velAt(x,z)`, `train.push(p,r,y0,y1)` (car sides, open where doors are open); Player combines these with `col`.
+
+## NPCs
+- **Crowd:** instanced pedestrians with states: walk, wait at crossings, stand and chat, sit, look at phone, run from danger, get knocked down and get up, wait on platforms, board and leave trains.
+- **Named characters:** ~8 people at fixed places, each with a look, a name and a few lines. F talks (small dialogue box with choices). They give the missions and hints, and react to your results.
+- **Drivers:** honk when blocked, brake for you, get out and shout when you take their car.
 
 ## Budgets (desktop, 1080p)
 60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.
