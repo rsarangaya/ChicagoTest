@@ -146,6 +146,14 @@ export class Missions {
     }
   }
 
+  // put a mission start and its beam on real floor, once; its character stands relative to it
+  settle(i) {
+    const s = MISSIONS[i].start;
+    if (s.t !== 'foot' || s.final) return;
+    this._snap(s); s.final = true;
+    this.markers[i].position.set(s.x, s.y, s.z);
+  }
+
   onResult(fn) { this.listeners.push(fn); }
 
   // ---------- flow ----------
@@ -278,10 +286,7 @@ export class Missions {
         this.refresh = 2;
         for (let i = 0; i < MISSIONS.length; i++) {
           const s = MISSIONS[i].start;
-          if (s.t === 'foot' && !s.final && Math.hypot(s.x - pos.x, s.z - pos.z) < 250) {
-            this._snap(s); s.final = true;
-            this.markers[i].position.set(s.x, s.y, s.z);
-          }
+          if (Math.hypot(s.x - pos.x, s.z - pos.z) < 250) this.settle(i);
         }
       }
       for (let i = 0; i < MISSIONS.length; i++) {

@@ -26,12 +26,14 @@ export class Input {
     addEventListener('blur', () => this.clear());
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.clear(); });
     addEventListener('mousedown', (e) => {
+      if (e.target === this.canvas) this.dragging = true;
       const code = 'Mouse' + e.button;
       this.keys.add(code); this.pressed.add(code);
     });
-    addEventListener('mouseup', (e) => this.keys.delete('Mouse' + e.button));
+    addEventListener('mouseup', (e) => { this.dragging = false; this.keys.delete('Mouse' + e.button); });
     addEventListener('mousemove', (e) => {
-      if (!this.locked) return;
+      // without pointer lock (refused in some embeds) holding a button and dragging looks around
+      if (!this.locked && !(this.dragging && e.buttons)) return;
       // some browsers emit a huge spurious delta right after locking
       if (Math.abs(e.movementX) > 600 || Math.abs(e.movementY) > 600) return;
       this.mx += e.movementX; this.my += e.movementY;
@@ -57,6 +59,7 @@ export class Input {
   clear() {
     this.keys.clear(); this.pressed.clear(); this.padHeld.clear();
     this.mx = this.my = this.wheel = this.moveX = this.moveY = 0;
+    this.dragging = false;
   }
 
   down(code) { return this.keys.has(code) || this.padHeld.has(code); }

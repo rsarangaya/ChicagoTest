@@ -9,14 +9,23 @@ Updated 2026-12-23. Phase 1, downtown.
 | Landmarks | MAP | done, 11 landmarks, 3 draw calls |
 | World rendering, worker, collision, main loop | WORLD | done, review fixes in; playable in ~2.4 s on a software GPU |
 | Movement, camera, vehicles | MOVE | done, tests pass; needs a real player's feel check |
-| Traffic, people, L train, missions, HUD, sound | LIFE | started |
+| Traffic, people, missions, HUD, sound | LIFE | done |
 | CTA: 13 stations and 5 line routes | MAP | done |
-| CTA: running trains, buses | LIFE | in progress |
-| NPCs: crowd behaviour, named characters | LIFE | added to plan, started |
-| Integration, numbers, review | Opus + Sonnet | waiting |
+| CTA: running trains, buses | LIFE | done |
+| NPCs: crowd behaviour, 8 named characters | LIFE | done |
+| Integration and review | Opus + Sonnet | played through; needs FPS and feel check on real hardware |
 
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.
 - CTA Red and Blue line subways need an underground level (phase 3).
 - Roosevelt station has side platforms instead of its real island platform; CTA stairs have no handrails.
 - No police or combat yet (phase 2).
+- Real-GPU FPS is unmeasured (built on a machine without a graphics card).
+- About 2% of queued cars can stop inside a junction. Pedestrians pass through each other.
+- Train cars are not connected inside; no 3D station signs.
+
+## Measured (software renderer, local)
+Playable 1.5 s, all tiles 3.3 s, 88-143 draw calls, ~1.0 MB download.
+
+## Run it
+`npm install`, then `npm run dev` and open the printed address. `?webgl` forces WebGL2, F3 shows FPS.

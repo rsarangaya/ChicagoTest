@@ -5,7 +5,7 @@ import {
   InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
 } from 'three/webgpu';
 import {
-  attribute, positionGeometry, normalGeometry, vec3, float, uniformArray, cos, sin, max, select, varying, transformNormalToView,
+  attribute, positionGeometry, normalGeometry, cameraPosition, clamp, vec3, float, uniformArray, cos, sin, max, select, varying, transformNormalToView,
 } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
@@ -111,7 +111,10 @@ function crowdMaterial() {
   const size = attribute('size', 'float');
   let p = rot(rot(positionGeometry, pivot1, own), pivot2, parent);
   p = rot(p, ground, lie);
-  const position = turn(p.mul(size)).add(inst.xyz);
+  // anyone almost in the lens is collapsed to a point (the shadow camera is far away, so shadows stay)
+  const eyeY = clamp(cameraPosition.y, inst.y, inst.y.add(1.8));
+  const inLens = cameraPosition.sub(vec3(inst.x, eyeY, inst.z)).length().lessThan(1.2);
+  const position = select(inLens, inst.xyz, turn(p.mul(size)).add(inst.xyz));
   let n = rot(rot(normalGeometry, zero, own), zero, parent);
   n = turn(rot(n, zero, lie));
 
@@ -347,7 +350,7 @@ export class People {
     const s = this.rand() * e.len, side = this.rand() < 0.5 ? -1 : 1;
     const q = this._walkPoint(e, s, side, this._q);
     const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
-    if (d > 125 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
+    if (d > 125 || d < 9 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
     const y = this._ground(q);
     if (y === null || this._crowded(q.x, q.z, 3.5)) return;
     const p = this._free();

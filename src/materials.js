@@ -417,7 +417,13 @@ function waterMaterial(far) {
     // near banks and towers the mirror picks up the city rather than open sky
     const refl = mix(color(0x55585c), skyBase(R), smoothstep(0.02, 0.2, R.y));
     const col = mix(body, refl, fres).toVar();
-    const spec = pow(max(dot(R, sunDir), 0), 220).mul(2.2).mul(lit);
+    // sun glitter: a faint sheen plus small twinkling points, never enough to flood to white
+    const glint = max(dot(R, sunDir), 0);
+    const dist = toCam.length();
+    const drift = uTime.mul(0.9);
+    const dots = smoothstep(0.74, 0.9, vnoise(P.xz.mul(7).add(drift))).mul(smoothstep(0.55, 0.8, vnoise(P.xz.mul(2.3).sub(drift.mul(0.7)))));
+    const fade = smoothstep(1.5, 7, dist).mul(float(1).sub(smoothstep(60, 220, dist))).mul(float(1).sub(smoothstep(0.07, 0.22, w)));
+    const spec = pow(glint, 90).mul(dots).mul(fade).mul(0.7).add(pow(glint, 160).mul(0.12)).mul(lit);
     col.addAssign(color(0xffdfb0).mul(spec));
     return vec4(col, 1);
   })();

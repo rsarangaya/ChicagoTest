@@ -21,7 +21,7 @@ const CAST = [
   { name: 'Alderman Okafor', ...at(-87.62440, 41.88560), dx: -5, dz: -3, look: [0x66402a, 0x333a45, 0x23262b, 0x8c8c8c], mission: 4,
     hello: 'The city needs someone who can cross it any way there is. Feet, wheels, water, air.',
     tip: 'Learn each leg on its own first. The Grand Tour is all of them back to back.' },
-  { name: 'Lou', x: 134, z: 50, dx: 0, dz: 0, look: [0xe8b490, 0xe8e2d4, 0x6b5a45, 0x6b4423],
+  { name: 'Lou', x: 151, z: 45, dx: 0, dz: 0, look: [0xe8b490, 0xe8e2d4, 0x6b5a45, 0x6b4423],
     hello: 'Hot dogs! No ketchup, do not even ask. New in town?',
     tip: 'Dee runs folks ragged over in Millennium Park. Manny is down Michigan Avenue. Look for the orange beams.',
     extra: ['How do I get around?', 'Any car is yours with F, though the driver will have words. The L stairs are right on the pavement, walk up and hop on.'] },
@@ -58,9 +58,12 @@ export class Npc {
   _snap(n) {
     const col = this.game.col;
     if (!col) return true;
-    if (n.mission !== undefined) { const s = MISSIONS[n.mission].start; n.x = s.x + n.dx; n.z = s.z + n.dz; }
+    let job = null;
+    if (n.mission !== undefined) { this.game.missions?.settle?.(n.mission); job = MISSIONS[n.mission].start; n.x = job.x + n.dx; n.z = job.z + n.dz; }
     for (let r = 0; r <= 24; r += 2) for (let k = 0; k < (r ? 12 : 1); k++) {
       const x = n.x + Math.cos(k / 12 * 6.283) * r, z = n.z + Math.sin(k / 12 * 6.283) * r;
+      // clear of the mission ring, or walking up to talk would start the job
+      if (job && Math.hypot(x - job.x, z - job.z) < 4.6) continue;
       const y = col.floor(x, z, 1.2);
       if (!(y > 0.08 && y < 0.3) || col.floor(x, z, 1000) > 3) continue; // pavement, open sky
       this._p.set(x, y, z);
@@ -124,7 +127,8 @@ export class Npc {
     this.near = null;
     for (const n of this.list) {
       const d = Math.hypot(n.x - P.pos.x, n.z - P.pos.z);
-      if (!n.snapped && d < 200) n.snapped = this._snap(n);
+      // as soon as its tile is in, so nobody shifts when the player arrives
+      if (!n.snapped && game.col?.tiles?.some(t => n.x >= t.x0 && n.x <= t.x1 && n.z >= t.z0 && n.z <= t.z1)) n.snapped = this._snap(n);
       const facing = d < 8;
       if (facing) {
         const want = Math.atan2(-(P.pos.x - n.x), -(P.pos.z - n.z));

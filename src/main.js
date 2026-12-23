@@ -4,7 +4,8 @@ import { createMaterials, createEnvironment, FarShadow, uTime } from './material
 import { City } from './city.js';
 import { Collision } from './collision.js';
 
-const SPAWN = { x: 120, z: 60 };
+// east sidewalk of the Michigan Avenue bridge approach, looking north along it
+const SPAWN = { x: 141.9, z: 42, yaw: -0.18 };
 const params = new URLSearchParams(location.search);
 // ?view=x,y,z,heading,pitch (degrees; heading 0 = north, 90 = east) is a free camera without any game systems
 const view = params.has('view') ? params.get('view').split(',').map(Number) : null;
@@ -133,11 +134,16 @@ async function main() {
         systems.push({ key, system: game[key] });
       } catch (err) { console.error(`${file}.js: new ${name} failed`, err); }
     });
-    const spot = findSpawn(game.col, game.city.posts);
-    if (game.player?.teleport) game.player.teleport(spot.x, spot.z);
-    else {
+    if (game.player?.teleport) {
+      game.player.teleport(SPAWN.x, SPAWN.z);
+      game.player.yaw = SPAWN.yaw;
+      game.cam?.snap?.(SPAWN.yaw);
+      // a car to take, on the plaza beside the sidewalk, out of the traffic
+      const car = game.vehicles?.spawn('car', 147, 57, SPAWN.yaw);
+      if (car) car.parked = true;
+    } else {
       console.warn('no player module, using the free camera');
-      freeCamera = makeFreeCamera(camera, canvas, [spot.x, 2, spot.z, 300, 5]);
+      freeCamera = makeFreeCamera(camera, canvas, [SPAWN.x, 2, SPAWN.z, 10, 5]);
     }
   }
 
@@ -299,27 +305,6 @@ function makeWarmup(renderer, scene, camera) {
     object.frustumCulled = culled;
     for (const o of hidden) o.visible = false;
   };
-}
-
-// a clear patch of pavement near the Michigan Avenue bridge
-function findSpawn(col, posts = []) {
-  const nearPole = (x, z) => {
-    for (let i = 0; i < posts.length; i += 4) if (Math.hypot(posts[i] - x, posts[i + 1] - z) < 14) return true;
-    return false;
-  };
-  const p = { x: 0, z: 0 };
-  for (let r = 0; r < 80; r += 2) {
-    for (let a = 0; a < 6.28; a += 2 / Math.max(2, r)) {
-      p.x = SPAWN.x + Math.cos(a) * r;
-      p.z = SPAWN.z + Math.sin(a) * r;
-      const paved = (dx, dz) => Math.abs(col.floor(p.x + dx, p.z + dz, 3) - 0.12) < 0.02;
-      if (nearPole(p.x, p.z) || !paved(0, 0) || !paved(1.5, 0) || !paved(-1.5, 0) || !paved(0, 1.5) || !paved(0, -1.5)) continue;
-      const x = p.x, z = p.z;
-      if (!col.push(p, 2, 0.3, 2)) return p;
-      p.x = x; p.z = z;
-    }
-  }
-  return { x: SPAWN.x, z: SPAWN.z };
 }
 
 function makeFreeCamera(camera, canvas, v) {
