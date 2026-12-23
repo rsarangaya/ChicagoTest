@@ -6,7 +6,10 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 ## Rules (from the owner)
 - Performance and fast loading first, but never cut a corner the player can see or feel.
 - One runtime dependency (three.js, `three/webgpu` + `three/tsl`). No texture, model or sound files: generate in code.
-- WebGPU first, automatic WebGL2 fallback, `powerPreference: 'high-performance'`.
+- WebGPU first, automatic WebGL2 fallback.
+- **Always request the high-performance graphics card, on both backends.** `src/gpu.js` is the only place a renderer or context is created.
+  three.js ignores `powerPreference` in its WebGL2 fallback, so gpu.js creates that context itself. The card in use shows in the F3 overlay,
+  and the player gets a tip if the browser still picked an integrated or software one.
 - Merge static scenery, instance repeats. No per-frame allocations. Heavy work in a worker.
 - Loading bar; start when the area around the spawn is ready, stream the rest in nearest-first.
 - Always third person: on foot, driving, sailing, flying.
@@ -34,7 +37,7 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 | File | Owner | Exports |
 |---|---|---|
 | tools/*.py, public/city.bin, src/landmarks.js, src/cta.js | MAP | `addLandmarks(scene)`, `STATIONS, LINES` |
-| index.html, vite.config.js, src/main.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
+| index.html, vite.config.js, src/main.js, src/gpu.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
 | src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js | MOVE | below |
 | src/traffic.js, src/people.js, src/npc.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
 
