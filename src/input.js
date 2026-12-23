@@ -44,6 +44,25 @@ export class Input {
       if (!this.locked) this.clear();
     });
     this.canvas?.addEventListener('click', () => this.lock());
+
+    // Ctrl is slide / heli down, so Ctrl+W would close the tab in the middle of play.
+    // In fullscreen the browser lets a page keep its shortcuts; otherwise ask before leaving while playing.
+    document.addEventListener('fullscreenchange', () => this.lockKeys());
+    addEventListener('beforeunload', (e) => {
+      if (!this.playing()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
+  }
+
+  playing() { return !!this.game && this.game.paused === false; }
+
+  lockKeys() {
+    const kb = typeof navigator !== 'undefined' ? navigator.keyboard : null;
+    if (!kb?.lock) return;
+    // Escape is left to the browser so leaving fullscreen stays a single press
+    if (document.fullscreenElement) kb.lock(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyT', 'KeyN', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'ControlLeft', 'ControlRight']).catch(() => {});
+    else kb.unlock?.();
   }
 
   lock() {

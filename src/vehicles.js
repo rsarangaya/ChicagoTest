@@ -3,10 +3,21 @@ import * as THREE from 'three/webgpu';
 import {
   CAR, carGeometry, wheelGeometry, boatGeometry, BOAT_SEAT, heliGeometry, rotorGeometry, tailRotorGeometry, HELI, paintMaterial,
 } from './body.js';
-import { WATER_Y } from './player.js';
+import { WATER_Y, groundReady, limitToWorld, playable } from './player.js';
 
 const H = 1 / 120;
-const BX = 1782, BZ = 2550;
+// where boats are moored and helicopters wait, as [longitude, latitude]
+const ll = (lon, lat) => [(lon + 87.626) * 82873, (41.889 - lat) * 111080];
+const HARBOURS = [
+  [200, 20], [1300, 500], ll(-87.612, 41.878), ll(-87.611, 41.856), ll(-87.606, 41.839), ll(-87.576, 41.789), ll(-87.578, 41.783),
+  ll(-87.636, 41.930), ll(-87.637, 41.944), ll(-87.640, 41.963), ll(-87.527, 41.716),
+  ll(-87.653, 41.910), ll(-87.668, 41.925), ll(-87.694, 41.954), ll(-87.637, 41.862), ll(-87.650, 41.848), ll(-87.680, 41.840), ll(-87.545, 41.730),
+];
+const PADS = [
+  [450, 700], ll(-87.617, 41.864), ll(-87.637, 41.925), ll(-87.702, 41.906), ll(-87.717, 41.884), ll(-87.613, 41.795),
+  ll(-87.752, 41.786), ll(-87.904, 41.978), ll(-87.550, 41.700), ll(-87.655, 41.950),
+];
+const CARS_NEAR = 7, LIMIT = 30;
 const wrap = (a) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
@@ -37,6 +48,7 @@ class Vehicle {
     this.groundPitch = 0; this.groundRoll = 0; this.prevVf = 0; this.bumpT = 0;
     this.home = { x, y, z, yaw };
     this.parked = false;
+    this.transient = false; this.anchor = null;
     this.group = null; this.body = null; this.wheels = null; this.merged = null; this.rotor = null; this.tail = null;
   }
 }
@@ -46,7 +58,10 @@ export class Vehicles {
     this.game = game;
     this.list = [];
     this.acc = 0; this.time = 0;
-    this.pending = null; this.pendingT = 0;
+    this.auto = true;          // place parked vehicles around the player
+    this.anchors = null; this.search = null; this.searchT = 0; this.edgeI = 0;
+    this.free = { car: [], boat: [], heli: [] };
+    this.lastUsed = null;
     this.current = null;
     this.promptText = null;
     this.tmp = new THREE.Vector3();
@@ -86,10 +101,43 @@ export class Vehicles {
   spawn(type, x, z, yaw = 0, color = COLORS[this.list.length % COLORS.length]) {
     let y = type === 'boat' ? WATER_Y : this.game.col?.floor(x, z, 2) ?? 0;
     if (y === -Infinity) y = 0;
-    const v = new Vehicle(type, x, y, z, yaw, color);
-    this._build(v);
+    let v = this.free[type].pop();
+    if (v) this._reuse(v, x, y, z, yaw, color);
+    else {
+      v = new Vehicle(type, x, y, z, yaw, color);
+      this._build(v);
+    }
     this.list.push(v);
     return v;
+  }
+
+  // meshes are kept and reused, so driving across the city does not churn GPU objects
+  _reuse(v, x, y, z, yaw, color) {
+    const { group, body, wheels, merged, rotor, tail } = v;
+    Object.assign(v, new Vehicle(v.type, x, y, z, yaw, color), { group, body, wheels, merged, rotor, tail });
+    const mat = this._material(color);
+    group.traverse((o) => { if (o.isMesh) o.material = mat; });
+    body.rotation.set(0, 0, 0);
+    this._detailed(v, false);
+    group.position.set(x, y, z); group.rotation.set(0, yaw, 0); group.visible = true;
+    this.game.scene?.add(group);
+  }
+
+  release(v) {
+    const i = this.list.indexOf(v);
+    if (i < 0 || v === this.current) return;
+    this.list.splice(i, 1);
+    this.game.scene?.remove(v.group);
+    if (this.lastUsed === v) this.lastUsed = null;
+    this.free[v.type].push(v);
+  }
+
+  // leave the current vehicle where it is, without looking for an exit spot (fast travel)
+  abandon() {
+    const v = this.current;
+    if (!v) return;
+    v.occupied = false; v.throttle = 0; v.drift = false; v.steer = 0;
+    this.current = null;
   }
 
   _build(v) {
@@ -153,6 +201,7 @@ export class Vehicles {
     const player = this.game.player;
     if (!player || !v || this.current) return false;
     this.current = v;
+    this.lastUsed = v;
     v.occupied = true; v.awake = true; v.steer = 0;
     v.p.copy(v.pos); v.prev.copy(v.pos); v.pyaw = v.prevYaw = v.yaw;
     v.grip = 9;
@@ -197,6 +246,7 @@ export class Vehicles {
             }
           }
         }
+        if (col && under) spot = this._bankSpot(v);
         swim = !spot;
       } else if (v.type === 'heli' && !v.grounded) inPlace = true;
       else {
@@ -228,6 +278,22 @@ export class Vehicles {
     return true;
   }
 
+  // under a bridge the deck is everywhere overhead: the bank is what lies beyond the river wall
+  _bankSpot(v) {
+    const col = this.game.col, q = this.side;
+    for (let r = 2; r <= 14; r += 0.8) {
+      for (let i = 0; i < 24; i++) {
+        const a = i / 24 * Math.PI * 2, dx = Math.cos(a), dz = Math.sin(a), x = v.p.x + dx * r, z = v.p.z + dz * r;
+        if (col.ray(v.p.x, -3.8, v.p.z, dx, 0, dz, r) > r - 0.2) continue;
+        const y = col.floor(x, z, 1.2);
+        if (!(y > WATER_Y + 1)) continue;
+        q.set(x, y, z);
+        if (!col.push(q, 0.45, y + 0.45, y + 1.75)) return q.set(x, y, z);
+      }
+    }
+    return null;
+  }
+
   _prompt(text) {
     if (text === this.promptText) return;
     this.promptText = text;
@@ -252,16 +318,9 @@ export class Vehicles {
     const t = g.traffic?.takeNearest?.(player.pos, 4);
     if (t) {
       const v = this.spawn('car', t.x, t.z, t.yaw, t.color);
-      this._trim();
+      v.transient = true;
       this.enter(v);
     }
-  }
-
-  // drop old taken traffic cars
-  _trim() {
-    if (this.list.length <= 20) return;
-    const i = this.list.findIndex((v) => !v.parked && !v.occupied);
-    if (i >= 0) { this.game.scene?.remove(this.list[i].group); this.list.splice(i, 1); }
   }
 
   reset(v) {
@@ -286,6 +345,7 @@ export class Vehicles {
     if (!graph?.edges) return null;
     let best = null, bd = 1e9;
     for (const e of graph.edges) {
+      if (!e) continue; // freed slot
       const p = e.pts;
       for (let i = 0; i + 3 < p.length; i += 2) {
         const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l2 = dx * dx + dz * dz;
@@ -298,15 +358,11 @@ export class Vehicles {
     return best;
   }
 
-  _isWater(x, z) { const col = this.game.col; return !!col && !(col.floor(x, z, -2) >= WATER_Y); }
-
-  // unloaded ground also has no floor, so require some land in sight
-  _loaded(x, z) {
+  // Nothing to stand on near the surface, and whatever is higher up is a bridge (it has an underside), not land.
+  _isWater(x, z) {
     const col = this.game.col;
-    for (let r = 12; r <= 200; r *= 2) {
-      for (let i = 0; i < 8; i++) if (col.floor(x + Math.cos(i * 0.785) * r, z + Math.sin(i * 0.785) * r, 2) > -Infinity) return true;
-    }
-    return false;
+    if (!col || col.floor(x, z, -2) >= WATER_Y) return false;
+    return !(col.floor(x, z, 1.5) > -Infinity) || col.ray(x, -3, z, 0, 1, 0, 2.6) < 2.6;
   }
 
   _boatFits(x, z, yaw) {
@@ -318,106 +374,151 @@ export class Vehicles {
     return true;
   }
 
-  _findWater(cx, cz, maxR) {
-    if (!this.game.col || !this._loaded(cx, cz)) return null;
-    for (let r = 0; r <= maxR; r += 4) {
-      const n = Math.max(1, Math.round(r * 1.2 / 4) * 4);
-      for (let i = 0; i < n; i++) {
-        const a = i / n * Math.PI * 2, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
-        if (!this._isWater(x, z) || this.list.some((v) => v.type === 'boat' && Math.hypot(v.pos.x - x, v.pos.z - z) < 9)) continue;
-        for (let j = 0; j < 8; j++) {
-          const yaw = Math.PI / 2 - j * Math.PI / 8;
-          if (this._boatFits(x, z, yaw)) return { x, z, yaw };
-        }
-      }
-    }
-    return null;
-  }
-
-  _findOpen(cx, cz, radius, maxR, minFrom, fx, fz) {
+  // one candidate for a mooring or a pad; null if it will not do
+  _trySpot(type, x, z) {
     const col = this.game.col, q = this.tmp;
-    if (!col) return null;
-    for (let r = 0; r <= maxR; r += 4) {
-      const n = Math.max(1, Math.round(r * 1.2 / 4) * 4);
-      for (let i = 0; i < n; i++) {
-        const a = i / n * Math.PI * 2, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
-        if (Math.hypot(x - fx, z - fz) < minFrom) continue;
-        const y = col.floor(x, z, 1);
-        if (!(y > -0.5)) continue;
-        q.set(x, y, z);
-        if (col.push(q, radius, y + 0.5, y + 3) || col.ray(x, y + 0.5, z, 0, 1, 0, 30) < 30) continue;
-        let flat = true;
-        for (let j = 0; j < 8 && flat; j++) flat = Math.abs(col.floor(x + Math.cos(j * 0.785) * radius, z + Math.sin(j * 0.785) * radius, y + 0.6) - y) < 0.3;
-        if (flat) return { x, y, z };
+    if (!groundReady(this.game, x, z) || !playable(this.game.city, x, z)) return null;
+    for (let i = 0; i < this.list.length; i++) if (Math.hypot(this.list[i].pos.x - x, this.list[i].pos.z - z) < 10) return null;
+    const me = this.game.player?.pos;
+    if (me && Math.hypot(me.x - x, me.z - z) < 14) return null;
+    if (type === 'boat') {
+      if (!this._isWater(x, z)) return null;
+      for (let j = 0; j < 8; j++) {
+        const yaw = Math.PI / 2 - j * Math.PI / 8;
+        if (this._boatFits(x, z, yaw)) return { x, z, yaw };
       }
+      return null;
     }
-    return null;
+    const y = col.floor(x, z, 1), radius = 4.5;
+    if (!(y > -0.5)) return null;
+    q.set(x, y, z);
+    if (col.push(q, radius, y + 0.5, y + 3) || col.ray(x, y + 0.5, z, 0, 1, 0, 700) < 700) return null;
+    for (let j = 0; j < 8; j++) {
+      if (!(Math.abs(col.floor(x + Math.cos(j * 0.785) * radius, z + Math.sin(j * 0.785) * radius, y + 0.6) - y) < 0.3)) return null;
+    }
+    return { x, z, yaw: 0 };
   }
 
-  _plan() {
-    const s = this.game.player?.pos ?? { x: 0, z: 0 };
-    const sx = s.x, sz = s.z;
-    this.pending = [
-      { kind: 'cars', x: sx, z: sz },
-      { kind: 'heli', x: sx, z: sz, min: 14 },
-      { kind: 'heli', x: 450, z: 700, min: 0 },
-      { kind: 'boat', x: 200, z: 20 },
-      { kind: 'boat', x: 200, z: 20 },
-      { kind: 'boat', x: 1300, z: 500 },
-    ];
+  // spiral outwards a bounded number of candidates per call; returns a spot, null (give up) or undefined (more to do)
+  _spiral(s, budget) {
+    while (budget-- > 0) {
+      const n = Math.max(1, Math.round(s.r * 1.2 / 4) * 4);
+      if (s.i >= n) { s.i = 0; s.r += 4; if (s.r > s.max) return null; continue; }
+      const a = s.i++ / n * Math.PI * 2;
+      const spot = this._trySpot(s.type, s.x + Math.cos(a) * s.r, s.z + Math.sin(a) * s.r);
+      if (spot) return spot;
+    }
+    return undefined;
   }
 
-  _parkCars(cx, cz) {
-    const graph = this.game.city?.graph, col = this.game.col;
-    if (!col) return false;
+  _findWater(cx, cz, max) {
+    if (!this.game.col || !groundReady(this.game, cx, cz)) return null;
+    return this._spiral({ type: 'boat', x: cx, z: cz, r: 0, i: 0, max }, 4000) ?? null;
+  }
+
+  _anchors() {
+    const s = this.game.player.pos;
+    const a = [];
+    const add = (type, x, z, n) => a.push({ type, x, z, n, wait: 0 });
+    for (const [x, z] of HARBOURS) add('boat', x, z, x === 200 && z === 20 ? 2 : 1);
+    for (const [x, z] of PADS) add('heli', x, z, 1);
+    add('heli', s.x, s.z, 1); // one near where the game starts
+    return a;
+  }
+
+  _count(anchor) {
     let n = 0;
-    const park = (x, z, yaw) => {
-      if (Math.hypot(x - cx, z - cz) < 9 || this.list.some((v) => Math.hypot(v.pos.x - x, v.pos.z - z) < 14)) return;
-      const y = col.floor(x, z, 1);
-      if (!(y > -0.5)) return;
-      const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-      for (const o of HULL.car.off) {
-        this.tmp.set(x + fx * o, y, z + fz * o);
-        if (col.push(this.tmp, HULL.car.r, y + 0.5, y + 1.3)) return;
-      }
-      const v = this.spawn('car', x, z, yaw, COLORS[n % COLORS.length]);
-      v.parked = true; n++;
-    };
-    if (graph?.edges) {
-      for (const minCls of [4, 2]) {
-        for (const e of graph.edges) {
-          if (n >= 5) break;
-          if (e.cls < minCls) continue;
-          const p = e.pts, i = Math.max(0, ((p.length / 4) | 0) * 2 - 2);
-          const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l = Math.hypot(dx, dz);
-          if (!(l > 6)) continue;
-          const mx = (p[i] + p[i + 2]) / 2, mz = (p[i + 1] + p[i + 3]) / 2;
-          if (Math.hypot(mx - cx, mz - cz) > 170) continue;
-          const off = Math.max(0, (e.w || 9) / 2 - 1.15);
-          park(mx - dz / l * off, mz + dx / l * off, Math.atan2(-dx, -dz));
-        }
-        if (n >= 3) break;
-      }
-    } else {
-      for (let i = 0; i < 12 && n < 3; i++) park(cx + Math.cos(i) * (14 + i * 3), cz + Math.sin(i) * (14 + i * 3), 0);
-    }
-    return n > 0;
+    for (let i = 0; i < this.list.length; i++) if (this.list[i].anchor === anchor) n++;
+    return n;
   }
 
-  _placeParked() {
-    for (let i = this.pending.length - 1; i >= 0; i--) {
-      const s = this.pending[i];
-      let done = false;
-      if (s.kind === 'cars') done = this._parkCars(s.x, s.z);
-      else if (s.kind === 'boat') {
-        const w = this._findWater(s.x, s.z, 160);
-        if (w) { this.spawn('boat', w.x, w.z, w.yaw).parked = true; done = true; }
-      } else {
-        const w = this._findOpen(s.x, s.z, 4.5, 140, s.min, s.x, s.z);
-        if (w) { this.spawn('heli', w.x, w.z, 0, 0xd8432f).parked = true; done = true; }
-      }
-      if (done) { this.pending.splice(i, 1); break; } // one search per tick
+  // boats and helicopters at their anchors
+  _moorings(dt) {
+    const me = this.game.player.pos, s = this.search;
+    if (s) {
+      const spot = this._spiral(s, 40);
+      if (spot === undefined) return;
+      this.search = null;
+      if (spot) {
+        const v = this.spawn(s.type, spot.x, spot.z, spot.yaw, s.type === 'heli' ? 0xd8432f : COLORS[this.list.length % COLORS.length]);
+        v.parked = v.transient = true; v.anchor = s.anchor;
+      } else s.anchor.wait = this.time + 20;
+      return;
     }
+    this.searchT -= dt;
+    if (this.searchT > 0) return;
+    this.searchT = 0.5;
+    for (let i = 0; i < this.anchors.length; i++) {
+      const a = this.anchors[i];
+      if (a.wait > this.time || Math.hypot(a.x - me.x, a.z - me.z) > 600 || !groundReady(this.game, a.x, a.z) || this._count(a) >= a.n) continue;
+      this.search = { type: a.type, anchor: a, x: a.x, z: a.z, r: 0, i: 0, max: 160 };
+      return;
+    }
+  }
+
+  // cars parked along the side streets around the player, taken from whatever roads are loaded
+  _parkCars() {
+    const edges = this.game.city?.graph?.edges, col = this.game.col, me = this.game.player.pos;
+    if (!edges?.length || !col) return;
+    let have = 0;
+    for (let i = 0; i < this.list.length; i++) {
+      const v = this.list[i];
+      if (v.transient && v.type === 'car' && Math.hypot(v.pos.x - me.x, v.pos.z - me.z) < 260) have++;
+    }
+    if (have >= CARS_NEAR) return;
+    for (let k = 0; k < 600; k++) {
+      if (this.edgeI >= edges.length) { this.edgeI = 0; return; }
+      const e = edges[this.edgeI++];
+      if (!e || e.cls < 4) continue;
+      const p = e.pts, i = Math.max(0, ((p.length / 4) | 0) * 2 - 2);
+      const mx = (p[i] + p[i + 2]) / 2, mz = (p[i + 1] + p[i + 3]) / 2;
+      const d = Math.hypot(mx - me.x, mz - me.z);
+      if (d > 200 || d < 9) continue;
+      // the same streets have cars every time you come back
+      if (((Math.imul(Math.round(mx), 73856093) ^ Math.imul(Math.round(mz), 19349663)) >>> 4) % 3 === 0 && d > 60) continue;
+      const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l = Math.hypot(dx, dz);
+      if (!(l > 6)) continue;
+      const off = Math.max(0, (e.w || 9) / 2 - 1.15);
+      if (this._park(mx - dz / l * off, mz + dx / l * off, Math.atan2(-dx, -dz))) return;
+    }
+  }
+
+  _park(x, z, yaw) {
+    const col = this.game.col;
+    if (!groundReady(this.game, x, z) || !playable(this.game.city, x, z)) return false;
+    for (let i = 0; i < this.list.length; i++) if (Math.hypot(this.list[i].pos.x - x, this.list[i].pos.z - z) < 20) return false;
+    const y = col.floor(x, z, 1);
+    if (!(y > -0.5)) return false;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    for (const o of HULL.car.off) {
+      this.tmp.set(x + fx * o, y, z + fz * o);
+      if (col.push(this.tmp, HULL.car.r, y + 0.5, y + 1.3)) return false;
+    }
+    const v = this.spawn('car', x, z, yaw, COLORS[(Math.abs(Math.round(x + z))) % COLORS.length]);
+    v.parked = v.transient = true;
+    return true;
+  }
+
+  // vehicles far behind go back to the pool; the one you used last stays where you left it
+  _recycle() {
+    const me = this.game.player.pos;
+    let far = null, fd = 0;
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const v = this.list[i];
+      if (!v.transient || v === this.current) continue;
+      const d = Math.hypot(v.pos.x - me.x, v.pos.z - me.z);
+      const keep = v === this.lastUsed ? 2500 : v.type === 'car' ? 320 : 900;
+      if (d > keep) this.release(v);
+      else if (v !== this.lastUsed && d > fd) { fd = d; far = v; }
+    }
+    if (this.list.length > LIMIT && far) this.release(far);
+  }
+
+  _stream(dt) {
+    if (!this.anchors) this.anchors = this._anchors();
+    this._recycle();
+    this._moorings(dt);
+    this._parkCars();
   }
 
   /* ---------------------------------------------------------------- physics */
@@ -425,14 +526,8 @@ export class Vehicles {
   update(dt) {
     const g = this.game, player = g.player, input = g.input;
     this.time += dt;
-    if (!this.pending && player) this._plan();
-    this.pendingT -= dt;
-    if (this.pending?.length && this.pendingT <= 0) {
-      const before = this.pending.length;
-      this._placeParked();
-      this.pendingT = this.pending.length < before ? 0.05 : 1;
-    }
-    if (player) this._interact();
+    if (player && this.auto && !player.traveling) this._stream(dt);
+    if (player && !player.traveling) this._interact();
 
     this.acc += dt;
     while (this.acc >= H - 1e-9) {
@@ -440,7 +535,7 @@ export class Vehicles {
         const v = this.list[i];
         if (!v.awake) continue;
         v.prev.copy(v.p); v.prevYaw = v.pyaw;
-        this._step(v, H, v === this.current ? input : null);
+        this._step(v, H, v === this.current && !player?.traveling ? input : null);
       }
       this.acc -= H;
     }
@@ -520,10 +615,12 @@ export class Vehicles {
   }
 
   _step(v, h, input) {
+    // the map has not arrived under it: hold it exactly where it is
+    if (!groundReady(this.game, v.p.x, v.p.z)) { v.vel.set(0, 0, 0); v.yawRate = 0; return; }
+    if (limitToWorld(this.game, v.p, v.vel, 0.9) === 1 && v === this.current) this.game.player?.edge();
     if (v.type === 'car') this._car(v, h, input);
     else if (v.type === 'boat') this._boat(v, h, input);
     else this._heli(v, h, input);
-    v.p.x = clamp(v.p.x, -BX, BX); v.p.z = clamp(v.p.z, -BZ, BZ);
     if (v.p.y < -30) this.reset(v);
     // go to sleep once nobody is in it and nothing moves
     if (!v.occupied && v.grounded && v.sink <= 0 && v.vel.x ** 2 + v.vel.z ** 2 < 0.02 && (v.type !== 'heli' || v.rotorSpeed < 1)) {
@@ -779,11 +876,12 @@ export class Vehicles {
     for (let i = 0; i < this.foam.length; i++) if ((this.foam[i].t += dt) < 2.2) any = true;
     if (!any) { this.wake.visible = false; return; }
     this.wake.visible = true;
-    const d = this.dummy;
+    const d = this.dummy, o = this.wake.position;
+    if (v) o.set(v.pos.x, 0, v.pos.z);
     for (let i = 0; i < this.foam.length; i++) {
       const f = this.foam[i], k = f.t / 2.2;
       if (k < 1) {
-        d.position.set(f.x, WATER_Y + 0.06, f.z); d.rotation.set(0, f.yaw, 0);
+        d.position.set(f.x - o.x, WATER_Y + 0.06, f.z - o.z); d.rotation.set(0, f.yaw, 0);
         d.scale.set((1.2 + k * 5) * f.s, 1, 1.3 * (1 - k));
       } else d.scale.set(0, 0, 0);
       d.updateMatrix();

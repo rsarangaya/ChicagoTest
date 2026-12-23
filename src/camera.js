@@ -21,6 +21,8 @@ export class CameraRig {
   constructor(game) {
     this.game = game;
     this.camera = game.camera;
+    // model-view matrices computed on the CPU in doubles: no vertex jitter many kilometres from the origin
+    if (game.renderer && 'highPrecision' in game.renderer) game.renderer.highPrecision = true;
     this.yaw = 0;
     this.pitch = -0.12;
     this.sensitivity = 0.0022;

@@ -60,7 +60,7 @@ function world(boxes) {
   game.cam = new CameraRig(game);
   game.cam.pitch = 0;
   game.vehicles = new Vehicles(game);
-  game.vehicles.pending = [];
+  game.vehicles.auto = false;
   game.player.teleport(0, 0);
   return game;
 }
@@ -359,6 +359,207 @@ for (const fps of [30, 60, 144]) {
   g.vehicles.exit();
   const q = p.p.clone();
   check('exit never lands in a wall', !g.col.push(q, 0.34, p.p.y + 0.45, p.p.y + 1.7), `at ${p.p.x.toFixed(2)}, ${p.p.y.toFixed(2)}, ${p.p.z.toFixed(2)}`);
+}
+/* ---- the streamed city */
+// Mock of WORLD's side: index of 2048 m regions, ready(x, z), prefetch(x, z), a road graph near (cx, cz)
+function mockCity(game, { regions = [[0, 0]], ready = () => true } = {}) {
+  const xs = regions.map((r) => r[0]), zs = regions.map((r) => r[1]);
+  const bounds = { x0: Math.min(...xs) * 2048, z0: Math.min(...zs) * 2048, x1: (Math.max(...xs) + 1) * 2048, z1: (Math.max(...zs) + 1) * 2048 };
+  const city = { bounds, index: { regions: regions.map(([x, z]) => [x, z, 1]) }, ready, prefetched: [], prefetch(x, z) { this.prefetched.push([x, z]); return Promise.resolve(); } };
+  game.city = city;
+  return city;
+}
+{
+  const g = world([]), p = g.player;
+  g.col = new Mock(); g.col.floor = (x, z, yMax) => (yMax >= 0 ? 0 : -Infinity);
+  mockCity(g);
+  const toasts = [];
+  g.hud = { toast: (t) => toasts.push(t), prompt() {} };
+  p.teleport(1900, 500);
+  g.cam.yaw = -Math.PI / 2;
+  let maxStep = 0, last = 0;
+  run(g, 60, 30, () => { g.input.moveY = 1; }, () => { const s = hs(p); maxStep = Math.max(maxStep, last - s); last = s; });
+  check('soft edge of the city on foot', p.p.x < 2048 - 9 && p.p.x > 2025 && maxStep < 4 && toasts.length >= 1, `x ${p.p.x.toFixed(2)}, biggest speed drop per frame ${maxStep.toFixed(2)}`);
+  g.cam.yaw = Math.PI / 2;
+  run(g, 60, 1, () => { g.input.moveY = 1; });
+  check('walks straight back from the edge', p.p.x < 2033 && hs(p) > 6, `x ${p.p.x.toFixed(1)}`);
+  p.teleport(1500, 500);
+  const v = g.vehicles.spawn('car', 1500, 500, -Math.PI / 2);
+  g.vehicles.enter(v);
+  let worst = 0; last = 0;
+  run(g, 60, 25, () => { g.input.moveY = 1; }, () => { worst = Math.max(worst, last - v.speed); last = v.speed; });
+  check('soft edge of the city by car', v.p.x < 2048 - 9 && v.p.x > 2000 && worst < 1.2, `x ${v.p.x.toFixed(1)}, biggest slowdown ${(worst * 60).toFixed(0)} m/s2`);
+}
+for (const mode of ['foot', 'car', 'heli']) {
+  const g = world([]), p = g.player;
+  let limit = 300;
+  mockCity(g, { regions: [[0, 0], [1, 0]], ready: (x) => x < limit });
+  g.col.floor = (x, z, yMax) => (x < limit && yMax >= 0 ? 0 : -Infinity); // unloaded ground has no floor at all
+  p.teleport(200, 0);
+  g.cam.yaw = -Math.PI / 2;
+  let v = null;
+  if (mode !== 'foot') { v = g.vehicles.spawn(mode, 200, 0, -Math.PI / 2); g.vehicles.enter(v); }
+  let minY = 0, maxX = 0;
+  const q = () => (v ? v.p : p.p);
+  if (mode === 'heli') run(g, 60, 1.5, () => { g.input.held.add('Space'); });
+  g.input.held.clear();
+  run(g, 60, 12, () => { g.input.moveY = 1; }, () => { minY = Math.min(minY, q().y); maxX = Math.max(maxX, q().x); });
+  const waited = maxX < limit && minY > -0.01;
+  limit = 1e9;
+  run(g, 60, 3, () => { g.input.moveY = 1; });
+  check(`waits for the map, then goes on (${mode})`, waited && q().x > 310, `held at ${maxX.toFixed(1)}, lowest ${minY.toFixed(2)}, then ${q().x.toFixed(0)}`);
+}
+{
+  const g = world([]), p = g.player;
+  let ok = false;
+  mockCity(g, { ready: () => ok });
+  p.teleport(100, 100, 5);
+  run(g, 60, 1, () => { g.input.moveY = 1; });
+  check('never falls where nothing is loaded', p.p.y === 5 && p.p.x === 100 && p.p.z === 100);
+}
+
+/* ---- the same far from the origin */
+{
+  const rel = (ox, oz) => {
+    const g = world([{ x0: ox - 10, x1: ox + 10, z0: oz - 9, z1: oz - 8, y0: 0, y1: 1 }]), p = g.player;
+    g.col.floor = ((f) => (x, z, y) => (y >= 0 ? Math.max(0, ...g.col.boxes.filter((b) => x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && b.y1 <= y).map((b) => b.y1)) : -Infinity))();
+    mockCity(g, { regions: [[Math.floor(ox / 2048), Math.floor(oz / 2048)]] });
+    p.teleport(ox, oz);
+    const out = [];
+    run(g, 144, 2.5, (t, g2, i, fps) => { g.input.moveY = 1; g.input.moveX = t > 1 ? 0.4 : 0; if (at(i, fps, 0.7)) g.input.press('Space'); if (at(i, fps, 1.8)) g.input.press('ShiftLeft'); },
+      () => { const c = g.camera.position; out.push(p.pos.x - ox, p.pos.y, p.pos.z - oz, c.x - ox, c.y, c.z - oz); });
+    return { out, g };
+  };
+  const a = rel(100, 100), b = rel(-18000, 14000);
+  let worst = 0;
+  for (let i = 0; i < a.out.length; i++) worst = Math.max(worst, Math.abs(a.out[i] - b.out[i]));
+  check('movement and camera identical at -18000, 14000', worst < 1e-6, `worst ${worst.toExponential(1)} m`);
+  const m = b.g.player.mesh.skeleton;
+  b.g.player.root.updateMatrixWorld(true);
+  m.update();
+  let big = 0;
+  for (let i = 0; i < m.bones.length; i++) for (let k = 12; k < 15; k++) big = Math.max(big, Math.abs(m.boneMatrices[i * 16 + k]));
+  const im = b.g.player.puffs.instanceMatrix.array;
+  let dust = 0;
+  for (let i = 0; i < 32; i++) if (im[i * 16]) for (let k = 12; k < 15; k++) dust = Math.max(dust, Math.abs(im[i * 16 + k]));
+  check('skinning and dust stay in small numbers far away', big < 3 && dust < 30, `bone ${big.toFixed(2)}, dust ${dust.toFixed(1)}`);
+}
+
+/* ---- vehicles around the city */
+{
+  const g = world([]), p = g.player, V = g.vehicles;
+  mockCity(g, { regions: [[0, 0], [1, 0], [2, 0], [-1, 0], [0, -1], [-1, -1]] });
+  const edges = [];
+  for (let x = -600; x < 4000; x += 60) edges.push({ a: 0, b: 1, cls: 5, w: 10, pts: Float32Array.of(x, 40, x + 50, 40), len: 50 });
+  g.city.graph = { edges };
+  g.col.floor = (x, z, y) => (y >= 0 ? 0 : -Infinity);
+  V.auto = true;
+  p.teleport(0, 0);
+  run(g, 30, 8, null);
+  const near = () => V.list.filter((v) => v.type === 'car' && Math.abs(v.pos.x - p.pos.x) < 260).length;
+  const first = near();
+  const mine = V.list.find((v) => v.type === 'car');
+  V.enter(mine); V.exit();
+  const left = mine.pos.clone();
+  p.teleport(1200, 0);
+  run(g, 30, 8, null);
+  check('parked cars follow the player', first >= 4 && near() >= 4 && V.list.length <= 30, `${first} then ${near()}, list ${V.list.length}`);
+  check('the car you used stays where you left it', V.list.includes(mine) && mine.pos.distanceTo(left) < 0.1);
+  p.teleport(3600, 0);
+  run(g, 30, 8, null);
+  check('until you are kilometres away', !V.list.includes(mine) || mine.anchor !== null || mine.pos.distanceTo(left) > 1, `pool ${V.free.car.length}`);
+  const made = V.free.car.length + V.list.filter((v) => v.type === 'car').length;
+  for (const x of [0, 1500, 3000, 0]) { p.teleport(x, 0); run(g, 30, 6, null); }
+  const after = V.free.car.length + V.list.filter((v) => v.type === 'car').length;
+  check('car meshes are pooled', after <= made + 2, `${made} -> ${after} objects`);
+}
+{
+  const g = world([]), p = g.player, V = g.vehicles;
+  mockCity(g);
+  // a river 40 m wide, east of x = 230
+  g.col.floor = (x, z, y) => (y >= 0 && !(x > 230 && x < 270) ? 0 : -Infinity);
+  V.auto = true;
+  p.teleport(215, 20);
+  run(g, 30, 10, null);
+  const boats = V.list.filter((v) => v.type === 'boat'), helis = V.list.filter((v) => v.type === 'heli');
+  check('boats and a helicopter appear at their places', boats.length === 2 && boats.every((b) => b.pos.x > 230 && b.pos.x < 270) && helis.length >= 1, `${boats.length} boats at ${boats.map((b) => b.pos.x.toFixed(0) + ',' + b.pos.y + ',' + b.pos.z.toFixed(0)).join(' ')}, ${helis.length} helicopters`);
+}
+
+/* ---- fast travel */
+{
+  const g = world([]), p = g.player;
+  let loaded = false;
+  mockCity(g, { regions: [[0, 0], [-9, 6]], ready: (x) => x > -1000 || loaded });
+  // road at 0, pavement at 0.12 east of x = -18000
+  g.col.floor = (x, z, y) => { const h = x > -18000 + 6 ? 0.12 : 0; return y >= h ? h : -Infinity; };
+  const fades = [];
+  g.hud = { fade: (a) => fades.push(a), toast() {}, prompt() {} };
+  const v = g.vehicles.spawn('car', 0, 0, 0);
+  g.vehicles.enter(v);
+  let result = null;
+  p.travel(-18000, 14000).then((r) => { result = r; });
+  await null; await null; // the mock prefetch resolves in a microtask
+  run(g, 60, 1.5, () => { g.input.moveY = 1; });
+  const waiting = p.traveling && p.mode === 'car';
+  loaded = true;
+  run(g, 60, 0.5, null);
+  await Promise.resolve();
+  check('travel waits for the map, fades, lands on pavement', waiting && result === true && p.mode === 'foot' && Math.abs(p.p.x + 18000 - 6) < 8 && p.p.y === 0.12 && !v.occupied && fades.join() === '1,0' && g.city.prefetched.length === 1,
+    `at ${p.p.x.toFixed(1)}, ${p.p.y}, ${p.p.z.toFixed(1)}`);
+  check('camera follows the travel at once', g.camera.position.distanceTo(p.pos) < 7);
+  check('no travel outside the city', (await p.travel(50000, 0)) === false);
+}
+
+/* ---- ceiling, stairs, bridge, key guard */
+{
+  const g = world([{ x0: -3, x1: 3, z0: -3, z1: 3, y0: 2.3, y1: 2.6 }]), p = g.player;
+  let head = 0;
+  run(g, 60, 1.2, (t, g2, i) => { if (i === 2) g.input.press('Space'); }, () => { head = Math.max(head, p.p.y + 1.75); });
+  check('head stops at an overhang', head <= 2.301 && p.grounded && Math.hypot(p.p.x, p.p.z) < 0.01, `head ${head.toFixed(2)}, ${Math.hypot(p.p.x, p.p.z).toFixed(2)} m sideways`);
+}
+// the L stairs as tools/stations.py builds them: 20 thin treads of 0.42 m
+const stairs = () => {
+  const b = [];
+  for (let i = 0; i < 20; i++) {
+    const h = Math.round((0.12 + 7.48 * (i + 1) / 20) * 10) / 10;
+    b.push({ x0: -1, x1: 1, z0: -3 - (i + 1) * 0.42, z1: -3 - i * 0.42, y0: h > 1.3 ? h - 0.5 : 0, y1: h });
+  }
+  b.push({ x0: -1, x1: 1, z0: -20, z1: -11.4, y0: 6.2, y1: 7.6 });
+  return b;
+};
+for (const fps of [30, 60, 144]) {
+  const g = world(stairs()), p = g.player;
+  let slow = 99, mantled = false, t0 = null;
+  run(g, fps, 2.2, (t, g2, i) => { g.input.moveY = 1; if ([0.3, 0.75, 1.15].some((s) => at(i, fps, s))) g.input.press('Space'); }, (t) => {
+    if (p.state === 'mantle') mantled = true;
+    if (t > 0.3 && p.p.z > -11.4) slow = Math.min(slow, hs(p));
+    if (t0 === null && p.p.y > 7.5) t0 = t;
+  });
+  check(`jumps up L stairs cleanly at ${fps} Hz`, !mantled && slow > 6 && t0 !== null && t0 < 1.8, `top in ${t0?.toFixed(2)} s, slowest ${slow.toFixed(1)} m/s`);
+}
+{
+  // boat under a bridge: deck 40 m wide over a river between walls at x = 200 and 224
+  const g = world([{ x0: 180, x1: 244, z0: -20, z1: 20, y0: -0.9, y1: 0 }, { x0: 199.8, x1: 200, z0: -80, z1: 80, y0: -8, y1: -1 }, { x0: 224, x1: 224.2, z0: -80, z1: 80, y0: -8, y1: -1 }]);
+  g.col.floor = (x, z, y) => (y >= 0 && (x < 200 || x > 224 || Math.abs(z) <= 20) ? 0 : -Infinity);
+  const b = g.vehicles.spawn('boat', 204, 0, 0);
+  g.vehicles.enter(b);
+  g.vehicles.exit();
+  check('leaving a boat under a bridge lands on the bank', g.player.p.x < 200 && g.player.p.y === 0 && g.player.state !== 'swim', `x ${g.player.p.x.toFixed(1)} y ${g.player.p.y}`);
+}
+{
+  const handlers = {}, locked = [];
+  globalThis.window = globalThis;
+  globalThis.addEventListener = (n, f) => { handlers[n] = f; };
+  globalThis.document = { addEventListener: (n, f) => { handlers[n] = f; }, fullscreenElement: {}, pointerLockElement: null };
+  Object.defineProperty(globalThis, 'navigator', { value: { keyboard: { lock: (k) => { locked.push(...k); return Promise.resolve(); }, unlock() {} } }, configurable: true });
+  const { Input } = await import('../src/input.js');
+  const game = { paused: true };
+  new Input(game);
+  const ask = () => { let asked = false; handlers.beforeunload({ preventDefault: () => { asked = true; } }); return asked; };
+  const idle = ask();
+  game.paused = false;
+  handlers.fullscreenchange();
+  check('Ctrl+W guard', !idle && ask() && locked.includes('KeyW'));
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

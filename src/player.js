@@ -5,23 +5,93 @@
 // Moving platforms (CTA trains): the train calls player.carry(dx, dz, dyaw) right after it moves, when
 // player.riding is true. train.floorAt / train.push are combined with col here, train.velAt is only used to
 // keep momentum when the player leaves the train.
+// The city streams: nothing moves onto ground that is not ready (city.ready), and the edge of the playable
+// regions slows you down softly. Fast travel: player.travel(x, z) -> Promise<boolean>.
 // Buses and benches: player.sit({pos, yaw, interior?}) / player.stand(x?, y?, z?). seat.pos is the floor under the seat.
 import * as THREE from 'three/webgpu';
 import { personGeometry, PIVOTS, PARENTS, PARTS as P } from './body.js';
 
 export const WATER_Y = -5;
 const H = 1 / 120;
-const R = 0.35, STEP = 0.45, TALL = 1.75;
+const R = 0.35, STEP = 0.45, AIR_STEP = 0.65, TALL = 1.75;
 export const RUN = 7, SPRINT = 10.5, DASH_SPEED = 19, DASH_TIME = 0.22;
 const G_UP = 24, G_DOWN = 30, JUMP_V = Math.sqrt(2 * G_UP * 1.5), AIRJUMP_V = 8.2;
 const SWIM_Y = WATER_Y - 1.25;
-const BX = 1782, BZ = 2550;
+const REGION = 2048, EDGE_PAD = 10;
 const NB = PIVOTS.length, HIP = NB * 3, PITCH = HIP + 1, POSE = HIP + 2;
 
 const wrap = (a) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ease = (t) => t * t * (3 - 2 * t);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
+
+/* ---------------------------------------------------------------- the streamed city */
+
+let regionIndex = null, regionSet = null;
+const key = (rx, rz) => (rx + 512) * 1024 + rz + 512;
+
+// Playable: inside city.bounds and in a region that has data (city.js keeps their keys once the index is in).
+export function playable(city, x, z) {
+  if (city?.playable) return city.playable(x, z);
+  const b = city?.bounds;
+  if (b ? x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1 : x < -1792 || x > 1792 || z < -2560 || z > 2560) return false;
+  const index = city?._has ?? city?.index?.regions;
+  if (!index) return true;
+  if (index !== regionIndex) { // numbers instead of string keys, so asking does not allocate
+    regionIndex = index;
+    regionSet = new Set();
+    for (const r of index) {
+      if (typeof r === 'string') { const i = r.indexOf('_'); regionSet.add(key(+r.slice(0, i), +r.slice(i + 1))); }
+      else regionSet.add(key(r[0], r[1]));
+    }
+  }
+  return regionSet.has(key(Math.floor(x / REGION), Math.floor(z / REGION)));
+}
+
+export function groundReady(game, x, z) { return game.city?.ready ? !!game.city.ready(x, z) : true; }
+
+// distance from (x, z) along the unit vector to where test() turns false, at most len
+function reach(game, test, x, z, dx, dz, len) {
+  let a = 0, b = len;
+  for (let i = 0; i < 9; i++) {
+    const m = (a + b) / 2;
+    if (test(game, x + dx * m, z + dz * m)) a = m; else b = m;
+  }
+  return a;
+}
+const inCity = (game, x, z) => playable(game.city, x, z);
+
+function limitAxis(game, x, z, v, alongX, rate) {
+  const sign = v > 0 ? 1 : -1, len = Math.abs(v) / rate + EDGE_PAD + 2;
+  const dx = alongX ? sign : 0, dz = alongX ? 0 : sign;
+  if (inCity(game, x + dx * len, z + dz * len)) return v;
+  const cap = Math.max(0, reach(game, inCity, x, z, dx, dz, len) - EDGE_PAD) * rate;
+  return Math.abs(v) > cap ? sign * cap : v;
+}
+
+// Slows vel (x, z) before the city edge and before ground that has not arrived. Returns 1 at the city edge,
+// 2 while waiting for the map, 0 otherwise. Does not allocate.
+export function limitToWorld(game, pos, vel, rate = 1.5) {
+  if (!game.city) return 0;
+  let why = 0;
+  const x = pos.x, z = pos.z;
+  if (inCity(game, x, z)) { // somebody put outside may always walk back
+    if (vel.x) { const n = limitAxis(game, x, z, vel.x, true, rate); if (n !== vel.x) { vel.x = n; why = 1; } }
+    if (vel.z) { const n = limitAxis(game, x, z, vel.z, false, rate); if (n !== vel.z) { vel.z = n; why = 1; } }
+    if (!inCity(game, x + vel.x * 0.05, z + vel.z * 0.05)) { vel.x = 0; vel.z = 0; why = 1; }
+  }
+  if (game.city.ready) {
+    const s = Math.hypot(vel.x, vel.z);
+    if (s > 0.01) {
+      const dx = vel.x / s, dz = vel.z / s, len = s * 0.7 + 4;
+      if (!groundReady(game, x + dx * len, z + dz * len)) {
+        const cap = Math.max(0, reach(game, groundReady, x, z, dx, dz, len) - 1.5) * 1.5;
+        if (s > cap) { vel.x *= cap / s; vel.z *= cap / s; why = 2; }
+      }
+    }
+  }
+  return why;
+}
 
 export class Player {
   constructor(game) {
@@ -55,6 +125,8 @@ export class Player {
     this.stepOff = 0; this.knockT = 0; this.tuckT = 1; this.landT = 1;
     this.mT = 0; this.mDur = 0; this.mFrom = new THREE.Vector3(); this.mTo = new THREE.Vector3();
     this.wishX = 0; this.wishZ = 0;
+    this.trip = null;                 // fast travel in progress
+    this.edgeT = 0; this.waiting = false;
 
     this.phase = 0; this.time = 0; this.lean = 0; this.roll = 0; this.prevSpeed = 0; this.prevYaw = 0;
     this.cur = new Float32Array(POSE); this.tgt = new Float32Array(POSE); this.from = new Float32Array(POSE);
@@ -74,9 +146,11 @@ export class Player {
       b.position.set(p[0] - o[0], p[1] - o[1], p[2] - o[2]);
       if (par >= 0) bones[par].add(b);
     });
-    mesh.add(bones[0]);
-    mesh.updateMatrixWorld(true);
-    mesh.bind(new THREE.Skeleton(bones));
+    // The bones are not children of the mesh and the bind is detached, so the bone matrices stay small numbers.
+    // World sized ones would cancel in 32 bit floats and make the character shimmer far from the origin.
+    bones[0].updateMatrixWorld(true);
+    mesh.bindMode = THREE.DetachedBindMode;
+    mesh.bind(new THREE.Skeleton(bones), new THREE.Matrix4());
     mesh.castShadow = true; mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     this.bones = bones;
@@ -99,6 +173,13 @@ export class Player {
     this.game.scene?.add(im);
   }
 
+  // called by vehicles / the HUD when the edge of the city holds you back
+  edge() {
+    if (this.edgeT > 0) return;
+    this.edgeT = 8;
+    this.game.hud?.toast?.('This is the edge of the city');
+  }
+
   emit(x, y, z, vx, vy, vz, sx, sy, sz, yaw, life) {
     const e = this.puff[this.puffI++ % this.puff.length];
     e.life = e.max = life; e.x = x; e.y = y; e.z = z; e.vx = vx; e.vy = vy; e.vz = vz; e.sx = sx; e.sy = sy; e.sz = sz; e.yaw = yaw;
@@ -114,7 +195,8 @@ export class Player {
 
   _updatePuffs(dt) {
     let any = false;
-    const d = this.dummy;
+    const d = this.dummy, o = this.puffs.position;
+    o.copy(this.p); // instance matrices stay small, the offset goes through the model matrix
     for (let i = 0; i < this.puff.length; i++) {
       const e = this.puff[i];
       e.life -= dt;
@@ -122,7 +204,7 @@ export class Player {
         any = true;
         e.x += e.vx * dt; e.y += e.vy * dt; e.z += e.vz * dt;
         const k = e.life / e.max;
-        d.position.set(e.x, e.y, e.z); d.rotation.set(0, e.yaw, 0); d.scale.set(e.sx * k, e.sy * k, e.sz);
+        d.position.set(e.x - o.x, e.y - o.y, e.z - o.z); d.rotation.set(0, e.yaw, 0); d.scale.set(e.sx * k, e.sy * k, e.sz);
       } else d.scale.set(0, 0, 0);
       d.updateMatrix();
       this.puffs.setMatrixAt(i, d.matrix);
@@ -134,6 +216,7 @@ export class Player {
   /* ---------------------------------------------------------------- outside interface */
 
   teleport(x, z, y) {
+    this.acc = 0;
     const col = this.game.col;
     if (y === undefined) {
       y = col?.floor(x, z, 2) ?? 0;
@@ -145,6 +228,72 @@ export class Player {
     this.v.set(0, 0, 0); this.vel.set(0, 0, 0);
     this.stepOff = 0; this.acc = 0; this.state = 'ground'; this.grounded = true; this.speed = 0;
     this.root.position.copy(this.p);
+  }
+
+  // Fast travel. Loads the destination, fades, lands on pavement. Resolves true when there.
+  // hud.fade(1 | 0, seconds) is called if it exists; `traveling` can be read by anyone else.
+  get traveling() { return !!this.trip; }
+
+  travel(x, z) {
+    if (this.trip || !playable(this.game.city, x, z)) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const trip = this.trip = { x, z, t: 0, loaded: false, resolve };
+      this.game.hud?.fade?.(1, 0.25);
+      try {
+        const loading = this.game.city?.prefetch?.(x, z);
+        if (loading?.then) loading.then(() => { trip.loaded = true; }, () => { trip.t = 1e3; });
+        else trip.loaded = true;
+      } catch { trip.t = 1e3; }
+    });
+  }
+
+  _travelStep(dt) {
+    const t = this.trip;
+    t.t += dt;
+    this.vel.set(0, 0, 0); this.v.set(0, 0, 0); this.speed = 0; this.acc = 0;
+    if (t.t > 30) return this._endTravel(false);
+    if (t.t < 0.3 || !t.loaded || !groundReady(this.game, t.x, t.z)) return;
+    const spot = this._landingSpot(t.x, t.z);
+    if (!spot) return this._endTravel(false);
+    this.game.vehicles?.abandon?.(); // it stays where it was
+    if (this.sitting) this.sitting = null;
+    this.mode = 'foot'; this.vehicle = null; this.root.visible = true;
+    this.teleport(spot.x, spot.z, spot.y);
+    // look down the street, not into a shop window
+    const road = this.game.vehicles?._roadSpot?.(spot.x, spot.z);
+    if (road) this.yaw = road.yaw;
+    this.root.rotation.set(0, this.yaw, 0);
+    this.game.cam?.snap?.(this.yaw);
+    this._endTravel(true);
+  }
+
+  _endTravel(ok) {
+    const t = this.trip;
+    this.trip = null;
+    this.game.hud?.fade?.(0, 0.35);
+    if (!ok) this.game.hud?.toast?.('Could not travel there');
+    t.resolve(ok);
+  }
+
+  // nearest open pavement, else any open ground
+  _landingSpot(cx, cz) {
+    const col = this.game.col, q = this.q;
+    if (!col) return { x: cx, y: 0, z: cz };
+    let other = null;
+    for (let r = 0; r <= 160; r += 2) {
+      const n = Math.max(1, Math.round(r * 2.5));
+      for (let i = 0; i < n; i++) {
+        const a = i / n * Math.PI * 2, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+        const y = col.floor(x, z, 1.5);
+        if (!(y > -0.5)) continue;
+        q.set(x, y, z);
+        if (col.push(q, 0.9, y + 0.45, y + 1.8) || col.ray(x, y + 0.3, z, 0, 1, 0, 700) < 700) continue;
+        if (y > 0.05 && y < 0.3) return { x, y, z };
+        other ??= { x, y, z };
+      }
+      if (other && r > 30) break;
+    }
+    return other;
   }
 
   hitBy(vx, vz) {
@@ -213,6 +362,13 @@ export class Player {
 
   update(dt) {
     this.time += dt;
+    this.edgeT -= dt;
+    if (this.trip) {
+      this._travelStep(dt);
+      this._animate(dt);
+      this._updatePuffs(dt);
+      return;
+    }
     if (this.mode !== 'foot') {
       this.stamina = Math.min(3, this.stamina + dt / 2.2);
       this._animate(dt);
@@ -271,6 +427,8 @@ export class Player {
     this.tuckT += h; this.landT += h;
     this.stamina = Math.min(3, this.stamina + h / 2.2);
     this.stepOff *= Math.exp(-16 * h);
+    this.waiting = !groundReady(this.game, p.x, p.z);
+    if (this.waiting) { v.set(0, 0, 0); return; } // the map has not arrived: hold, never fall
     let wx = this.wishX, wz = this.wishZ;
     const wish = Math.hypot(wx, wz);
 
@@ -425,6 +583,16 @@ export class Player {
     const top = col.floor(x, z, p.y + 2.4);
     const rise = top - p.y;
     if (!(rise > (this.grounded ? 0.9 : 0.5) && rise <= 2.4)) return false;
+    // a staircase is for running and jumping up, not climbing: there must be one sheer rise
+    const far = Math.hypot(x - p.x, z - p.z);
+    let last = p.y, sheer = false;
+    for (let d = 0.2; !sheer && d < far + 0.2; d += 0.2) {
+      const t = Math.min(d, far), y = col.floor(p.x + dx * t, p.z + dz * t, p.y + 2.4);
+      if (y - last > 0.6) sheer = true;
+      if (y > -Infinity) last = y;
+    }
+    if (!sheer) return false;
+    if (col.ray(x, top + 0.1, z, 0, 1, 0, 1.6) < 1.6) return false;
     q.set(x, top, z);
     if (col.push(q, 0.25, top + 0.15, top + 1.7)) return false;
     // push() cannot tell that a point deep inside a building is inside, a ray through its wall can
@@ -462,7 +630,8 @@ export class Player {
     // buoyancy: critically damped toward the float height
     v.y += ((SWIM_Y - p.y) * 30 - v.y * 11) * h;
     p.y += v.y * h;
-    p.x = clamp(p.x + v.x * h, -BX, BX); p.z = clamp(p.z + v.z * h, -BZ, BZ);
+    if (limitToWorld(this.game, p, v) === 1) this.edge();
+    p.x += v.x * h; p.z += v.z * h;
     this._collide(p.y + 0.2, p.y + 1.6);
     // shallow shore
     const ground = this._floor(p.x, p.z, p.y + 0.9);
@@ -494,13 +663,23 @@ export class Player {
   _move(h, vy = this.v.y) {
     const p = this.p, v = this.v, train = this.game.train;
     const oldY = p.y;
-    p.x = clamp(p.x + v.x * h, -BX, BX);
-    p.z = clamp(p.z + v.z * h, -BZ, BZ);
+    if (limitToWorld(this.game, p, v) === 1) this.edge();
+    p.x += v.x * h;
+    p.z += v.z * h;
     p.y += vy * h;
-    this._collide(p.y + STEP, p.y + (this.state === 'slide' ? 1.0 : TALL));
-
     const was = this.grounded;
-    const yMax = Math.max(oldY, p.y) + (was || v.y <= 0 ? STEP : 0.02);
+    const tall = this.state === 'slide' ? 1.0 : TALL;
+    // head against an overhang
+    if (!was && p.y > oldY && this.game.col) {
+      const from = oldY + 0.9, len = p.y + tall - from;
+      const hit = this.game.col.ray(p.x, from, p.z, 0, 1, 0, len);
+      if (hit < len) { p.y = Math.max(oldY, from + hit - tall - 0.02); v.y = 0; }
+    }
+    // in the air a little more is stepped over, so jumping up a staircase carries you up it
+    const step = was ? STEP : AIR_STEP;
+    this._collide(p.y + step, p.y + tall);
+
+    const yMax = Math.max(oldY, p.y) + step;
     const gc = this.game.col ? this.game.col.floor(p.x, p.z, yMax) : 0;
     const gt = train?.floorAt?.(p.x, p.z, yMax) ?? -Infinity;
     const g = gt > gc ? gt : gc;
@@ -521,6 +700,11 @@ export class Player {
       }
     } else {
       this.grounded = false;
+      // rising into the next tread: ride up over it
+      if (!was && v.y > 0 && g > p.y && g - oldY <= AIR_STEP) {
+        this.stepOff = clamp(this.stepOff + p.y - g, -0.5, 0.5);
+        p.y = g;
+      }
       if (was && v.y <= 0) { this.coyote = 0.1; if (this.state === 'ground' || this.state === 'slide') this.state = 'air'; }
     }
     if (this.grounded) {
