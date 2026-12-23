@@ -91,5 +91,29 @@ F enters/exits anything, including traffic cars.
 - **Named characters:** ~8 people at fixed places, each with a look, a name and a few lines. F talks (small dialogue box with choices). They give the missions and hints, and react to your results.
 - **Drivers:** honk when blocked, brake for you, get out and shout when you take their car.
 
+## Signs and real stations (phase 1.5)
+**Destination signs.** Every train and bus shows line and destination, front, rear and sides, readable from the street:
+| Line | Inbound | Outbound |
+|---|---|---|
+| Brown | Loop | Kimball |
+| Orange | Loop | Midway |
+| Pink | Loop | 54th/Cermak |
+| Purple Express | Loop | Linden |
+| Green | Harlem/Lake (westbound) | Ashland/63rd and Cottage Grove, alternating (southbound) |
+
+Signs are in the line colour and switch from Loop to the outbound terminal while circling the Loop. Announcements, platform countdown boards and the HUD
+use the same wording ("Green Line to Harlem/Lake, 2 min"). Buses show route number, name and real destination (for example "20 Madison").
+
+**Street signs.** Green Chicago blades with white text on signal poles and corners, one per crossing street, both sides, with real names from the map
+("N Michigan Ave") and the Chicago block number (0 at State and Madison, 800 per mile). Current street name on the HUD under the minimap.
+`city.json` becomes `[base64, {names:[...], edges:[nameIndex per graph edge, -1 for none]}]`.
+
+**Shared text.** `src/signs.js` (WORLD): `makeTextAtlas(labels) -> {texture, uv(i)}` with labels `{text, bg, fg, stripe?, w, h}`; one canvas texture with
+mipmaps, drawn at load. All signs instanced: at most 3 extra draw calls for streets and stations, 1-2 for vehicles.
+
+**Stations.** Each station follows the real one, researched, not one template: platform type (side or island), length, canopy shape and colour, station house,
+mezzanine, transfer bridge, stair positions by street corner, railings, windbreaks, real name signs. Facts and sources go in `docs/stations.md` before modelling.
+Where the real station is closed or being rebuilt, model its last open form and say so.
+
 ## Budgets (desktop, 1080p)
 60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.

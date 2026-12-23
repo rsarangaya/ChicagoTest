@@ -14,6 +14,9 @@ Updated 2026-12-23. Phase 1, downtown.
 | CTA: running trains, buses | LIFE | done |
 | NPCs: crowd behaviour, 8 named characters | LIFE | done |
 | Integration and review | Opus + Sonnet | played through; needs FPS and feel check on real hardware |
+| Destination signs on trains and buses | LIFE | started |
+| Street signs, station name signs | WORLD + MAP | started |
+| Stations rebuilt to match the real ones | MAP | started |
 
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.
