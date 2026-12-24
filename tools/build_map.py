@@ -104,7 +104,7 @@ def shared(D, C, todo):
                  columns=[c for c in columns if rbox(*k)[0] <= c[0] < rbox(*k)[2] and rbox(*k)[1] <= c[1] < rbox(*k)[3]],
                  grade=[grade[i] for i in tree_g.query(A)],
                  elev=[q.simplify(0.2) for i in tree_e.query(R) for q in lines(elev[i].intersection(R)) if q.length > 0.3],
-                 cta4c=bool(X), garages=garages, platforms=X["platforms"].intersection(A) if X else Polygon(), stairs4c=X["stairs"] if X else Polygon(), downtown=L, trim=shapely.MultiPolygon([t for t, _ in parts if t.intersects(A)]), canopy=canopy,
+                 cta4c=bool(X), skip=X["skip"] if X else set(), canopy_ids=X["canopy_ids"] if X else set(), garages=garages, platforms=X["platforms"].intersection(A) if X else Polygon(), stairs4c=X["stairs"] if X else Polygon(), downtown=L, trim=shapely.MultiPolygon([t for t, _ in parts if t.intersects(A)]), canopy=canopy,
                  trim_low=shapely.MultiPolygon([t for t in low_parts if t.intersects(A)]),
                  loop=lp if (int(lc[0] // REGION), int(lc[1] // REGION)) == k else [])
         pickle.dump(G, open(f"{C}/r_{k[0]}_{k[1]}.pkl", "wb"))

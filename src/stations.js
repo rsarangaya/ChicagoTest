@@ -490,7 +490,7 @@ function bridge(m, b, name) {
   for (const k of [-1, 1]) m.both(P(0, k * 1.45, 13.6), P(1, k * 1.45, 13.6), P(1, 0, 14), P(0, 0, 14), clark ? 0xd9dcda : 0xd0d2ca);
 }
 
-export function addStations(scene) {
+export function addStations(scene, camera) {
   const AREAS = [['Sedgwick', 'Chicago', 'Merchandise Mart'], ['Clinton', 'Washington/Wells', 'Quincy', 'LaSalle/Van Buren'],
     ['Clark/Lake', 'State/Lake', 'Washington/Wabash', 'Adams/Wabash'], ['Harold Washington Library', 'Roosevelt']];
   const material = new THREE.MeshLambertNodeMaterial({ vertexColors: true });
@@ -511,7 +511,7 @@ export function addStations(scene) {
     mesh.castShadow = mesh.receiveShadow = true;
     scene.add(mesh);
   }
-  addOutlying(scene, material);
+  addOutlying(scene, material, camera);
 }
 
 // ---------------------------------------------------------------- stations outside downtown (cta.js `gen`)
@@ -532,6 +532,19 @@ function northside(m, f, pl) {
     sheet(m, f, -f.c, f.c, [[edge, 11.52], [edge, 11.3]], steel);
   }
   bays(f, f.c, 7, (a) => stick(m, f, [a, mid, FLOOR], [a, mid, 10.6], 0.11, steel));
+  screens(m, f, pl, steel);
+}
+// Garfield (Green): the flights are roofed over, white sloping canopies on thin frames
+function covered(m, pl) {
+  for (const [fx, fz, tx, tz, w, y0, y1] of pl.flights) {
+    const l = Math.hypot(tx - fx, tz - fz), nx = -(tz - fz) / l * (w / 2 + 0.15), nz = (tx - fx) / l * (w / 2 + 0.15);
+    const at = (t, k, h) => [fx + (tx - fx) * t + nx * k, y0 + (y1 - y0) * t + h, fz + (tz - fz) * t + nz * k];
+    m.both(at(0, -1, 2.7), at(1, -1, 2.7), at(1, 1, 2.7), at(0, 1, 2.7), 0xeceeee);
+    for (const k of [-1, 1]) {
+      m.beam(at(0, k, 2.66), at(1, k, 2.66), 0.09, 0xc4c8ca, 0.09, 4, false);
+      for (let j = 0; j <= 4; j++) m.beam(at(j / 4, k, 0), at(j / 4, k, 2.7), 0.06, 0xd8dcdc, 0.06, 4, false);
+    }
+  }
 }
 // Wilson (2017): wide white steel canopies that curve over the platform
 function wilson(m, f) {
@@ -588,9 +601,10 @@ function midway(m, f) {
 const SPECIAL = {
   'Belmont/Red': northside, 'Fullerton/Red': northside, 'Wilson/Red': wilson,
   'Ashland/Green': (m, f, pl, i) => victorian(m, f, pl, 0x5e7a60, 0xeae6d8, 0x6a7468, i === 0),
-  'Conservatory-Central Park Drive/Green': (m, f, pl, i) => victorian(m, f, pl, 0xe8ece8, 0x4f9a94, 0xd8dcd8, i === 0),
-  '35th-Bronzeville-IIT/Green': (m, f) => southside(m, f, 0xc8ccc8, 0x3c4448),
-  'Garfield/Green': (m, f) => southside(m, f, 0xe2e4e2, 0x9aa2a8),
+  'Conservatory-Central Park Drive/Green': (m, f, pl, i) => conservatory(m, f, pl, i),
+  'Howard/Red': (m, f, pl) => howard(m, f, pl),
+  '35th-Bronzeville-IIT/Green': (m, f, pl) => { southside(m, f, 0xc8ccc8, 0x3c4448); screens(m, f, pl, 0x3c4448); },
+  'Garfield/Green': (m, f, pl) => { southside(m, f, 0xe2e4e2, 0x9aa2a8); screens(m, f, pl, 0xe2e4e2); covered(m, pl); },
   '95th/Dan Ryan/Red': ryan95, 'Midway/Orange': midway,
 };
 const BY_TYPE = {
@@ -600,10 +614,7 @@ const BY_TYPE = {
     for (const o of [IN + 0.25, f.o1 - 0.1]) sheet(m, f, -f.c, f.c, [[o, 11.2], [o, 10.9]], line);
     bays(f, f.c, 9, (a) => stick(m, f, [a, IN + 0.25, 11.05], [a, f.o1 - 0.1, 11.15], 0.08, 0x6a7278));
   },
-  median: (m, f, pl, i, line) => {
-    southside(m, f, 0xbcc0c2, 0x6a7278);
-    for (const o of [IN + 0.25, f.o1 - 0.1]) sheet(m, f, -f.c, f.c, [[o, 10.37], [o, 10.15]], line);
-  },
+  median: (m, f, pl, i, line) => expressway(m, f, pl, i, line),
   street: (m, f, pl, i, line) => gable(m, f, { roof: 0x8a4a3a, rib: 0x7c4234, trim: line, under: 0x6a5448, rise: 0.7 }),
 };
 
@@ -627,6 +638,13 @@ function entrance(m, s) {
       for (const k of [-1.2, 1.2]) m.both([a, y, z + k], [a + 0.36, y, z + k], [a + 0.36, y + 0.36, z + k], [a, y + 0.36, z + k], (i + j) % 2 ? 0xbcd6dc : 0xa4c4cc);
     }
     for (const [dx, dz] of [[-2.6, -1.35], [-2.6, 1.35], [2.5, -1.35], [2.5, 1.35]]) m.beam([x + dx, 0, z + dz], [x + dx, 3.6, z + dz], 0.12, 0xb8302c, 0.12, 8);
+    flat(x - 3.2, x + 3.2, z - 1.9, z + 1.9, 3.6, 0xdfe4e6);
+    flat(x + 3.2, x - 3.2, z - 1.9, z + 1.9, 3.85, 0x8a9296);
+    for (const dz of [-1.9, 1.9]) m.both([x - 3.2, 3.55, z + dz], [x + 3.2, 3.55, z + dz], [x + 3.2, 3.9, z + dz], [x - 3.2, 3.9, z + dz], line);
+    for (let j = 0; j < 7; j++) for (let k = 0; k < 8; k++) {   // the glass-block wall at the back
+      const b = z - 1.2 + k * 0.3, y = 0.2 + j * 0.4;
+      m.both([x - 2.45, y, b], [x - 2.45, y, b + 0.27], [x - 2.45, y + 0.36, b + 0.27], [x - 2.45, y + 0.36, b], (j + k) % 2 ? 0xbcd6dc : 0x9cc0ca);
+    }
   }
 }
 
@@ -651,8 +669,137 @@ function iitTube(m) {
   };
   for (let z = 5835; z < 5995; z += 4) {
     const a = ring(z), b = ring(z + 3.8);
-    if (a && b) for (let i = 0; i < 16; i++) m.both(a[i], a[i + 1], b[i + 1], b[i], i % 2 ? 0xc4c8ca : 0xb2b8bc);
+    if (a && b) for (let i = 0; i < 16; i++) m.both(a[i], a[i + 1], b[i + 1], b[i], (z - 5835) % 12 ? (i % 2 ? 0xc4c8ca : 0xb2b8bc) : 0xe4e8ea);
   }
+  for (let z = 5850; z < 5995; z += 32) {   // the concrete piers that carry it over the line
+    const a = ring(z);
+    if (!a) continue;
+    const xs = a.map((v) => v[0]), x0 = Math.min(...xs) - 0.5, x1 = Math.max(...xs) + 0.5;
+    for (const x of [x0, x1]) m.beam([x, 0, z], [x, 9.4, z], 0.55, 0xb9b6ae, 0.45, 8);
+  }
+}
+
+// A station house over its plain city.json walls: glazed bays, doors, a roof edge in the line's colour. `ring` is the
+// mapped footprint, running counter-clockwise in x,z.
+const HOUSES = {
+  '95th/Dan Ryan': { frame: 0xdfe2e4, glass: 0x6f9aae, fascia: 0xc22a30, over: 1.5, full: true, lattice: true },
+  'Howard': { frame: 0xeceef0, glass: 0x7da0ae, fascia: 0xeceef0, over: 1.3, full: true },
+  'Midway': { frame: 0x3f7a66, glass: 0x89aab4, fascia: 0x3f7a66, over: 0.7, full: true },
+  'Wilson': { frame: 0xefe4c8, glass: 0x34464e, fascia: 0xe8d8b0, over: 0.3, arches: true },
+  'Conservatory-Central Park Drive': { frame: 0x4f9a94, glass: 0x31444c, fascia: 0x4f9a94, over: 0.45 },
+  '35th-Bronzeville-IIT': { frame: 0xaab2b6, glass: 0x6c8c98, fascia: 0x5c4636, over: 0.4 },
+  'Garfield': { frame: 0xe6e8e6, glass: 0x7b9aa6, fascia: 0xe6e8e6, over: 0.6, full: true },
+  'Belmont': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
+  'Fullerton': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
+};
+function stationHouse(m, st, h, line) {
+  const median = st.type === 'median';
+  const s = HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
+  const r = h.ring, n = r.length / 2, top = h.y1;
+  let longest = 0, at = 0;
+  for (let i = 0; i < n; i++) {
+    const l = Math.hypot(r[(i + 1) % n * 2] - r[i * 2], r[(i + 1) % n * 2 + 1] - r[i * 2 + 1]);
+    if (l > longest) { longest = l; at = i; }
+  }
+  for (let i = 0; i < n; i++) {
+    const x0 = r[i * 2], z0 = r[i * 2 + 1], x1 = r[(i + 1) % n * 2], z1 = r[(i + 1) % n * 2 + 1];
+    const l = Math.hypot(x1 - x0, z1 - z0);
+    if (l < 0.6) continue;
+    const ux = (x1 - x0) / l, uz = (z1 - z0) / l;
+    const P = (a, o, y) => [x0 + ux * a + uz * o, y, z0 + uz * a - ux * o];   // o > 0: out of the house
+    const panel = (a0, a1, o, y0, y1, col) => m.both(P(a0, o, y0), P(a1, o, y0), P(a1, o, y1), P(a0, o, y1), col);
+    // the roof edge and the underside of its overhang
+    const o = s.over, a0 = -o * 0.7, a1 = l + o * 0.7;
+    m.both(P(0, 0, top), P(l, 0, top), P(a1, o, top), P(a0, o, top), 0xc8cacc);
+    panel(a0, a1, o, top - 0.05, top + 0.4, s.fascia);
+    if (s.fascia !== line) panel(a0, a1, o + 0.02, top - 0.05, top + 0.08, line);
+    if (s.lattice) for (let a = 0; a + 1.4 <= l; a += 1.4) {   // the diagonal grid under the eaves
+      m.beam(P(a, 0.05, top - 0.04), P(a + 1.4, o - 0.05, top - 0.04), 0.05, 0x9aa0a4, 0.05, 3, false);
+      m.beam(P(a + 1.4, 0.05, top - 0.04), P(a, o - 0.05, top - 0.04), 0.05, 0x9aa0a4, 0.05, 3, false);
+    }
+    if (l < 2.2) continue;
+    const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at ? bays >> 1 : -1;
+    const head = s.full ? top - 0.7 : Math.min(2.9, top - 0.8), sill = s.full ? 0.25 : 0.7;
+    if (head < 1.6) continue;
+    for (let b = 0; b < bays; b++) {
+      const a = w * b + w / 2, hw = s.full ? w / 2 - 0.06 : Math.min(0.85, w / 2 - 0.3);
+      if (b === door) {   // double doors in a deep frame
+        panel(a - 1.15, a + 1.15, 0.05, 0.13, 2.85, s.frame);
+        for (const k of [-1, 1]) { panel(a + k * 0.5 - 0.45, a + k * 0.5 + 0.45, 0.08, 0.14, 2.45, 0x252e34); panel(a + k * 0.5 - 0.3, a + k * 0.5 + 0.3, 0.1, 1.0, 2.25, s.glass); }
+        panel(a - 1.0, a + 1.0, 0.09, 2.5, 2.75, s.glass);
+      } else {
+        panel(a - hw - 0.1, a + hw + 0.1, 0.04, sill - 0.1, head + 0.1, s.frame);
+        panel(a - hw, a + hw, 0.06, sill, head, s.glass);
+        panel(a - 0.04, a + 0.04, 0.08, sill, head, s.frame);
+        if (head - sill > 2) panel(a - hw, a + hw, 0.08, head - 0.62, head - 0.54, s.frame);
+        if (s.arches) for (let k = 0; k < 6; k++) {   // round heads over the windows
+          const q = (j) => P(a - Math.cos(j / 6 * Math.PI) * (hw + 0.14), 0.1, head + Math.sin(j / 6 * Math.PI) * Math.min(0.7, top - head - 0.2));
+          m.beam(q(k), q(k + 1), 0.09, s.frame, 0.09, 3, false);
+        }
+      }
+      if (!s.full && top > 5.6) {   // a second storey
+        const u = Math.min(0.6, w / 2 - 0.35);
+        panel(a - u - 0.1, a + u + 0.1, 0.04, 3.9, top - 0.75, s.frame);
+        panel(a - u, a + u, 0.06, 4.0, top - 0.85, s.glass);
+      }
+    }
+  }
+}
+
+// glazed wind screens along the back of a side platform, in bays with a gap now and then
+function screens(m, f, pl, frame, glass = 0xa8c6d0) {
+  if (pl.island) return;
+  const o = f.o1 - 0.12;
+  steps(-f.c, f.c, 2.6, (s, t, i) => {
+    if (i % 5 === 4) return;
+    stick(m, f, [s, o, FLOOR], [s, o, 9.9], 0.045, frame, 3);
+    stick(m, f, [s, o, 9.9], [t, o, 9.9], 0.035, frame, 3);
+    flip(m, f, [[s + 0.08, o, 8.5], [t - 0.08, o, 8.5], [t - 0.08, o, 9.75], [s + 0.08, o, 9.75]], glass);
+  });
+}
+
+// Howard: broad grey gables on steel over the island platforms
+function howard(m, f, pl) {
+  gable(m, f, { roof: 0x8d9498, rib: 0x7e858a, trim: 0xb6bcc0, under: 0xa8aeb2, rise: 0.9, lattice: true });
+  screens(m, f, pl, 0x5a6268);
+}
+// the expressway-median stations (Dan Ryan, Kennedy): a flat white canopy on white posts, open joists, glass screens
+function expressway(m, f, pl, i, line) {
+  const white = 0xeceeee, hi = f.o1 - 0.15, lo = IN + 0.2;
+  sheet(m, f, -f.c, f.c, [[lo, 11.0], [hi, 11.12]], (k) => k % 3 === 2 ? 0xbfd6de : white, 2.6);
+  for (const o of [lo, hi]) { sheet(m, f, -f.c, f.c, [[o, 11.14], [o, 10.72]], white); sheet(m, f, -f.c, f.c, [[o, 10.86], [o, 10.74]], line); }
+  bays(f, f.c, 1.3, (a) => stick(m, f, [a, lo, 10.92], [a, hi, 11.04], 0.04, 0xc4c8ca, 3));
+  bays(f, f.c, 7, (a) => {
+    stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 10.95], 0.11, white);
+    stick(m, f, [a, f.oc, 10.2], [a, lo + 0.3, 10.95], 0.05, white, 3);
+    stick(m, f, [a, f.oc, 10.2], [a, hi - 0.3, 11.05], 0.05, white, 3);
+  });
+  if (pl.island) for (const a of [-f.c * 0.5, f.c * 0.15]) {   // waiting room in the middle of the platform
+    const o0 = f.oc - 0.8, o1 = f.oc + 0.8;
+    for (const o of [o0, o1]) steps(a, a + 5, 1.25, (s, t) => { flip(m, f, [[s, o, 8.2], [t - 0.08, o, 8.2], [t - 0.08, o, 9.9], [s, o, 9.9]], 0xa8c6d0); stick(m, f, [s, o, FLOOR], [s, o, 10.0], 0.04, white, 3); });
+    flip(m, f, [[a - 0.1, o0, 10.02], [a + 5.1, o0, 10.02], [a + 5.1, o1, 10.02], [a - 0.1, o1, 10.02]], white);
+  }
+  screens(m, f, pl, white);
+}
+// Conservatory: the white Lake Street station house of 1893 (moved here in 2001): boarded walls with teal trim under
+// steep gables with finials, along the back of the platform
+function conservatory(m, f, pl, i) {
+  victorian(m, f, pl, 0xe8ece8, 0x4f9a94, 0xb9bfbc, i === 0);
+  const white = 0xf0f0ea, teal = 0x4f9a94, roof = 0x8a9290, o = f.o1 - 0.14, half = Math.min(13, f.c * 0.6);
+  flip(m, f, [[-half, o, FLOOR], [half, o, FLOOR], [half, o, 10.4], [-half, o, 10.4]], white);
+  steps(-half, half, 2.6, (s, t, k) => {
+    const a = (s + t) / 2;
+    for (const [w, y0, y1, c, d] of [[0.72, 8.25, 9.95, teal, 0.04], [0.56, 8.4, 9.8, 0x31444c, 0.06], [0.04, 8.4, 9.8, white, 0.08]]) flip(m, f, [[a - w, o - d, y0], [a + w, o - d, y0], [a + w, o - d, y1], [a - w, o - d, y1]], c);
+    stick(m, f, [s, o - 0.08, FLOOR], [s, o - 0.08, 10.4], 0.07, teal);
+    if (k % 3 === 1) {   // a little gable with its finial
+      flip(m, f, [[s - 0.3, o - 0.2, 10.45], [t + 0.3, o - 0.2, 10.45], [a, o - 0.2, 12.1], [a, o - 0.2, 12.1]], white);
+      for (const e of [s - 0.3, t + 0.3]) stick(m, f, [e, o - 0.24, 10.45], [a, o - 0.24, 12.15], 0.09, teal);
+      stick(m, f, [a, o - 0.24, 12.1], [a, o - 0.24, 13.0], 0.05, teal);
+      flip(m, f, [[s - 0.3, o - 0.2, 10.45], [a, o - 0.2, 12.1], [a, o + 0.5, 12.1], [s - 0.3, o + 0.5, 10.45]], roof);
+      flip(m, f, [[t + 0.3, o - 0.2, 10.45], [a, o - 0.2, 12.1], [a, o + 0.5, 12.1], [t + 0.3, o + 0.5, 10.45]], roof);
+    }
+  });
+  stick(m, f, [-half, o - 0.1, 10.4], [half, o - 0.1, 10.4], 0.12, teal);
 }
 
 function outlying(m, st, n) {
@@ -673,11 +820,11 @@ function outlying(m, st, n) {
     });
     for (let k = from + 1; k < m.p.length; k += 3) m.p[k] += dy;
   });
-  for (const h of st.houses) house(m, h);
+  for (const h of st.houses) h.ring ? stationHouse(m, st, h, line) : house(m, h);
 }
 
 // one mesh per square kilometre or two, not drawn when far away
-function addOutlying(scene, material) {
+function addOutlying(scene, material, camera) {
   const cells = new Map();
   STATIONS.forEach((st, n) => {
     if (!st.gen) return;
@@ -698,23 +845,24 @@ function addOutlying(scene, material) {
     lod.addLevel(new THREE.Object3D(), 2000);
     scene.add(lod);
   };
-  const near = ([[st]]) => Math.hypot(st.x - 140, st.z - 40);   // from where the player starts
-  const jobs = [...cells.values()].sort((a, b) => near([a]) - near([b])).map((list) => () => {
+  const jobs = [...cells.values()].map((list) => ({ x: list[0][0].x, z: list[0][0].z, run: () => {
     const m = new Soup();
     for (const [st, n] of list) outlying(m, st, n);
     if (m.p.length) add_(m);
-  });
-  jobs.push(() => {
+  } }));
+  jobs.push({ x: 0, z: 5915, run: () => {
     const tube = new Soup();
     iitTube(tube);
     if (tube.p.length) add_(tube);
-  });
-  // outside downtown nothing is near enough to matter in the first seconds: in the browser, one cell at a time
-  if (typeof window === 'undefined') return jobs.forEach((job) => job());
-  let i = 0;
+  } });
+  if (!camera || typeof window === 'undefined') return jobs.forEach((job) => job.run());
+  // in the browser only what is within sight, one cell at a time: nothing of this is needed for the first frame
   const step = () => {
-    jobs[i++]();
-    if (i < jobs.length) setTimeout(step, 30);
+    const { x, z } = camera.position;
+    let best = -1, bd = 2600;
+    jobs.forEach((job, i) => { const d = Math.hypot(job.x - x, job.z - z); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) jobs.splice(best, 1)[0].run();
+    if (jobs.length) setTimeout(step, best >= 0 ? 0 : 400);
   };
-  setTimeout(step, 1500);
+  setTimeout(step, 200);
 }

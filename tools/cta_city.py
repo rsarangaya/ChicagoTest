@@ -260,6 +260,12 @@ def corridor():
     return out
 
 
+# walls of station houses that are not the usual brick or concrete
+HOUSE = {"95th/Dan Ryan": 0xA6343A, "Howard": 0xDDE0E2, "Wilson": 0xD8CCB4, "Conservatory-Central Park Drive": 0xE4E6E0,
+         "35th-Bronzeville-IIT": 0x8E6A4A, "Belmont": 0xA05A40, "Fullerton": 0x9A4632, "Midway": 0xA8ACAE,
+         "Garfield": 0x9AA0A4, "54th/Cermak": 0x8E5A44}
+
+
 def build(D, segs, L, out_js):
     """segs: all road and rail segments (rows), L: cta.build's result. Returns what region.build needs on top of L; writes out_js."""
     # ---------- stations ----------
@@ -303,6 +309,9 @@ def build(D, segs, L, out_js):
                 Y[more] = Y[b]
                 q = [more] + q if end == 0 else q + [more]
         xyz = thin([(x, z, Y[x, z]) for x, z in q], 0.35)
+        if name == "Pink":   # the arriving route would cross over beside 54th/Cermak's platform: keep it straight to the end
+            (ax, az, _), (bx, bz, by) = xyz[-2], xyz[-1]
+            if math.dist((ax, az), (-10801, 4125)) < 30 and bx < ax: xyz[-1] = (bx, az, by)
         ln = LineString([(p[0], p[1]) for p in xyz])
         lines.append(dict(name=name, color=color, dest=dest, xyz=xyz, line=ln))
         s, mine = 0.0, []
@@ -342,12 +351,14 @@ def build(D, segs, L, out_js):
 
     # ---------- what stands around the stations ----------
     tree = STRtree([p for p in (Point(s["x"], s["z"]) for s in stations)])
-    bt = table(f"{D}/d_building.parquet", columns=["geometry"])
+    bt = table(f"{D}/d_building.parquet", columns=["geometry", "id", "class", "subtype", "names", "height", "num_floors", "is_underground"])
     geo = to_m(shapely.from_wkb(bt.column("geometry").to_numpy(zero_copy_only=False)))
-    del bt
     centre = shapely.centroid(geo)
     near = np.unique(tree.query(centre, predicate="dwithin", distance=220)[0])
     houses_tree = STRtree(geo[near])
+    info = bt.drop_columns(["geometry"]).take(near).to_pylist()
+    del bt
+    decided, used, listing = {}, set(), []   # building id -> "drop" / "house" / "canopy"
     roads_ = [(s["g"], WIDTH[s["class"]] / 2) for s in segs if s["subtype"] == "road" and s["class"] in WIDTH and s["g"].geom_type == "LineString"]
     road_tree = STRtree([g for g, _ in roads_])
     def clear_ground(g):
@@ -384,11 +395,19 @@ def build(D, segs, L, out_js):
             if y1 > y + 0.3 and y0 < y + 4.3: out.append(low[j].buffer(IN - 0.02, quad_segs=2))
         return shapely.union_all(out) if out else None
 
-    boxes, trim_hi, trim_lo, stair_g, missing = [], [], [], [], []
+    boxes, trim_hi, trim_lo, stair_g, missing, gaps = [], [], [], [], [], []
     def box_(lo, hi, col, g, st=0):
         for p in polys(g):
             for q in unholed(p):
                 if q.area > 0.02: boxes.append((round(lo, 1), round(hi, 1), col, st, q))
+
+    def put_house(st, g, top, nm):
+        """Walls go into the city (plain: no shop fronts); doors, glass, roof edge and sign are drawn by stations.js."""
+        col = HOUSE.get(st["name"], [0x8E4636, 0x96503A, 0x7C8288, 0xB8B4AC][sum(map(ord, st["name"])) % 4])
+        box_(0, top, col, g)
+        ring = shapely.geometry.polygon.orient(g, 1).exterior.coords[:-1]
+        st["houses"].append(dict(kind="poly", ring=[round(v, 1) for p in ring for v in p], y1=round(top, 1), c=col))
+        trim_lo.append(g); stair_g.append(g)
 
     # ---------- platforms ----------
     for i, st in enumerate(stations):
@@ -455,7 +474,7 @@ def build(D, segs, L, out_js):
                         break
 
         others = shapely.union_all([q["poly"] for q in built])
-        here = []
+        here, first_step = [], len(stair_g)
         for q in built:
             ln, s, side, w, island, half = q["ln"], q["s"], q["side"], q["w"], q["island"], q["len"] / 2
             def at_(a, o, ln=ln, s=s, side=side):
@@ -509,6 +528,10 @@ def build(D, segs, L, out_js):
                 rail = band(a0, a1, IN + w - 0.14, IN + w)
                 hit = envelope(rail, F + 0.7, F + 1.1)   # a track that turns off across the platform edge
                 box_(F + 0.7, F + 1.1, rail_col, rail if hit is None else rail.difference(hit))
+            if st["name"] == "Garfield" and "Green" in st["lines"] and not holes and len(here) == 0:   # its white lift tower
+                tower = band(half * 0.7, half * 0.7 + 3.0, IN + w + 0.8, IN + w + 3.8)
+                if envelope(tower, 0, 13.5) is None:
+                    box_(0, 13.5, 0xE8EAE8, tower); box_(13.5, 13.9, 0xA0A6AA, tower.buffer(0.3, join_style=2)); trim_lo.append(tower)
             cover = half * (0.45 + 0.1 * (i % 5))
             mid_o = IN + w / 2
             a = -cover + 1.5
@@ -536,17 +559,61 @@ def build(D, segs, L, out_js):
             st["platforms"].append(plat)
             (trim_hi if st["type"] == "elevated" else trim_lo).append(q["poly"])
             here.append(q)
-        # a station house on the pavement beside the line
-        if st["platforms"]:
-            avoid = shapely.union_all([others.buffer(1)] + [low[j] for j in all_tracks.query(Point(st["x"], st["z"]).buffer(150))]).buffer(3.5)
+        # What the map has of this station as "buildings" (its roofs, platforms, station houses, bus shelters) would be
+        # drawn with shop fronts: roofs and platform outlines go (the stations have their own), station houses are
+        # rebuilt as such below, shelters become thin canopies. Neighbours are left alone.
+        real_houses = 0
+        climb = shapely.union_all(stair_g[first_step:]).buffer(0.6)   # no house stands on the stairs
+        steps_only = climb
+        ways = []   # and a way through at the foot of each flight, so that no house walls it in
+        for fx, fz, tx, tz, *_ in (f for p_ in st["platforms"] for f in p_["flights"]):
+            l = math.dist((fx, fz), (tx, tz)) or 1
+            dx, dz = (fx - tx) / l, (fz - tz) / l
+            ways.append(Polygon([(fx + dx * a - dz * o, fz + dz * a + dx * o) for a, o in ((-0.3, -16), (2.3, -16), (2.3, 16), (-0.3, 16))]))
+        climb = shapely.union_all([climb, *ways])
+        if st["type"] == "embankment": gaps += ways   # underpasses through the bank
+        if here:
+            plats = shapely.union_all([q["poly"] for q in here] + [l for q in here for l in q.get("lips", [])])
+            zone = shapely.union_all([plats] + [low[j].buffer(2.5) for j in all_tracks.query(Point(st["x"], st["z"]).buffer(150))])
+            shapely.prepare(zone)
+            for j in houses_tree.query(Point(st["x"], st["z"]).buffer(125), predicate="intersects"):
+                r, g = info[j], geo[near[j]]
+                cls, sub, nm = r["class"], r["subtype"], (r["names"] or {}).get("primary") or ""
+                if r["is_underground"] or r["id"] in decided or g.area < 1: continue
+                over = g.intersection(zone).area / g.area if zone.intersects(g) else 0
+                onplat = g.intersection(plats).area / g.area if over else 0
+                ours = "CTA" in nm or nm.startswith(st["name"]) or over >= 0.05
+                what = None
+                if cls in ("shelter", "roof"): what = "drop" if over >= 0.05 else "canopy" if cls == "shelter" else None
+                elif cls == "train_station" or (cls == "transportation" and sub == "transportation"):
+                    if ours: what = "drop" if g.area < 40 else "house"
+                elif cls is None and sub is None and g.area < 60 and g.intersects(steps_only): what = "drop"   # a hut on the stairs
+                elif (cls is None and sub is None and onplat >= 0.3 and g.area < 800) or (onplat >= 0.5 and g.area < 60): what = "drop"
+                if not what: continue
+                decided[r["id"]] = what
+                listing.append((st["name"], "/".join(st["lines"]), what, cls or "unclassed", nm, round(g.area), round(over, 2)))
+                if what != "house": continue
+                c = g.centroid
+                under = st["type"] == "elevated" and over > 0.02   # a house below the tracks stays under the deck
+                top = F - 1.6 if under else min(9.0, r["height"] or (r["num_floors"] or 0) * 3.6 or 4.6)
+                shape = g.simplify(0.6).difference(climb)
+                if not under: shape = shape.difference(plats.buffer(0.4))
+                env = envelope(shape, 0, top)
+                if env is not None: shape = shape.difference(env)
+                streets = [roads_[j][0].buffer(roads_[j][1], cap_style=2) for j in road_tree.query(shape.buffer(9), predicate="intersects")]
+                if streets: shape = shape.difference(shapely.union_all(streets))
+                for part in polys(shapely.make_valid(shape)):
+                    if part.area < 25: continue
+                    for q in unholed(part):
+                        if q.area < 25: continue
+                        put_house(st, q, top, nm)
+                        real_houses += 1
+        # a station house on the pavement beside the line, where the map has none
+        if st["platforms"] and not real_houses:
+            avoid = shapely.union_all([others.buffer(1), climb] + [low[j] for j in all_tracks.query(Point(st["x"], st["z"]).buffer(150))]).buffer(3.5)
             cx, cz, g = spot(st["x"], st["z"], 9, 6, avoid)
             if math.dist((cx, cz), (st["x"], st["z"])) < 60:
-                box_(0, 4.4, [0x8E4636, 0x96503A, 0x7C8288, 0xB8B4AC][i % 4], g)
-                nx, nz = st["x"] - cx, st["z"] - cz
-                front = (0, math.copysign(1, nz)) if abs(nz) > abs(nx) else (math.copysign(1, nx), 0)
-                st["houses"].append(dict(kind="gen", x=round(cx, 1), z=round(cz, 1), nx=front[0], nz=front[1],
-                                         w=9 if front[0] == 0 else 6, d=6 if front[0] == 0 else 9, y0=0, y1=4.4))
-                trim_lo.append(g); stair_g.append(g)
+                put_house(st, g, 4.4, "")
 
     # ---------- structure outside today's downtown box ----------
     dt = box(*DT)
@@ -590,6 +657,10 @@ def build(D, segs, L, out_js):
         kind, h = key
         g = shapely.union_all([s.buffer(2.3 if kind == "deck" else 2.7, quad_segs=2) for s in segs_]).simplify(0.3)
         if not stairs_all.is_empty: g = g.difference(stairs_all.buffer(0.05))
+        if kind == "bank" and gaps:   # open below, the track bed carries on over them
+            holes_ = shapely.union_all(gaps)
+            for p in cells(g.intersection(holes_)): box_(h - 0.8, h, 0x6E6858, p)
+            g = g.difference(holes_)
         # nothing may stand in the way of a train on another level
         env = envelope(g, 0 if kind == "bank" else h - 1, h)
         if env is not None: g = g.difference(env)
@@ -635,8 +706,12 @@ def build(D, segs, L, out_js):
     out.append("];")
     open(out_js, "w").write("\n".join(out) + "\n")
     pack.pack(out_js)
+    with open(out_js.rsplit("/", 2)[0] + "/station-buildings.tsv", "w") as f:
+        for row in listing: f.write("\t".join(map(str, row)) + "\n")
+    print("4c: station buildings", collections.Counter(v for v in decided.values()), flush=True)
     types = collections.Counter(s["type"] for s in stations)
     print("4c: stations", len(stations), dict(types), "platforms", sum(len(s["platforms"]) for s in stations), "no stairs", missing,
           "boxes", len(boxes), "columns", ncol, flush=True)
     over = shapely.union_all([p for lo, hi, col, sty, p in boxes if col in (0x87776A, 0xA9A59C)])
-    return dict(boxes=boxes, trim=trim_hi, trim_low=trim_lo, stairs=stairs_all, platforms=over)
+    return dict(boxes=boxes, trim=trim_hi, trim_low=trim_lo, stairs=stairs_all, platforms=over,
+                skip={k for k, v in decided.items() if v != "canopy"}, canopy_ids={k for k, v in decided.items() if v == "canopy"})

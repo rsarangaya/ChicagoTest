@@ -256,6 +256,6 @@ export function addLandmarks(scene) {
   const bean = cloudGate();
   bean.castShadow = true;
   scene.add(still, bean, wheel());
-  addStations(scene);
+  addStations(scene, game.camera);
   return { update() {} };   // the wheel turns on the GPU clock
 }

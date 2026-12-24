@@ -138,7 +138,7 @@ def build(rx, rz, cache, out):
     for r in load("part"): par[r["building_id"]].append(r)
     raw = []
     for r in load("building"):
-        if r["is_underground"]: continue
+        if r["is_underground"] or r["id"] in G.get("skip", ()): continue
         nm = (r["names"] or {}).get("primary") or ""
         for g in polys(r["g"]):
             if g.area < 14: continue
@@ -259,6 +259,7 @@ def build(rx, rz, cache, out):
                     rise = max(0.6, min(rise, h - 2.3))
                     if rise >= 0.6: apex, h = (rise if roof == 1 else -rise), h - rise   # + gable, - hip
         if (r["class"] == "pavilion") and math.dist((c.x, c.y), (340, 615)) < 60: col, st = 0x9AA0A6, 0   # Pritzker stage house
+        if r["id"] in G.get("canopy_ids", ()): add(g, 2.4, 2.7, 0, 0x8A8C8E, 0, tol); continue
         if (r["class"] == "roof" or r.get("subtype") == "transportation") and h < 12 and not ps:
             add(g, max(2.4, h - .6), max(3, h), 0, 0x8A8C8E, 0, tol) if not dt else add(g, max(3, h - .6), max(3.6, h), 0, 0x8A8C8E, 0, tol); continue
         cover = sum(p["g"].area for p in ps) / g.area if ps else 0

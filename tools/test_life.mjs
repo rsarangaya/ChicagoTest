@@ -467,6 +467,10 @@ function places() {
 
   const { lines } = buildLines(LINES, STATIONS), platforms = STATIONS.flatMap(st => st.platforms), car = {};
   let hits = 0, deepest = 0;
+  const at = {}, stationOf = new Map(STATIONS.flatMap(s => s.platforms.map(p => [p, s.name])));
+  // the only places a car may reach into a slab: Purple runs through Sheridan without stopping, so it is not eased
+  // off the Red platform
+  const EXCEPT = new Set(['Sheridan/Purple']);
   for (const L of lines) for (let mid = 0; mid < L.len; mid += 1) {
     carPose(L, mid, car);
     for (const pl of platforms) {
@@ -475,13 +479,11 @@ function places() {
       if (trackGap(pl, car.x, car.z) > 1.3) continue;
       for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L / 6) for (let u = -HALF_W; u <= HALF_W; u += 2 * HALF_W) {
         const deep = intoPlatform(pl, car.x + car.hx * v - car.hz * u, car.z + car.hz * v + car.hx * u);
-        // 54th/Cermak's arriving route crosses over beside its platform (the slab is cut back there);
-        // Purple runs through Sheridan without stopping, so it is not eased off the Red platform: about 0.3 m
-        if (deep > 0.35 && !(Math.abs(pl.axis[20] + 10822) < 80 && Math.abs(pl.axis[21] - 4124) < 20)) { hits++; deepest = Math.max(deepest, deep); }
+        if (deep > 0.05 && !EXCEPT.has(`${stationOf.get(pl)}/${L.name}`)) { hits++; deepest = Math.max(deepest, deep); (at[`${stationOf.get(pl)}/${L.name}`] ||= []).push(deep); }
       }
     }
   }
-  check(!hits, 'no train cuts into a platform anywhere on the lines', `${hits} points, deepest ${deepest.toFixed(2)} m`);
+  check(!hits, 'no train cuts into a platform anywhere on the lines', `${hits} points, deepest ${deepest.toFixed(2)} m${Object.entries(at).map(([k, d]) => `; ${k} ${d.length}x ${Math.max(...d).toFixed(2)}`).join('')}`);
 }
 
 // ---------------------------------------------------------------- standing still

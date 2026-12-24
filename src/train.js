@@ -16,7 +16,7 @@ const MARGIN = Math.ceil((LEN + 14) / DS);
 const ACC = 1.0, BRAKE = 1.0;
 
 // Destination signs. Loop lines read "Loop" on the way in and switch to their terminal half way round it.
-const OUTBOUND = { Brown: 'Kimball', Purple: 'Linden', Orange: 'Midway', Pink: '54th/Cermak' };
+const OUTBOUND = { Brown: 'Kimball', Purple: 'Howard', Orange: 'Midway', Pink: '54th/Cermak' };
 const LOOP = new Set(['Clark/Lake', 'State/Lake', 'Washington/Wabash', 'Adams/Wabash', 'Harold Washington Library', 'LaSalle/Van Buren', 'Quincy', 'Washington/Wells']);
 export const lineName = L => L.name === 'Purple' ? 'Purple Express' : `${L.name} Line`;
 

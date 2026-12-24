@@ -7,7 +7,8 @@ import * as THREE from 'three/webgpu';
 import { openSource, tileJob, regionsFor, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { Player } from '../src/player.js';
-import { Train, DOOR_V, HALF_W, HALF_L, FLOOR, LEN } from '../src/train.js';
+import { STATIONS } from '../src/cta.js';
+import { Train, DOOR_V, HALF_W, HALF_L, FLOOR, LEN, intoPlatform } from '../src/train.js';
 
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -69,13 +70,50 @@ if (part !== 'rides') {
         const floor = map.floor(v.x, v.z, v.y + 0.3);
         if (!(Math.abs(floor - v.y) <= 0.15)) { n++; first ||= `at ${v.x.toFixed(1)},${v.z.toFixed(1)}: floor ${floor.toFixed(2)}, car ${v.y.toFixed(2)}`; }
       }
-      // the two routes at 54th/Cermak cross over beside its platform, so the last car's far doors hang over the gap there
-      if (n > (s.name === '54th/Cermak' ? 2 : 0)) bad.push(`${L.name}:${s.name} ${n}/8 doors, ${first}`);
+      if (n > 0) bad.push(`${L.name}:${s.name} ${n}/8 doors, ${first}`);
     }
     if (!L.next.length) bad.push(`${name(L)}: nowhere to go from the last stop`);
   }
   check(bad.length === 0, 'every stop aligned with its platform', `${stops} stops (${shut} underground), ${doors} doors, ${bad.length} stops with a door off`);
   for (const b of bad.slice(0, 40)) console.log('     ', b);
+
+  // ---- on foot from the street to every platform outside downtown (test_collision has downtown)
+  const lost = [], boxed = [];
+  let platforms = 0, stations = 0;
+  for (const st of STATIONS) {
+    if (!st.gen || st.underground || !st.platforms.length) continue;
+    stations++;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) await load(st.x + i * 140, st.z + j * 140);
+    const reached = new Set();   // platforms some flight of stairs leads to
+    for (const foot of st.stairs) {
+      if (reached.size === st.platforms.length) break;
+      const seen = new Set(), queue = [[0, 0, map.floor(foot.x, foot.z, 0.6)]], here = [];
+      let street = false;
+      for (let head = 0; head < queue.length && queue.length < 90000; head++) {
+        const [i, j, y] = queue[head];
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const x = i + a, z = j + b, k = (x + 600) * 1200 + z + 600;
+          if (Math.abs(x) > 400 || Math.abs(z) > 400) continue;
+          const wx = foot.x + x * 0.3, wz = foot.z + z * 0.3, ny = map.floor(wx, wz, y + 0.45);
+          if (!(ny >= y - 0.6 && ny >= 0) || seen.has(k * 100 + Math.round(ny * 4))) continue;
+          const p = { x: wx, z: wz };
+          map.push(p, 0.2, ny + 0.5, ny + 1.8);
+          if (Math.hypot(p.x - wx, p.z - wz) > 0.05) continue;
+          seen.add(k * 100 + Math.round(ny * 4));
+          if (ny < 0.5) { if (Math.hypot(x, z) * 0.3 > 14) street = true; if (Math.hypot(x, z) > 60) continue; }   // open street: far enough
+          else if (Math.abs(ny - st.floor) < 0.1) st.platforms.forEach((pl, n) => { if (intoPlatform(pl, wx, wz) > 0.3) here.push(n); });
+          queue.push([x, z, ny]);
+        }
+      }
+      if (street) for (const n of here) reached.add(n);
+      else boxed.push(`${st.name} (${st.lines}) at ${foot.x},${foot.z}`);   // no way out to the street from this one
+    }
+    platforms += st.platforms.length;
+    for (let n = 0; n < st.platforms.length; n++) if (!reached.has(n)) lost.push(`${st.name} (${st.lines}) platform ${n + 1} of ${st.platforms.length} (${st.type}, ${st.stairs.length} stairs) not reachable`);
+  }
+  check(lost.length === 0, 'every platform reachable on foot from the street', `${stations} stations, ${platforms} platforms, ${lost.length} problems`);
+  for (const b of lost.slice(0, 60)) console.log('     ', b);
+  if (boxed.length) console.log(`     flights whose foot is boxed in by neighbouring buildings (another one serves): ${boxed.join('; ')}`);
 }
 
 // ---------------------------------------------------------------- overlaps and stalls

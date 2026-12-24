@@ -1,0 +1,414 @@
+Howard	Red/Purple/Yellow	drop	shelter		2377	0.38
+Howard	Red/Purple/Yellow	house	train_station	Howard CTA Station - Secondary Entance	684	0.45
+Howard	Red/Purple/Yellow	canopy	shelter		6	0
+Howard	Red/Purple/Yellow	canopy	shelter		6	0
+Howard	Red/Purple/Yellow	canopy	shelter		407	0
+Howard	Red/Purple/Yellow	house	train_station	Howard CTA Station	1813	0.21
+Howard	Red/Purple/Yellow	canopy	shelter		574	0
+Jarvis	Red	drop	unclassed		4	1.0
+Jarvis	Red	drop	unclassed		182	1.0
+Jarvis	Red	drop	shelter		485	1.0
+Jarvis	Red	house	train_station	Jarvis CTA Station	355	1.0
+Morse	Red	drop	train_station	CTA Station Lunt Enrance	23	0
+Morse	Red	drop	shelter		495	1.0
+Morse	Red	house	train_station	Morse CTA Station	405	0.8
+Loyola	Red	canopy	shelter		7	0
+Loyola	Red	house	train_station	Loyola	673	0.95
+Loyola	Red	drop	shelter		1608	0.6
+Granville	Red	drop	shelter		1217	0.81
+Granville	Red	house	train_station	Granville CTA Station	399	0.59
+Thorndale	Red	drop	shelter		484	1.0
+Thorndale	Red	house	train_station	Thorndale CTA Station	277	1.0
+Bryn Mawr	Red	house	train_station	Bryn Mawr CTA Hollywood Entance	403	0.24
+Bryn Mawr	Red	drop	unclassed		45	0
+Bryn Mawr	Red	drop	unclassed		43	0
+Bryn Mawr	Red	canopy	shelter		1014	0
+Bryn Mawr	Red	house	train_station	Bryn Mawr CTA Station	632	0.29
+Bryn Mawr	Red	house	train_station	Bryn Mawr CTA Auxiliary Entance	229	0.1
+Berwyn	Red	house	train_station	Berwyn CTA Auxiliary Exit	221	0.2
+Berwyn	Red	canopy	shelter		965	0
+Berwyn	Red	drop	roof		53	0.46
+Berwyn	Red	house	train_station	Berwyn CTA Station	641	0.26
+Argyle	Red	house	train_station	Argyle CTA Station	602	0.18
+Argyle	Red	canopy	shelter		830	0
+Argyle	Red	house	train_station	Argyle CTA Auxiliary Exit	256	0.03
+Wilson	Red	house	train_station	Wilson	307	0.02
+Wilson	Red	house	train_station	Wilson CTA Station	774	0.29
+Wilson	Red	drop	shelter		1736	0.24
+Wilson	Red	drop	shelter		1815	0.26
+Sheridan	Red	canopy	shelter		24	0
+Sheridan	Red	drop	unclassed		38	0
+Sheridan	Red	drop	unclassed		41	0.28
+Sheridan	Red	drop	unclassed		33	0.48
+Sheridan	Red	drop	unclassed		35	0.83
+Sheridan	Red	drop	unclassed		45	0.76
+Sheridan	Red	drop	shelter		143	0.42
+Sheridan	Red	house	train_station	Sheridan CTA Station	618	0.46
+Sheridan	Red	drop	shelter		141	0.31
+Addison	Red	house	train_station	Addison CTA Station	627	0.78
+Addison	Red	drop	shelter		1196	0.99
+Addison	Red	drop	unclassed		12	1.0
+Belmont	Red/Brown/Purple	house	train_station	CTA Belmont Station	77	0
+Belmont	Red/Brown/Purple	drop	unclassed		44	1.0
+Belmont	Red/Brown/Purple	drop	shelter		673	0.23
+Belmont	Red/Brown/Purple	drop	shelter		696	0.1
+Fullerton	Red/Brown/Purple	house	train_station	Fullerton CTA Station	42	0
+Fullerton	Red/Brown/Purple	drop	shelter		645	0.15
+Fullerton	Red/Brown/Purple	drop	shelter		583	0.18
+Cermak-Chinatown	Red	house	train_station	Cermak-Chinatown - Archer Entrance	113	0.95
+Cermak-Chinatown	Red	drop	unclassed		72	1.0
+Cermak-Chinatown	Red	drop	shelter		1722	0.87
+Cermak-Chinatown	Red	house	train_station	Cermak-Chinatown CTA Station	221	0.67
+Sox-35th	Red	drop	roof		1560	0.87
+47th	Red	drop	shelter		1129	1.0
+47th	Red	house	train_station	47th Street CTA Red Line Station	290	0.57
+47th	Red	drop	roof		162	0.51
+Garfield	Red	drop	shelter		1014	1.0
+Garfield	Red	house	train_station	Garfield CTA Red Line Station	255	0.44
+63rd	Red	drop	shelter		1488	0.98
+63rd	Red	house	train_station	63rd CTA Red Line Station	201	0.32
+69th	Red	drop	roof		37	0.62
+69th	Red	house	train_station	69th CTA Station	223	0.7
+69th	Red	drop	roof		12	0.74
+69th	Red	canopy	shelter		87	0.05
+69th	Red	drop	shelter		1170	0.98
+69th	Red	canopy	shelter		79	0
+79th	Red	drop	roof		42	0.63
+79th	Red	house	train_station	79th Street CTA Station	477	0.59
+79th	Red	drop	shelter		899	1.0
+87th	Red	house	train_station	87th CTA Station	117	0.5
+87th	Red	drop	shelter		1147	0.97
+95th/Dan Ryan	Red	drop	unclassed		34	0
+95th/Dan Ryan	Red	drop	shelter		175	0.99
+95th/Dan Ryan	Red	house	train_station	95th/Dan Ryan - North Terminal	2125	0.62
+95th/Dan Ryan	Red	drop	shelter		2104	0.05
+95th/Dan Ryan	Red	canopy	shelter		1899	0
+95th/Dan Ryan	Red	house	train_station	95th/Dan Ryan - South Terminal	1062	0
+Rosemont	Blue	house	train_station	Rosemont CTA Station	2793	0.84
+Cumberland	Blue	drop	shelter		2047	0.95
+Cumberland	Blue	house	train_station	Cumberland CTA Station	608	0.8
+Cumberland	Blue	house	train_station	Cumberland CTA Station	635	0
+Harlem	Blue	house	train_station	Harlem	791	0.73
+Harlem	Blue	drop	roof		1973	0.95
+Harlem	Blue	house	transportation	Harlem CTA Station	1484	0.06
+Jefferson Park	Blue	canopy	shelter		5	0
+Jefferson Park	Blue	house	train_station	Jefferson Park CTA Station	1040	0.96
+Jefferson Park	Blue	canopy	shelter		5	0
+Jefferson Park	Blue	house	train_station	Jefferson Park Metra Station	228	0
+Jefferson Park	Blue	canopy	shelter	Comfort Zone	38	0
+Jefferson Park	Blue	drop	roof		669	1.0
+Jefferson Park	Blue	canopy	shelter		464	0
+Jefferson Park	Blue	canopy	shelter		584	0
+Jefferson Park	Blue	canopy	shelter		662	0
+Jefferson Park	Blue	canopy	shelter	Comfort Zone	99	0
+Jefferson Park	Blue	canopy	shelter		393	0
+Montrose	Blue	drop	shelter		1237	0.98
+Montrose	Blue	house	train_station	Montrose CTA Station	393	0.45
+Irving Park	Blue	house	train_station	Irving Park CTA Station	461	0.6
+Irving Park	Blue	drop	shelter		1173	0.94
+Irving Park	Blue	canopy	shelter		18	0
+Irving Park	Blue	canopy	shelter		22	0
+Irving Park	Blue	house	train_station	Irving Park CTA Polaski Entrance	393	0.58
+Addison	Blue	house	train_station	Addison CTA Station	266	0.74
+Addison	Blue	drop	shelter		953	0.96
+California	Blue	drop	unclassed	Signal Tower	3	0.43
+California	Blue	drop	shelter		7	0.89
+California	Blue	house	train_station	California CTA Station	153	0.97
+California	Blue	drop	shelter		5	0.64
+California	Blue	drop	shelter		99	0.95
+California	Blue	drop	shelter		92	0.85
+California	Blue	drop	shelter		6	0.96
+California	Blue	drop	shelter		5	0.74
+Western	Blue	house	transportation	Western Station	327	0.88
+Western	Blue	drop	shelter		792	0.83
+Western	Blue	drop	shelter		741	0.87
+Damen	Blue	drop	roof		32	0.29
+Damen	Blue	house	transportation		64	0.74
+Damen	Blue	drop	shelter		6	0.98
+Damen	Blue	drop	shelter		6	1.0
+Damen	Blue	drop	shelter		97	0.96
+Damen	Blue	house	transportation	Damen CTA Station	176	1.0
+Damen	Blue	drop	shelter		91	1.0
+Damen	Blue	drop	shelter		6	0.95
+Damen	Blue	drop	shelter		6	0.96
+UIC-Halsted	Blue	house	train_station	Peoria CTA Entrance	299	0.77
+UIC-Halsted	Blue	drop	roof		348	0.24
+UIC-Halsted	Blue	drop	roof		24	1.0
+UIC-Halsted	Blue	drop	shelter		918	0.87
+Racine	Blue	drop	roof		316	0.28
+Racine	Blue	drop	shelter		923	0.86
+Racine	Blue	drop	roof		365	0.08
+Illinois Medical District	Blue	house	train_station	Illinois Medical District CTA Station	166	1.0
+Illinois Medical District	Blue	drop	shelter		926	0.84
+Western	Blue	drop	shelter		935	0.86
+Kedzie-Homan	Blue	drop	shelter		760	0.89
+Pulaski	Blue	drop	shelter		784	0.89
+Cicero	Blue	drop	shelter		777	0.89
+Austin	Blue	drop	shelter		826	0.87
+Oak Park	Blue	drop	shelter		810	0.87
+Harlem	Blue	drop	train_station	Circle CTA Entrance	29	0.61
+Harlem	Blue	drop	shelter		797	0.91
+Forest Park	Blue	canopy	shelter		6	0
+Forest Park	Blue	canopy	shelter		474	0
+Forest Park	Blue	drop	unclassed	Control Tower	4	0
+Forest Park	Blue	drop	shelter		3341	0.62
+Forest Park	Blue	canopy	shelter		163	0
+Kimball	Brown	drop	roof		143	0.2
+Kimball	Brown	house	train_station	Kimball (Brown Line) Station	596	0.07
+Kimball	Brown	drop	shelter		1632	0.43
+Kimball	Brown	drop	transportation	Kimball Station Tower	14	0
+Kedzie	Brown	drop	shelter		10	1.0
+Kedzie	Brown	drop	shelter		10	1.0
+Kedzie	Brown	house	train_station	CTA Spaulding Entrance	42	0.37
+Kedzie	Brown	house	train_station	CTA Kedzie (Brown Line) Station	137	0.47
+Francisco	Brown	house	train_station	CTE Sacramento Enrance	49	0.44
+Francisco	Brown	drop	train_station	CTA Francisco (Brown Line} Station	27	0
+Francisco	Brown	drop	shelter		88	0.71
+Francisco	Brown	drop	shelter		10	1.0
+Rockwell	Brown	house	train_station	CTA Rockwell (Brown Line) Station	122	1.0
+Rockwell	Brown	drop	shelter		10	1.0
+Rockwell	Brown	drop	roof		10	1.0
+Rockwell	Brown	drop	shelter		10	1.0
+Western	Brown	drop	shelter		352	0.68
+Western	Brown	house	train_station	CTA Western (Brown Line) Station	636	0.54
+Western	Brown	drop	shelter		343	0.61
+Western	Brown	canopy	shelter		219	0
+Damen	Brown	drop	roof		37	0.09
+Damen	Brown	drop	shelter		111	0.88
+Damen	Brown	drop	shelter		7	0.9
+Damen	Brown	house	train_station	CTA Damen (Brown Line) Station	380	0.82
+Damen	Brown	drop	shelter		95	0.92
+Damen	Brown	drop	shelter		7	0.9
+Montrose	Brown	drop	shelter		57	1.0
+Montrose	Brown	drop	shelter		91	0.97
+Montrose	Brown	drop	shelter		7	0.87
+Montrose	Brown	drop	shelter		7	0.93
+Montrose	Brown	house	train_station	CTA Montrose (Brown Line) Station	219	0.81
+Montrose	Brown	drop	roof		11	0.17
+Montrose	Brown	drop	roof		12	0.29
+Irving Park	Brown	drop	unclassed		2	0
+Irving Park	Brown	drop	unclassed		47	0.06
+Irving Park	Brown	drop	shelter		56	1.0
+Irving Park	Brown	drop	shelter		109	0.87
+Irving Park	Brown	drop	shelter		22	0.4
+Irving Park	Brown	house	train_station	CTA Irving Park (Brown Line) Station	351	0.57
+Irving Park	Brown	drop	shelter		8	0.84
+Irving Park	Brown	drop	shelter		8	0.81
+Irving Park	Brown	drop	roof		10	0.35
+Irving Park	Brown	drop	roof		12	0.44
+Addison	Brown	drop	shelter		7	1.0
+Addison	Brown	drop	shelter		7	1.0
+Addison	Brown	drop	unclassed		19	0.68
+Addison	Brown	drop	shelter		91	1.0
+Addison	Brown	drop	shelter		101	1.0
+Addison	Brown	house	train_station	CTA Addison (Brown Line) Station	273	0.7
+Paulina	Brown	drop	roof		19	0.51
+Paulina	Brown	drop	unclassed		120	0.3
+Paulina	Brown	drop	roof		5	0.76
+Paulina	Brown	drop	shelter		99	1.0
+Paulina	Brown	drop	shelter		7	1.0
+Paulina	Brown	house	train_station	CTA Paulina (Brown Line) Station	315	0.55
+Paulina	Brown	drop	shelter		89	1.0
+Paulina	Brown	drop	shelter		7	1.0
+Paulina	Brown	drop	roof		5	0.7
+Paulina	Brown	drop	roof		20	0.5
+Southport	Brown	drop	unclassed		6	0
+Southport	Brown	house	train_station	CTA Southport (Brown Line) Station	446	0.93
+Southport	Brown	drop	unclassed		43	0.09
+Southport	Brown	drop	unclassed		36	0.48
+Southport	Brown	drop	unclassed		41	0.4
+Southport	Brown	drop	unclassed		36	0.41
+Wellington	Brown/Purple	drop	shelter		155	0.22
+Wellington	Brown/Purple	drop	shelter		153	0.23
+Wellington	Brown/Purple	house	train_station	Wellington CTA Station	342	0.66
+Diversey	Brown/Purple	drop	shelter		97	0.43
+Diversey	Brown/Purple	drop	shelter		99	0.43
+Diversey	Brown/Purple	house	transportation	Diversey headhouse	69	1.0
+Diversey	Brown/Purple	house	train_station	Diversey CTA Station	360	0.76
+Diversey	Brown/Purple	drop	shelter		7	0.09
+Diversey	Brown/Purple	canopy	shelter		7	0.0
+Armitage	Brown/Purple	house	transportation	Armitage Tower	85	0.19
+Armitage	Brown/Purple	house	transportation		129	0.65
+Armitage	Brown/Purple	drop	shelter		187	0.17
+Armitage	Brown/Purple	drop	shelter		100	0.2
+Armitage	Brown/Purple	house	train_station	Armitage CTA Station	66	0.89
+Armitage	Brown/Purple	drop	unclassed		101	0.68
+Midway	Orange	house	transportation	CTA Midway Yard Tower	58	0.11
+Midway	Orange	house	train_station	Midway CTA Station	4111	0.53
+Midway	Orange	canopy	shelter		564	0
+Midway	Orange	canopy	shelter		245	0
+Pulaski	Orange	drop	roof		888	0.06
+Pulaski	Orange	house	train_station	Pulaski CTA Station	670	0.62
+Pulaski	Orange	drop	shelter		1449	1.0
+Kedzie	Orange	drop	shelter		1434	1.0
+Western	Orange	canopy	shelter		660	0
+Western	Orange	house	train_station	Western CTA Station	468	0.64
+Western	Orange	drop	shelter		1424	1.0
+Western	Orange	drop	unclassed		29	0
+35th/Archer	Orange	drop	shelter		1322	1.0
+35th/Archer	Orange	house	train_station	35th/Archer CTA Station	233	0
+Ashland	Orange	drop	roof		1422	0.97
+Ashland	Orange	house	train_station	Ashland CTA Station	577	0.67
+Halsted	Orange	drop	shelter	Halsted	1376	0.98
+Halsted	Orange	canopy	shelter		125	0
+Halsted	Orange	canopy	shelter		90	0
+Halsted	Orange	canopy	shelter		128	0
+54th/Cermak	Pink	drop	shelter		1497	0.31
+54th/Cermak	Pink	house	train_station	54th/Cermak CTA Station	438	0.32
+54th/Cermak	Pink	drop	shelter		1500	0.13
+Cicero	Pink	house	transportation	Cicero CTA (Pink Lne) 49th Street Exit	151	0.4
+Cicero	Pink	house	train_station	Cicero CTA (Pink Lne) Station	220	0.41
+Cicero	Pink	drop	shelter		1589	1.0
+Kostner	Pink	drop	train_station	Kostner CTA (Pink Line) Kildare Entrance	30	0.26
+Kostner	Pink	drop	shelter		458	0.92
+Kostner	Pink	drop	shelter		479	0.89
+Kostner	Pink	house	train_station	Kostner CTA (Pink Line) Station	91	0.44
+Pulaski	Pink	canopy	shelter		198	0
+Pulaski	Pink	drop	shelter		152	1.0
+Pulaski	Pink	drop	shelter		764	1.0
+Pulaski	Pink	house	train_station	Pulaski CTA (Pink Line) Station	567	0.61
+Pulaski	Pink	canopy	shelter		196	0
+Central Park	Pink	house	train_station	Central Park CTA (Pink Line) Station	589	0.6
+Central Park	Pink	drop	train_station	Cetral Park CTA (Pink Line) Auxiliary Entrance	31	1.0
+Central Park	Pink	drop	shelter		139	1.0
+Central Park	Pink	drop	shelter		625	1.0
+Central Park	Pink	drop	unclassed		20	1.0
+Kedzie	Pink	drop	shelter		174	1.0
+Kedzie	Pink	drop	shelter		627	1.0
+Kedzie	Pink	house	train_station	Kedzie CTA (Pink Line) Auxiliary Entrance	45	1.0
+Kedzie	Pink	house	train_station	Kedzie CTA (Pink Line) Station	313	0.6
+California	Pink	house	train_station	California CTA (Pink Line) Auxiliary Entrance	47	0.39
+California	Pink	drop	roof		50	0.08
+California	Pink	house	train_station	California	354	0.46
+California	Pink	drop	shelter		137	1.0
+California	Pink	drop	shelter		681	1.0
+Western	Pink	drop	roof		74	0.48
+Western	Pink	house	train_station	Western CTA Sencondary Entrance	84	0.27
+Western	Pink	drop	roof		54	0.59
+Western	Pink	house	train_station	Western CTA (Pink Line) Station	323	0.7
+Western	Pink	drop	shelter		137	0.93
+Western	Pink	drop	shelter		690	1.0
+Western	Pink	drop	roof		40	1.0
+Damen	Pink	drop	shelter		837	0.98
+Damen	Pink	drop	shelter		164	0.61
+Damen	Pink	house	train_station	Damen CTA (Pink Line) Station	439	0.25
+Damen	Pink	house	train_station	CTA Hoyne Avenue Entrance	52	0.41
+18th	Pink	drop	unclassed		39	0
+18th	Pink	drop	shelter		1013	0.93
+18th	Pink	house	train_station	18th CTA (Pink Line) Station	297	0.73
+18th	Pink	drop	roof		67	1.0
+Polk	Pink	canopy	shelter		7	0
+Polk	Pink	drop	shelter		1481	0.98
+Polk	Pink	canopy	shelter		121	0
+Polk	Pink	canopy	shelter		122	0
+Polk	Pink	house	train_station	Polk CTA Station	444	0.69
+Ashland	Pink/Green	drop	shelter		334	0.98
+Ashland	Pink/Green	drop	shelter		101	0.28
+Ashland	Pink/Green	drop	shelter		50	1.0
+Ashland	Pink/Green	house	train_station	Ashland CTA Station	341	0.02
+Ashland	Pink/Green	drop	shelter		335	0.99
+Ashland	Pink/Green	drop	shelter		52	0.96
+Ashland	Pink/Green	drop	shelter		91	0.42
+Morgan	Pink/Green	house	train_station	Morgan (Green & Pink) CTA Station	249	0.46
+Morgan	Pink/Green	drop	roof		30	0.44
+Morgan	Pink/Green	drop	shelter		379	0.94
+Morgan	Pink/Green	drop	shelter		393	0.93
+Harlem/Lake	Green	drop	shelter		1323	0.89
+Harlem/Lake	Green	canopy	shelter		193	0
+Harlem/Lake	Green	drop	shelter		205	0.1
+Harlem/Lake	Green	canopy	shelter		8	0
+Harlem/Lake	Green	house	train_station	Harlem/Lake CTA Station	171	0
+Oak Park	Green	drop	shelter		832	1.0
+Oak Park	Green	house	train_station	Oak Park CTA Station	65	0.02
+Ridgeland	Green	drop	shelter		714	1.0
+Ridgeland	Green	drop	unclassed		16	1.0
+Ridgeland	Green	drop	unclassed		15	0.2
+Ridgeland	Green	drop	train_station	Ridgeland CTA Station	34	0
+Ridgeland	Green	canopy	shelter		12	0
+Austin	Green	drop	unclassed		16	0.24
+Austin	Green	drop	shelter		858	1.0
+Austin	Green	drop	train_station	Austin CTA (Green Line) Station	34	0
+Central	Green	drop	shelter		919	0.99
+Central	Green	drop	unclassed		14	0.16
+Central	Green	house	train_station	Central CTA Station	47	0.0
+Laramie	Green	drop	shelter		398	0.51
+Laramie	Green	drop	shelter		384	0.5
+Laramie	Green	drop	unclassed		32	0.51
+Laramie	Green	house	train_station	Laramie CTA Station	183	0
+Cicero	Green	house	train_station	Cicero (Green Line) CTA Station	367	0
+Cicero	Green	drop	unclassed		17	0.1
+Cicero	Green	drop	shelter		848	0.99
+Cicero	Green	canopy	shelter		4	0.0
+Pulaski	Green	drop	shelter		354	0.45
+Pulaski	Green	house	train_station	Polaski (Green Line) CTA Station	298	0.06
+Pulaski	Green	drop	shelter		341	0.46
+Conservatory-Central Park Drive	Green	drop	shelter		425	0.33
+Conservatory-Central Park Drive	Green	house	train_station	Conservatory-Central Park Drive CTA Station	263	0
+Conservatory-Central Park Drive	Green	drop	shelter		403	0.36
+Kedzie	Green	drop	shelter		97	0.48
+Kedzie	Green	drop	shelter		106	0.45
+Kedzie	Green	drop	shelter		149	0.45
+Kedzie	Green	drop	shelter		125	0.46
+Kedzie	Green	drop	shelter		148	0.45
+Kedzie	Green	drop	shelter		114	0.48
+Kedzie	Green	house	train_station	Kedzie (Green Line) CTA Station	119	0
+California	Green	drop	shelter		54	0.38
+California	Green	house	train_station	California CTA Station	86	0
+California	Green	drop	shelter		52	0.36
+California	Green	drop	shelter		124	0.5
+California	Green	drop	shelter		126	0.5
+California	Green	drop	shelter		243	0.43
+California	Green	drop	shelter		248	0.41
+Cermak-McCormick Place	Green	house	train_station	Cermak-McCormick Place CTA Station	445	0.76
+Cermak-McCormick Place	Green	drop	shelter		1168	0.85
+Cermak-McCormick Place	Green	house	train_station	Cermak-McCormick Place CTA Station	85	1.0
+35th-Bronzeville-IIT	Green	drop	train_station	35th-Bronzewille-IIT (34th Street Entrance)	11	1.0
+35th-Bronzeville-IIT	Green	drop	shelter		699	0.95
+35th-Bronzeville-IIT	Green	drop	unclassed		42	1.0
+35th-Bronzeville-IIT	Green	house	train_station	35th-Bronzeville-IIT CTA Station	303	0.74
+Indiana	Green	drop	shelter		360	0.83
+Indiana	Green	house	train_station	Indiana CTA Station	252	0.78
+Indiana	Green	drop	shelter		402	0.82
+Indiana	Green	drop	unclassed		22	0.93
+43rd	Green	house	train_station	43rd CTA Station	280	0.87
+43rd	Green	drop	roof		51	0.76
+43rd	Green	drop	shelter		419	0.98
+43rd	Green	drop	shelter		410	0.98
+47th	Green	house	train_station	47th Street CTA Station	218	0.95
+47th	Green	drop	roof		50	1.0
+47th	Green	drop	shelter		379	1.0
+47th	Green	drop	shelter		358	1.0
+51st	Green	drop	shelter		497	0.98
+51st	Green	drop	shelter		501	0.97
+51st	Green	drop	shelter		5	1.0
+51st	Green	house	train_station	51st CTA Station	375	0.55
+Garfield	Green	drop	shelter		625	0.93
+Garfield	Green	drop	shelter		643	0.92
+Garfield	Green	house	train_station	Garfield CTA Station	432	0.82
+Garfield	Green	canopy	shelter		5	0
+Garfield	Green	canopy	shelter		6	0
+Garfield	Green	house	train_station	L1	90	0.88
+King Drive	Green	canopy	shelter		5	0
+King Drive	Green	canopy	shelter		5	0
+King Drive	Green	house	train_station	King Drive CTA Station	265	0
+King Drive	Green	drop	shelter		497	0.54
+King Drive	Green	drop	shelter		507	0.51
+King Drive	Green	canopy	shelter		5	0
+Cottage Grove	Green	canopy	shelter		5	0
+Cottage Grove	Green	canopy	shelter		5	0
+Cottage Grove	Green	house	train_station	Cottage Grove CTA Station	266	0
+Cottage Grove	Green	drop	shelter		340	0.62
+Cottage Grove	Green	drop	unclassed		31	0.95
+Cottage Grove	Green	drop	shelter		450	0.49
+Halsted	Green	drop	shelter		403	0.75
+Halsted	Green	house	train_station	Halsted CTA (Green Line) Station	511	0.73
+Halsted	Green	drop	unclassed		7	1.0
+Halsted	Green	drop	shelter		461	0.61
+Halsted	Green	drop	roof		13	0.15
+Ashland/63rd	Green	drop	shelter		1192	1.0
+Ashland/63rd	Green	house	transportation	Ashland Tower	410	0.67
+Ashland/63rd	Green	canopy	shelter		938	0.0
+Ashland/63rd	Green	house	train_station	Ashland/63rd CTA Station	365	0.76
+Oakton-Skokie	Yellow	drop	roof		245	0.32
+Oakton-Skokie	Yellow	drop	shelter		953	1.0
+Oakton-Skokie	Yellow	house	train_station		256	0.83
