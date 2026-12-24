@@ -33,6 +33,18 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 - Sitting interface: anything with seats registers with `player.seats.add(provider)`; `provider(pos, out)` fills `{ x, y, z, yaw, car }` for the nearest free seat within 1.4 m and returns true. `car` is the train car the seat moves with, or null.
 - Stop signs: `src/stops.js` (WORLD) decides which approaches have one, from the graph, for the sign meshes and for LIFE's traffic alike.
 
+## Owner's notes, second round, 2026-12-24 (before the landmarks)
+What the check found: the whole city lies on one level, so overpasses, ramps and expressways cross at grade; only trees mapped one by one are drawn (891 of 952 parks over 0.8 ha have
+less than one per hectare); any ground without a mapped use becomes pavement; mapped businesses are not used at all. Google Maps data may not be copied into a game (its terms) and is not needed:
+Overture places (free, open licence) has 334,000 places here with brand names, and photos may be looked at for reference.
+1. **MOVE, mouse:** never play with the mouse not captured. No lock, no game: pause at once and ask for a click. Whatever the cause, looking around must never stop at a screen edge.
+2. **MAP, ground:** nothing solid in a roadway (started), trees in parks, no stray scraps of path in grass, no empty pavement where there is a yard, a lot or a verge.
+3. **WORLD, businesses:** `tools/places.py` + `src/shops.js`: brand names on the real buildings, gas stations with canopy, pumps and price sign, a plain building with a parking lot where a business is mapped and no building is.
+   Names as plain lettering in the brand's colours; no copied logos.
+4. **LIFE, stations:** `src/stations.js` belongs to LIFE for this round. Compare with photos, busiest first, and rebuild what does not match.
+5. **All, levels:** real overpasses, ramps and exits. Segment levels come from the data (`level_rules`). MAP writes a height per road vertex, WORLD meshes decks, ramps and walls and their collision,
+   LIFE's traffic and MOVE's cars follow the height. Starts when 2 is in; MAP writes the format proposal into this file first. Lake Shore Drive, the Circle Interchange and the Ohio St ramps are the test cases.
+
 ## World
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
 - Playable area: every 2048 m region that touches the city limits (204 regions of 4 x 4 tiles of 512 m). Player is kept 10 m inside it. Details in Phase 4.
