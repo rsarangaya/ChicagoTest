@@ -439,6 +439,20 @@ def build(D, segs, L, out_js):
             if any(poly.intersection(q["poly"]).area > 0.3 * poly.area for q in built): continue
             built.append(dict(k=k, s=s, ln=ln, side=side, w=w, island=island, poly=poly, len=length))
 
+        # A platform serves both directions, and the two tracks are not quite parallel (nor is each route of a
+        # terminal): wherever a track stops here, the floor reaches its edge beside the platform it faces.
+        for k, s, ln, _ in tracks:
+            for side in (1, -1):
+                lip = strip(ln, max(0, s - 65), min(ln.length, s + 65), side * IN, side * (IN + 1.6))
+                lip = shapely.make_valid(lip)
+                env = envelope(lip, solid_lo, F)
+                if env is not None: lip = lip.difference(env)
+                for q in built:
+                    if lip.intersection(q["poly"].buffer(0.15)).area > 4:
+                        half = q["len"] / 2   # alongside the platform only: the stairs start past its ends
+                        q.setdefault("lips", []).append(lip.intersection(strip(q["ln"], q["s"] - half, q["s"] + half, -24, 24)))
+                        break
+
         others = shapely.union_all([q["poly"] for q in built])
         here = []
         for q in built:
@@ -486,7 +500,7 @@ def build(D, segs, L, out_js):
                     stair_g.append(landing); trim_lo.append(landing); trim_hi.append(landing)
                     taken.append(sorted((round(a_top, 1), round(e * half, 1))))
                 if not flights: missing.append((st["name"], st["lines"]))
-            slab = q["poly"]
+            slab = shapely.make_valid(shapely.union_all([q["poly"], *q.get("lips", [])]).buffer(0.02).buffer(-0.02))
             if holes: slab = shapely.make_valid(slab.difference(shapely.union_all(holes)))
             box_(solid_lo, F, floor_col, slab)
             rails = [] if island else [[-half, half]]
@@ -622,4 +636,5 @@ def build(D, segs, L, out_js):
     types = collections.Counter(s["type"] for s in stations)
     print("4c: stations", len(stations), dict(types), "platforms", sum(len(s["platforms"]) for s in stations), "no stairs", missing,
           "boxes", len(boxes), "columns", ncol, flush=True)
-    return dict(boxes=boxes, trim=trim_hi, trim_low=trim_lo, stairs=stairs_all)
+    over = shapely.union_all([p for lo, hi, col, sty, p in boxes if col in (0x87776A, 0xA9A59C)])
+    return dict(boxes=boxes, trim=trim_hi, trim_low=trim_lo, stairs=stairs_all, platforms=over)

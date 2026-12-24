@@ -6,7 +6,7 @@ import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey } from '.
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
 export const S = {
   plain: 0, roof: 6, asphalt: 7, walk: 8, grass: 9, sand: 10, ballast: 11,
-  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18,
+  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18, lot: 19,
 };
 // building style bytes 6 (house) and 7 (industrial) of the map data
 const HOUSE = 6, INDUSTRIAL = 7;
@@ -79,6 +79,8 @@ export function decode(buf) {
     const h = i16() * 0.4, a = n(), b = n();
     return { lo: 0, hi: h, apex: 0, r: a >> 8, g: a & 255, b: b >> 8, style: b & 255, ring: ring(0.4) };
   });
+  // parking lots, appended after everything else (older files end here): per tile, each with the direction of its stall rows
+  if (i < u.length) for (const t of tiles) t.lots = list(() => [n(), poly(0.1)]);
   if (i !== u.length) throw new Error(`map file: read ${i} of ${u.length} words`);
   return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, sig, edges, out }, loop, lLines, farLand, farBuildings };
 }
@@ -609,6 +611,15 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0 } = {}) {
     for (const p of t.layers[l]) {
       const { coords, holes } = concat(p);
       m.flat(coords, holes, y, l === 5 ? -1 : 1, r, g, b, st, col);
+    }
+  }
+  // parking lots: the texture coordinates run along the stall rows and across them
+  for (const [bearing, p] of t.lots ?? []) {
+    const { coords, holes } = concat(p), from = m.count, cos = Math.cos(bearing * Math.PI / 180), sin = Math.sin(bearing * Math.PI / 180);
+    m.flat(coords, holes, WALK_Y, 1, 94, 90, 86, S.lot, col);
+    for (let k = from; k < m.count; k++) {
+      const x = m.uv[k * 2], z = m.uv[k * 2 + 1];
+      m.uv[k * 2] = x * cos + z * sin; m.uv[k * 2 + 1] = z * cos - x * sin;
     }
   }
   // curbs: face from the road up to the pavement

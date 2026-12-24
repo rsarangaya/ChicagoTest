@@ -157,7 +157,7 @@ export class CameraRig {
 
     // boom: several offset rays, pull in at once, ease back out
     let allow = p.dist;
-    if (col) {
+    if (col && !g.train?.under) {
       for (let i = 0; i < OFFS.length; i += 2) {
         const o = OFFS[i], oy = OFFS[i + 1];
         let dx = -fx * p.dist + rx * o, dy = -fy * p.dist + oy, dz = -fz * p.dist + rz * o;
@@ -178,7 +178,7 @@ export class CameraRig {
 
     let px = ax - fx * this.dist, py = ay - fy * this.dist, pz = az - fz * this.dist;
     if (roofY < Infinity) py = Math.min(py, roofY - 0.3);
-    if (py < WATER_Y + 0.35 && !(col && col.floor(px, pz, py) > -Infinity)) py = WATER_Y + 0.35;
+    if (py < WATER_Y + 0.35 && !g.train?.under && !(col && col.floor(px, pz, py) > -Infinity)) py = WATER_Y + 0.35;
     cam.position.set(px, py, pz);
     cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
 

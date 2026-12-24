@@ -9,7 +9,8 @@ import { yawOf, addInteract } from './traffic.js';
 export const FLOOR = 7.6, ROOF = FLOOR + 2.55;
 export const CARS_PER = 4, CAR = 14.6, COUPLE = 0.5, LEN = CARS_PER * CAR + (CARS_PER - 1) * COUPLE;
 export const DOOR_V = 3.6, DOOR_W = 1.5, HALF_W = 1.42, HALF_L = CAR / 2;
-const DS = 3, NODE_R = 2.8, PINCH_R = 3.7, DWELL = 12, LAYOVER = 20, SPACING = 3200, LEVEL = 4;
+const DS = 3, NODE_R = 2.8, PINCH_R = 3.7, DWELL = 12, LAYOVER = 20, SPACING = 3200, LOOP_SPACING = 4400,   // wider on the lines that share the Loop's junctions
+   LEVEL = 4;
 const SLOTS = 16, NEAR = 800, KEEP = 950;   // trains with meshes, and how close to get or keep them
 const MARGIN = Math.ceil((LEN + 14) / DS);
 const ACC = 1.0, BRAKE = 1.0;
@@ -219,7 +220,7 @@ export class Train {
     this.refs = new Uint16Array(built.nodes);
     this.trains = [];
     this.slots = new Array(SLOTS).fill(null);
-    this.stats = { removed: 0, spawned: 0, turned: 0, served: this.lines.map(L => new Uint16Array(L.stops.length)), maxStall: 0 };
+    this.stats = { removed: 0, yarded: 0, spawned: 0, turned: 0, served: this.lines.map(L => new Uint16Array(L.stops.length)), maxStall: 0 };
     this.lastDt = 1 / 60;
     this.nx = 0; this.nz = 0;
     this.riding = null; this.under = false; this.nearDist = 1e9; this.nearSpeed = 0;
@@ -239,7 +240,8 @@ export class Train {
   _populate() {
     this.lines.forEach((L, li) => {
       if (!L.stops.length) return;
-      for (let s = L.stops[0].head, n = 0; s < L.len - 120; s += SPACING, n++) {
+      const gap = L.stops.some(s => LOOP.has(s.name)) ? LOOP_SPACING : SPACING;
+      for (let s = L.stops[0].head, n = 0; s < L.len - 120; s += gap, n++) {
         const t = this._train();
         if (this._place(t, li, s)) t.dwell = t.atStop ? (n * 5) % DWELL : 0;
       }
@@ -248,7 +250,7 @@ export class Train {
   _train() {
     const cars = [];
     for (let i = 0; i < CARS_PER; i++) cars.push({ x: 1e9, z: 1e9, y: FLOOR, g: 0, hx: 0, hz: 1, px: 1e9, pz: 1e9, phx: 0, phz: 1, on: false });
-    const t = { id: this.trains.length, slot: -1, active: false, line: null, li: 0, s: 0, v: 0, rel: 0, res: 0, next: 0, dwell: 0, atStop: null, open: 0, side: 1, stopped: 0, cars, said: 0, turns: 0, dest: '' };
+    const t = { id: this.trains.length, slot: -1, active: false, line: null, li: 0, s: 0, v: 0, rel: 0, res: 0, next: 0, dwell: 0, atStop: null, open: 0, side: 1, stopped: 0, cars, said: 0, turns: 0, waits: 0, by: -1, check: 0, dest: '' };
     this.trains.push(t);
     return t;
   }
@@ -378,11 +380,10 @@ export class Train {
     for (const s of [-1, 1]) rounded(trim, s, s * 0.034, 0.92, 1.92, -half / 2 + 0.1, half / 2 - 0.1, black, 0.045, 0.1);
     for (const s of [-1, 1]) plate(trim, s, s * 0.033, 0.0, 2.38, -half / 2, -half / 2 + 0.015, groove);
     this.door = instanced(scene, addTriangles(boxes(leaf), trim), n * 8);
-    glazing(scene, this.body, [
+    this.panes = [glazing(scene, this.body, [
       ...[-HALF_W + 0.04, HALF_W - 0.04].flatMap(x => walls.map(([a, c]) => [x, 1.42, (a + c) / 2, 0.015, 1.0, c - a, 0xffffff])),
       ...panes,
-    ]);
-    glazing(scene, this.door, [[0, 1.42, 0, 0.02, 0.96, half - 0.24, 0xffffff]]);
+    ]), glazing(scene, this.door, [[0, 1.42, 0, 0.02, 0.96, half - 0.24, 0xffffff]])];
     // lit signs, lamps and lettering: one draw call
     const labels = [], clear = 'rgba(0,0,0,0)', ink = '#0b0c0e';
     const made = new Map();   // one pair of labels per line and destination
@@ -410,7 +411,7 @@ export class Train {
   // ---------- reservations ----------
   _free(t, k) {
     const L = t.line;
-    for (let i = L.start[k], e = L.start[k + 1]; i < e; i++) { const o = this.owner[L.items[i]]; if (o >= 0 && o !== t.id) return false; }
+    for (let i = L.start[k], e = L.start[k + 1]; i < e; i++) { const o = this.owner[L.items[i]]; if (o >= 0 && o !== t.id) { t.by = o; return false; } }
     return true;
   }
   _take(t, k) {
@@ -427,6 +428,7 @@ export class Train {
   /** Extends the reserved track [rel, res) past `want` metres; junctions are taken whole or not at all. */
   _extend(t, want) {
     const L = t.line;
+    t.by = -1;
     while (t.res * DS < want) {
       const from = t.res;
       let end = from;
@@ -447,6 +449,20 @@ export class Train {
     t.active = false;
     this._unslot(t);
     if (this.riding?.train === t) this.riding = null;
+  }
+
+  /** A full ring of junctions can leave trains all waiting on each other (the Loop): one out of sight goes to the yard. */
+  _unlock(t) {
+    const ring = [];
+    let c = t;
+    while (c && c.active && c.by >= 0 && c.stopped > 5 && !ring.includes(c)) { ring.push(c); c = this.trains[c.by]; }
+    const from = ring.indexOf(c);
+    if (from < 0) return;
+    const free = ring.slice(from).filter(o => this.riding?.train !== o);
+    const out = free.find(o => o.slot < 0) ?? (t.stopped > 60 ? free[0] : null);
+    if (!out) return;
+    this.stats.yarded++;
+    this._remove(out); out.dwell = 45;
   }
 
   _simulate(dt) {
@@ -493,7 +509,8 @@ export class Train {
     if (t.v < 0.05) {
       t.stopped += dt;
       if (t.stopped > this.stats.maxStall) this.stats.maxStall = t.stopped;
-      if (t.stopped > 240 && this.riding?.train !== t) { this.stats.removed++; this._remove(t); t.dwell = 30; return; }
+      if (t.stopped > 20 && t.by >= 0 && (t.check -= dt) <= 0) { t.check = 5; this._unlock(t); }
+      if (t.stopped > 420 && this.riding?.train !== t) { this.stats.removed++; this._remove(t); t.dwell = 30; return; }
     } else t.stopped = 0;
     this._releaseTo(t, t.s - LEN - 6);
     if (t.s - LEN > L.len) { this._remove(t); t.dwell = 30; }
@@ -512,9 +529,14 @@ export class Train {
       t.rel = t.res = Math.floor((t.s - LEN) / DS) - 2;
       this._extend(t, t.s);
       t.dwell -= 3;
+      // two terminals' trains can want each other's track: an empty one goes to the yard and comes out when it is free
+      if (this.riding?.train !== t && (t.slot < 0 || (t.waits += 3) > 45)) {
+        this._remove(t);
+        t.line = M; t.li = li; t.dwell = 0; t.waits = 0;
+      }
       return;
     }
-    t.turns++; this.stats.turned++;
+    t.turns++; this.stats.turned++; t.waits = 0;
     t.atStop = M.stops[0]; t.side = t.atStop.side; t.next = 0; t.dwell = 0; t.open = 0; t.v = 0; t.said = 0; t.stopped = 0;
     t.dest = destination(M, t.s - LEN / 2);
     this.stats.served[li][0]++;
@@ -525,9 +547,8 @@ export class Train {
     t.cars.reverse();
     if (t.slot >= 0) { this._pose(t); this._pose(t); }
     if (car) {
-      const yaw = yawOf(car.hx, car.hz), d = this.local(car, -u, -v, FLOOR, this._v);
-      const turn = ((yaw - yawOf(-car.hx, -car.hz) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;   // the car itself has not turned
-      P.carry(d.x - P.pos.x, d.z - P.pos.z, turn * 0);
+      const d = this.local(car, -u, -v, FLOOR, this._v);   // the car itself has not turned, only its heading
+      P.carry(d.x - P.pos.x, d.z - P.pos.z);
       P.pos.y = d.y;
       this.game.hud?.toast?.(`End of the line. This train now runs to ${t.dest}.`);
     }

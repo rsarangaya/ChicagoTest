@@ -746,7 +746,7 @@ export class People {
         if (!p.train.active) { this.remove(p); break; }
         const c = p.car, d = this.game.train.local(c, p.u, p.v, FLOOR, this._v);
         const sit = Math.abs(p.u) > 0.6 && (Math.abs(p.v) < 2.2 || Math.abs(p.v) > 4.8);
-        p.x = d.x; p.z = d.z; p.y = FLOOR; p.amp = 0;
+        p.x = d.x; p.z = d.z; p.y = d.y; p.amp = 0;
         p.pose = sit ? POSE.sit : 0;
         // seated riders face across the car, standing ones along it
         p.yaw = Math.atan2(-c.hx, -c.hz) + (sit ? Math.sign(p.u) * Math.PI / 2 : 0);
@@ -779,7 +779,7 @@ export class People {
           p.plat = plat; p.e = -1;
           const along = (this.rand() - 0.5) * 52, out = 0.3 + this.rand() * 0.8;
           // platforms sit to the right of their track
-          p.x = plat.x + plat.dirx * along - plat.dirz * out; p.z = plat.z + plat.dirz * along + plat.dirx * out; p.y = FLOOR;
+          p.x = plat.x + plat.dirx * along - plat.dirz * out; p.z = plat.z + plat.dirz * along + plat.dirx * out; p.y = plat.floor ?? FLOOR;
           p.yaw = Math.atan2(-plat.dirz, plat.dirx);
         }
       }

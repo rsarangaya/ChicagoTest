@@ -11,7 +11,7 @@ export const tileKey = (tx, tz) => `${tx}_${tz}`;
 
 const emptyTile = (tx, tz) => ({
   tx, tz, x0: tx * TILE, z0: tz * TILE, x1: (tx + 1) * TILE, z1: (tz + 1) * TILE,
-  buildings: [], layers: [[], [], [], [], [], []], shore: [], rails: [], trees: [],
+  buildings: [], layers: [[], [], [], [], [], []], lots: [], shore: [], rails: [], trees: [],
 });
 const newRegion = (rx, rz) => ({ rx, rz, tiles: new Map(), nx: [], nz: [], sig: [], edges: [], lLines: [] });
 function tileAt(region, x, z) {
@@ -40,6 +40,7 @@ export function regionFromData(buffer, extra, rx, rz) {
     const n = emptyTile(rx * 4 + t.tx, rz * 4 + t.tz);
     n.buildings = t.buildings.map((b) => ({ ...b, ring: moved(b.ring, ox, oz) }));
     n.layers = t.layers.map((l) => l.map((p) => p.map((r) => moved(r, ox, oz))));
+    n.lots = (t.lots ?? []).map(([bearing, p]) => [bearing, p.map((r) => moved(r, ox, oz))]);
     n.shore = t.shore.map((r) => moved(r, ox, oz));
     n.rails = t.rails.map((r) => moved(r, ox, oz));
     n.trees = Array.from(t.trees, (v, i) => v + (i & 1 ? oz : ox));

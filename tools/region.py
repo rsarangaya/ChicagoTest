@@ -215,6 +215,9 @@ def build(rx, rz, cache, out):
         if lo < 10.9 and hi > 6.2 and trim.intersects(g): g = shapely.make_valid(g.difference(trim))   # trains and platforms stay clear
         if lo < 4.5 and hi > 0.5 and trim_low.intersects(g): g = shapely.make_valid(g.difference(trim_low))   # ground-level tracks, stairs
         if lo < 9.5 and hi > 0.5 and flights.intersects(g): g = shapely.make_valid(g.difference(flights))
+        # station shells mapped as one flat roof would hide the platforms under a grey sheet; the platforms have their own canopies
+        if col == 0x8A8C8E and lo > 2 and G.get("platforms") is not None and G["platforms"].intersects(g):
+            g = shapely.make_valid(g.difference(G["platforms"].buffer(3)))
         for p in polys(g):
             for q in (unholed(p) if G.get("cta4c") else (p,)):
                 if q.area >= 3: put(lo, hi, apex, col, st, q)

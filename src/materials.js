@@ -334,6 +334,14 @@ const surface = Fn(() => {
     const V = normalize(cameraPosition.sub(P));
     const fres = pow(float(1).sub(max(dot(normalWorld, V), 0)), 5);
     refl.assign(F0.add(float(1).sub(F0).mul(fres).mul(0.7)).mul(win));
+  }).ElseIf(st.greaterThan(18.5), () => { // parking lot: patched asphalt, stall lines; q runs along and across the rows
+    const patch = fnoise(P.xz.mul(0.09), wx.mul(0.09)).mul(0.24).add(fnoise(P.xz.mul(3.1), wx.mul(3.1)).mul(0.18));
+    // every 17 m: two rows of 5 m stalls back to back, then the aisle
+    const b = q.y.div(17), wb = fq.y.div(17);
+    const rows = pulse(b, 0, 10 / 17, wb);
+    const divider = pulse(q.x.div(2.7), 0, 0.05, fq.x.div(2.7)).mul(rows);
+    const spine = pulse(b, 4.93 / 17, 5.07 / 17, wb);
+    col.assign(mix(base.mul(patch.add(0.95)), vec3(0.42, 0.4, 0.35), max(divider, spine).mul(0.8)));
   }).ElseIf(st.greaterThan(16.5), () => { // houses (17) and industry (18)
     const u = q.x, v = q.y, wu = fq.x, wv = fq.y;
     const vis = float(1).sub(smoothstep(0.2, 0.6, max(wu, wv)));
