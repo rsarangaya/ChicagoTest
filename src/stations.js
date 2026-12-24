@@ -557,8 +557,8 @@ function wilson(m, f) {
   });
 }
 // Ashland on Lake and Conservatory: gabled roofs with a little painted gable tower, after the 1893 Lake Street houses
-function victorian(m, f, pl, wall, trim, roof, tower) {
-  gable(m, f, { roof, rib: roof - 0x080808, trim, under: trim, rise: 0.95, lattice: true });
+function victorian(m, f, pl, wall, trim, roof, tower, under = trim) {
+  gable(m, f, { roof, rib: roof - 0x080808, trim, under, rise: 0.95, lattice: true });
   if (!tower) return;
   const o = f.o1 - 0.9, d = 0.8;
   for (const k of [-1, 1]) {
@@ -695,7 +695,7 @@ const HOUSES = {
 function stationHouse(m, st, h, line) {
   const median = st.type === 'median';
   const s = HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
-  const r = h.ring, n = r.length / 2, top = h.y1;
+  const r = h.ring, n = r.length / 2, base = h.y0 || 0, top = h.y1 - base;
   let longest = 0, at = 0;
   for (let i = 0; i < n; i++) {
     const l = Math.hypot(r[(i + 1) % n * 2] - r[i * 2], r[(i + 1) % n * 2 + 1] - r[i * 2 + 1]);
@@ -706,7 +706,7 @@ function stationHouse(m, st, h, line) {
     const l = Math.hypot(x1 - x0, z1 - z0);
     if (l < 0.6) continue;
     const ux = (x1 - x0) / l, uz = (z1 - z0) / l;
-    const P = (a, o, y) => [x0 + ux * a + uz * o, y, z0 + uz * a - ux * o];   // o > 0: out of the house
+    const P = (a, o, y) => [x0 + ux * a + uz * o, y + base, z0 + uz * a - ux * o];   // o > 0: out of the house
     const panel = (a0, a1, o, y0, y1, col) => m.both(P(a0, o, y0), P(a1, o, y0), P(a1, o, y1), P(a0, o, y1), col);
     // the roof edge and the underside of its overhang
     const o = s.over, a0 = -o * 0.7, a1 = l + o * 0.7;
@@ -718,7 +718,8 @@ function stationHouse(m, st, h, line) {
       m.beam(P(a + 1.4, 0.05, top - 0.04), P(a, o - 0.05, top - 0.04), 0.05, 0x9aa0a4, 0.05, 3, false);
     }
     if (l < 2.2) continue;
-    const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at ? bays >> 1 : -1;
+    if (base) panel(0, l, 0.02, -0.35, 0.05, s.fascia);
+    const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at && !base ? bays >> 1 : -1;
     const head = s.full ? top - 0.7 : Math.min(2.9, top - 0.8), sill = s.full ? 0.25 : 0.7;
     if (head < 1.6) continue;
     for (let b = 0; b < bays; b++) {
@@ -784,7 +785,7 @@ function expressway(m, f, pl, i, line) {
 // Conservatory: the white Lake Street station house of 1893 (moved here in 2001): boarded walls with teal trim under
 // steep gables with finials, along the back of the platform
 function conservatory(m, f, pl, i) {
-  victorian(m, f, pl, 0xe8ece8, 0x4f9a94, 0xb9bfbc, i === 0);
+  victorian(m, f, pl, 0xe8ece8, 0x4f9a94, 0xb9bfbc, i === 0, 0xe4e8e4);
   const white = 0xf0f0ea, teal = 0x4f9a94, roof = 0x8a9290, o = f.o1 - 0.14, half = Math.min(13, f.c * 0.6);
   flip(m, f, [[-half, o, FLOOR], [half, o, FLOOR], [half, o, 10.4], [-half, o, 10.4]], white);
   steps(-half, half, 2.6, (s, t, k) => {

@@ -401,13 +401,13 @@ def build(D, segs, L, out_js):
             for q in unholed(p):
                 if q.area > 0.02: boxes.append((round(lo, 1), round(hi, 1), col, st, q))
 
-    def put_house(st, g, top, nm):
+    def put_house(st, g, top, nm, base=0):
         """Walls go into the city (plain: no shop fronts); doors, glass, roof edge and sign are drawn by stations.js."""
         col = HOUSE.get(st["name"], [0x8E4636, 0x96503A, 0x7C8288, 0xB8B4AC][sum(map(ord, st["name"])) % 4])
-        box_(0, top, col, g)
+        box_(base, top, col, g)
         ring = shapely.geometry.polygon.orient(g, 1).exterior.coords[:-1]
-        st["houses"].append(dict(kind="poly", ring=[round(v, 1) for p in ring for v in p], y1=round(top, 1), c=col))
-        trim_lo.append(g); stair_g.append(g)
+        st["houses"].append(dict(kind="poly", ring=[round(v, 1) for p in ring for v in p], y1=round(top, 1), c=col, **({"y0": base} if base else {})))
+        if not base: trim_lo.append(g); stair_g.append(g)
 
     # ---------- platforms ----------
     for i, st in enumerate(stations):
@@ -594,10 +594,26 @@ def build(D, segs, L, out_js):
                 listing.append((st["name"], "/".join(st["lines"]), what, cls or "unclassed", nm, round(g.area), round(over, 2)))
                 if what != "house": continue
                 c = g.centroid
+                if st["type"] == "median" and over > 0.2 and g.area > 600:   # a terminal built over the tracks, at bridge height
+                    shape = g.simplify(0.8).difference(climb)
+                    env = envelope(shape, 5.8, 9.4)
+                    if env is not None: shape = shape.difference(env)
+                    for part in polys(shapely.make_valid(shape)):
+                        for q in unholed(part):
+                            if q.area < 80 or q.buffer(-2.0).is_empty: continue
+                            put_house(st, q, 9.4, nm, base=5.8)
+                            real_houses += 1
+                            for p_ in st["platforms"]:   # posts down the middle of each platform carry it
+                                off = p_["mid"] * p_["side"]
+                                for k in range(2, 20, 3):
+                                    x_, z_ = p_["axis"][k * 2] - p_["dirz"] * off, p_["axis"][k * 2 + 1] + p_["dirx"] * off
+                                    post = box(x_ - .2, z_ - .2, x_ + .2, z_ + .2)
+                                    if q.contains(Point(x_, z_)) and envelope(post, st["floor"], 5.8) is None: box_(st["floor"], 5.8, 0x8C949A, post)
+                    continue
                 under = st["type"] == "elevated" and over > 0.02   # a house below the tracks stays under the deck
                 top = F - 1.6 if under else min(9.0, r["height"] or (r["num_floors"] or 0) * 3.6 or 4.6)
                 shape = g.simplify(0.6).difference(climb)
-                if not under: shape = shape.difference(plats.buffer(0.4))
+                if not under: shape = shape.difference(plats.buffer((9.0 if st["type"] == "median" else 3.0) if over > 0.2 else 0.4))   # clear of the platform
                 env = envelope(shape, 0, top)
                 if env is not None: shape = shape.difference(env)
                 streets = [roads_[j][0].buffer(roads_[j][1], cap_style=2) for j in road_tree.query(shape.buffer(9), predicate="intersects")]
@@ -605,7 +621,7 @@ def build(D, segs, L, out_js):
                 for part in polys(shapely.make_valid(shape)):
                     if part.area < 25: continue
                     for q in unholed(part):
-                        if q.area < 25: continue
+                        if q.area < 25 or q.buffer(-2.0).is_empty: continue   # a sliver along the platform is no house
                         put_house(st, q, top, nm)
                         real_houses += 1
         # a station house on the pavement beside the line, where the map has none

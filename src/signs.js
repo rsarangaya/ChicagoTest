@@ -302,7 +302,7 @@ function stationBoards(labels, items) {
         longest = l; ux = (r[j * 2] - r[i * 2]) / l; uz = (r[j * 2 + 1] - r[i * 2 + 1]) / l;
         x = (r[i * 2] + r[j * 2]) / 2; z = (r[i * 2 + 1] + r[j * 2 + 1]) / 2;
       }
-      const y = Math.max(3.0, Math.min(3.35, h.y1 - 0.45)), yaw = Math.atan2(uz, -ux), out = 0.16;
+      const y = h.y0 ? h.y1 - 0.45 : Math.max(3.0, Math.min(3.35, h.y1 - 0.45)), yaw = Math.atan2(uz, -ux), out = 0.16;
       const w = Math.min(3.6, longest - 0.9);
       if (w < 1.4) continue;
       add(x + uz * out + ux * 0.45, y, z - ux * out + uz * 0.45, yaw, w - 0.9, 0.52, 0.06, big);
