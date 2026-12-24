@@ -49,21 +49,22 @@ export class Menu {
 
   apply() {
     const { input, cam } = this.game, o = this.options;
-    if (input) { input.fullscreenWanted = o.fullscreen; input.ctrlSlide = o.ctrlSlide; }
+    if (input) { input.fullscreenWanted = o.fullscreen; input.ctrlSlide = o.ctrlSlide; input.rawOption = o.rawMouse; }
     if (cam) cam.invertY = o.invertY;
   }
 
   _listen() {
     const game = this.game, canvas = game.renderer?.domElement;
     addEventListener('keydown', (e) => this._key(e));
-    // anywhere on the "click to continue" screen will do
-    this.overlay.addEventListener('click', (e) => { if (this.screen === 'lock' && !e.target.closest?.('button')) this.resume(); });
     let wasLocked = false;
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === canvas;
-      // entering fullscreen can drop the lock for a moment
-      if (wasLocked && !locked && !game.input?.entering?.()) this.pause();
+      // The browser takes the lock away for Escape, so that pauses. Not while going fullscreen, which can drop it
+      // for a moment, nor with the keyboard locked, where Escape arrives as a key: input takes it back.
+      if (wasLocked && !locked && !game.input?.entering?.() && !(game.input?.kbLocked && document.fullscreenElement)) this.pause();
       wasLocked = locked;
+      // granted late, after the player went to a menu: give it back
+      if (locked && game.running && game.paused && !game.loading) document.exitPointerLock?.();
     });
     addEventListener('blur', () => { if (!game.input?.entering?.()) this.pause(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) { this.pause(); this.autosave(); } });
@@ -85,24 +86,13 @@ export class Menu {
   resume() {
     const game = this.game;
     if (!game.running || !game.paused) return;
-    this.needLock = true;
     this._close();
     game.paused = false;
     game.input?.resume?.();
   }
 
-  /** The pointer is not ours: stop, and say that a click brings it back. */
-  askClick() {
-    const game = this.game;
-    game.paused = true;
-    this.pausedAt = performance.now();
-    game.input?.release?.();
-    this.open('lock');
-  }
-
   /** ?play: straight into the game, for tests. */
   playNow() {
-    this.needLock = false; // until the player goes through a menu
     this.game.running = true;
     this.game.paused = false;
     this._close();
@@ -120,7 +110,6 @@ export class Menu {
     if (game.loading) return;
     game.loading = true;
     game.paused = true;
-    this.needLock = true;
     this.fade.hidden = false;
     document.activeElement?.blur?.();
     game.input?.resume?.();
@@ -192,7 +181,6 @@ export class Menu {
     const to = this.stack.pop();
     if (to) this.open(to[0], to[1], false, Math.max(0, to[2]));
     else if (this.screen === 'pause') this.resume();
-    else if (this.screen === 'lock') this.open('pause');
     else if (this.screen === 'closed') this.open('start');
   }
 
@@ -312,6 +300,7 @@ export class Menu {
       slider('menu-sensitivity', 'Mouse sensitivity', 0.2, 3, 0.05, cam?.sensScale ?? 1, (v) => cam?.setSensitivityScale?.(v)),
       slider('menu-volume', 'Volume', 0, 1, 0.02, audio?.volume ?? 0.7, (v) => audio?.setVolume?.(v)),
       toggle('menu-invert', 'Invert mouse Y', 'invertY'),
+      toggle('menu-raw', 'Raw mouse input', 'rawMouse', 'Turn off if looking around sticks, jumps or stops'),
       toggle('menu-fullscreen', 'Fullscreen while playing', 'fullscreen', 'Lets Chrome and Edge keep Ctrl+W and other shortcuts from closing the game'),
       toggle('menu-ctrl', 'Ctrl also slides and descends', 'ctrlSlide', 'Only in fullscreen with the keyboard locked. C always works'),
       this._backButton(),
@@ -336,10 +325,6 @@ export class Menu {
       el('p', {}, saved ? 'Game saved. You can close this tab now.' : 'You can close this tab now.'),
       this._button('Back to menu', () => this.open('start'), { id: 'menu-return' }),
     ];
-  }
-
-  _lock() {
-    return [this._button('Click to continue', () => this.resume(), { id: 'menu-relock' })];
   }
 
   // ---------- keyboard and gamepad ----------
@@ -386,6 +371,7 @@ export class Menu {
     }
     const hit = bits & ~this.padBits;
     this.padBits = bits;
+    if (hit) this.game.input?.usePad?.();
     if (!hit || this.game.loading) return;
     if (!this.screen) { if (hit & 1 << 9) this.pause(); return; }
     const at = document.activeElement;
@@ -404,14 +390,9 @@ export class Menu {
   tick(dt, camera) {
     const game = this.game;
     this._pad();
+    game.input?.keep?.();
     if (game.running && !game.paused) {
       game.playTime += dt;
-      // never play on with a free cursor: a moment's grace for the browser to grant it, then ask for a click
-      // (by the clock: at a low frame rate the capped dt would stretch the grace to many seconds)
-      if (!this.needLock || game.loading || !game.input?.needsLock?.()) this.unlockedAt = 0;
-      else if (!this.unlockedAt) this.unlockedAt = performance.now();
-      else if (performance.now() - this.unlockedAt > 500) { this.unlockedAt = 0; this.askClick(); }
-      if (game.input?.noLock && !this.toldDrag) { this.toldDrag = true; game.hud?.toast?.('This page cannot hold the mouse: hold a button and drag to look'); }
       if ((this.saveTimer += dt) >= AUTOSAVE) this.autosave();
     } else if (!game.running && this.screen && !this.still) {
       // behind the start menu: a slow look left and right over the city

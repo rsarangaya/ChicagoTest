@@ -34,7 +34,7 @@ const inCity = (x, z) => Math.abs(x) < 5000 && Math.abs(z) < 5000;
   check('blocked storage never throws', blocked.newest() === null && !blocked.any() && blocked.write('1', good) === false && blocked.remove('1') === false && blocked.options().fullscreen === true);
   blocked.setOptions({});
   check('no storage at all', new Store(null).write('1', good) === false && new Store(null).newest() === null);
-  check('options are checked', (() => { const o = new Store(memory({ 'chicago.options': '{"fullscreen":false,"ctrlSlide":"yes"}' })).options(); return !o.fullscreen && o.ctrlSlide === false && !o.invertY; })());
+  check('options are checked', (() => { const o = new Store(memory({ 'chicago.options': '{"fullscreen":false,"ctrlSlide":"yes"}' })).options(); return !o.fullscreen && o.ctrlSlide === false && !o.invertY && o.rawMouse === true; })());
 }
 {
   const s = memory({ 'chicago.visited': '["Uptown","Pullman"]', 'chicago.best.plaza': '33.00' });
@@ -131,7 +131,7 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
 
 // ---------------------------------------------------------------- keys held back from the browser
 {
-  const handlers = {};
+  const handlers = globalThis.handlers = {};
   const on = (type, fn) => (handlers[type] ??= []).push(fn);
   globalThis.window = globalThis;
   globalThis.addEventListener = on;
@@ -177,31 +177,86 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   await input.engage();
   check('the pointer is asked for while the click still counts, before fullscreen', order[0] === 'pointer' && order.includes('fullscreen'), order.join());
   input.enteredAt = -1e9;
-  check('a free cursor in play needs the lock', input.needsLock());
-  document.pointerLockElement = canvas;
-  check('a captured one does not', !input.needsLock());
-  document.pointerLockElement = null;
   const sum = (steps) => { input.mx = input.my = 0; input.prevX = input.prevY = 0; for (const [x, y] of steps) input.mouse(x, y); return input.mx; };
   check('a fast sweep is kept, both ways', sum([[200, 0], [700, 0], [900, 0]]) === 1800 && sum([[-200, 0], [-700, 0], [-900, 0]]) === -1800);
   check('a lone false jump is dropped', sum([[900, 0], [5, 0]]) === 5 && sum([[-80, 0], [700, 0], [-80, 0]]) === -160);
-  let asked = 0;
-  const menu = Object.assign(Object.create(Menu.prototype), { game, needLock: true, _pad() {}, askClick() { asked++; } });
   game.input = input;
   const now = performance.now.bind(performance);
-  let t = 0;
+  let t = 100000;
   performance.now = () => t;
-  input.enteredAt = -1e9;
-  const tick = (n) => { for (let i = 0; i < n; i++) { t += 100; menu.tick(0.05, null); } };
-  tick(4);
-  check('a moment to be granted it', asked === 0);
-  tick(4);
-  check('then "click to continue"', asked === 1, `${asked}`);
-  asked = 0; input.padLast = true; tick(20);
-  check('not while on a gamepad', asked === 0);
-  input.padLast = false; input.noLock = true; tick(20);
-  check('nor where the page can never have the mouse', asked === 0);
-  input.noLock = false; document.pointerLockElement = canvas; tick(20);
-  check('nor with the pointer held', asked === 0);
+  let calls = 0, refuse = null, raw = true;
+  canvas.requestPointerLock = async (o) => {
+    if (o) { if (!raw) throw Object.assign(new Error('no raw'), { name: 'NotSupportedError' }); return; }
+    calls++; if (refuse) throw Object.assign(new Error('too soon'), { name: refuse }); document.pointerLockElement = canvas;
+  };
+  document.documentElement.style = {};
+  input.rawMouse = true; input.enteredAt = -1e9; input.fullscreenWanted = false;
+  const settle = async () => { await null; await null; await null; };
+  const event = (type, e) => { for (const fn of handlers[type] ?? []) fn({ code: '', button: 0, repeat: false, target: null, buttons: 0, preventDefault() {}, ...e }); };
+
+  // ---- a missing lock is taken back without a word
+  refuse = 'NotAllowedError';
+  input.keep(); await settle();
+  check('in play with no lock it asks, and hides the cursor', calls === 1 && !game.paused && document.documentElement.style.cursor === 'none');
+  check('and keeps the refusal for F3', /NotAllowedError/.test(input.status()), input.status());
+  input.keep(); await settle();
+  check('not every frame', calls === 1);
+  t += 1500; input.keep(); await settle();
+  check('but again after a while', calls === 2);
+  event('keydown', { code: 'Escape' }); await settle();
+  check('not on Escape', calls === 2);
+  event('keydown', { code: 'KeyW' }); await settle();
+  check('at once on any key', calls === 3);
+  refuse = null;
+  event('mousedown', {}); await settle();
+  check('or mouse button', calls === 4 && input.held());
+  t += 5000; input.keep(); event('keydown', { code: 'KeyA' });
+  check('nothing to do while it is held', calls === 4);
+  check('F3 line says so', /^mouse locked, raw, input mouse, lock error .*, build \w+/.test(input.status()), input.status());
+  game.paused = true; document.pointerLockElement = null; t += 5000; input.keep(); event('keydown', { code: 'KeyA' });
+  check('menus leave the mouse free', calls === 4 && document.documentElement.style.cursor === '');
+  game.paused = false; input.clear();
+
+  // ---- no raw input here: the lock from that click stands
+  game.paused = false; raw = false; input.rawMouse = true; input.heldRaw = false; calls = 0;
+  input.lock(); await settle();
+  check('raw input refused: still locked, plain', input.held() && calls === 1 && !input.rawMouse && !input.heldRaw);
+  raw = true; input.rawMouse = true; input.upgrade(); await settle();
+  check('raw input added to a held lock', input.heldRaw);
+
+  // ---- until then the view turns while the cursor rests at an edge
+  globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
+  document.pointerLockElement = null;
+  const rest = (x, y) => { input.mx = input.my = 0; input.cursorX = x; input.cursorY = y; for (let i = 0; i < 100; i++) input.update(0.05); return [input.mx, input.my]; };
+  check('resting at either edge keeps turning', rest(999, 400)[0] > 3000 && rest(0, 400)[0] < -3000 && rest(500, 799)[1] > 1000);
+  check('and the middle does not', rest(500, 400)[0] === 0 && rest(500, 400)[1] === 0);
+  document.pointerLockElement = canvas;
+  check('nor anywhere with the lock', rest(999, 400)[0] === 0);
+  document.pointerLockElement = null; input.cursorX = input.cursorY = -1; input.mx = input.my = 0;
+  event('mousemove', { movementX: 40, movementY: 0, clientX: 300, clientY: 300 });
+  check('a free cursor still looks around', input.mx === 40);
+
+  // ---- a gamepad that drifts, or has a button stuck down
+  const pad = { mapping: 'standard', axes: [0.3, 0, 0, 0.35], buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })) };
+  navigator.getGamepads = () => [pad];
+  input.clear();
+  for (let i = 0; i < 100; i++) input.update(0.016);
+  check('a drifting stick is not a gamepad in use, and turns nothing', !input.padLast && input.mx === 0 && input.my === 0 && input.moveX === 0);
+  pad.buttons[2] = { pressed: true, value: 1 }; pad.axes = [0, 0, 1, 0];
+  input.update(0.016);
+  check('a press and a full push are', input.padLast && input.mx > 0);
+  event('mousemove', { movementX: 3, movementY: 0, clientX: 500, clientY: 400 }); input.endFrame();
+  for (let i = 0; i < 100; i++) input.update(0.016);
+  check('the mouse takes over, from a stuck button and stick too', !input.padLast && input.mx === 0 && !input.padHeld.size);
+  navigator.getGamepads = () => [];
+
+  // ---- raw input gone dead: back to plain
+  input.rawMouse = true; input.heldRaw = true; calls = 0;
+  for (let i = 0; i < 59; i++) input.watchRaw(0, 0);
+  input.watchRaw(1, 0);
+  check('a still moment is not', input.heldRaw && !calls);
+  for (let i = 0; i < 60; i++) input.watchRaw(0, 0);
+  check('sixty moves of nothing are', !input.heldRaw && !input.rawMouse && calls === 1);
   performance.now = now;
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');

@@ -234,7 +234,7 @@ async function main() {
         + `${backend}  scale ${(baseRatio * scale).toFixed(2)}\n${gpu}\n`
         + `playable ${(timings.playable / 1000).toFixed(2)} s\n`
         + `tiles ${game.city.stats.tiles} (${game.city.stats.full} full), regions ${game.city.stats.regions}, pending ${game.city.stats.pending}, `
-        + `stream worst ${game.city.stats.worstMs.toFixed(1)} ms`;
+        + `stream worst ${game.city.stats.worstMs.toFixed(1)} ms\n${game.input?.status?.() ?? ''}`;
     }
   });
 }
