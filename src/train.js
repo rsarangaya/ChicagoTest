@@ -83,14 +83,24 @@ export function buildLines(LINES, STATIONS) {
     }
     return a;
   });
+  const cell = (i, j) => i * 100000 + j, near = new Map(); // every sample of every line, by PINCH_R squares
+  lines.forEach((M, mi) => {
+    for (let j = 0; j < M.m; j++) {
+      const key = cell(Math.floor(M.x[j] / PINCH_R), Math.floor(M.z[j] / PINCH_R));
+      let l = near.get(key);
+      if (!l) near.set(key, l = []);
+      l.push(mi, j);
+    }
+  });
   const pinch = lines.map((L, li) => {
     const out = new Uint8Array(L.m);
     for (let k = 0; k < L.m; k++) {
       if (L.vmax[k] > 12) continue;
-      for (let mi = 0; mi < lines.length && !out[k]; mi++) {
-        const M = lines[mi];
-        for (let j = 0; j < M.m; j++) {
-          if (Math.abs(M.x[j] - L.x[k]) > PINCH_R || Math.abs(M.z[j] - L.z[k]) > PINCH_R) continue;
+      const ci = Math.floor(L.x[k] / PINCH_R), cj = Math.floor(L.z[k] / PINCH_R);
+      for (let di = -1; di <= 1 && !out[k]; di++) for (let dj = -1; dj <= 1 && !out[k]; dj++) {
+        const l = near.get(cell(ci + di, cj + dj));
+        for (let i = 0; l && i < l.length; i += 2) {
+          const mi = l[i], j = l[i + 1], M = lines[mi];
           if (Math.hypot(M.x[j] - L.x[k], M.z[j] - L.z[k]) < PINCH_R && fine[li][k * 2] * fine[mi][j * 2] + fine[li][k * 2 + 1] * fine[mi][j * 2 + 1] < -0.5) { out[k] = 1; break; }
         }
       }
@@ -203,13 +213,20 @@ export function carPose(L, mid, c, a = { x: 0, z: 0 }, b = { x: 0, z: 0 }) {
 /** The long cars' ends swing wide on curves; where that would put them into a platform, note how far to hold them off. */
 function clearPlatforms(L) {
   const need = new Float32Array(L.m * 2), c = {}, a = {}, b = {}, out = { x: 0, z: 0 };
-  for (const { s: at, platform } of L.stops) {
+  // only a car on a curve can reach a platform: is the track under a car at sample k bent?
+  const bent = k => {
+    const i = Math.max(0, k - 3), j = Math.min(L.m - 1, k + 3), dx = L.x[j] - L.x[i], dz = L.z[j] - L.z[i], d = Math.hypot(dx, dz) || 1;
+    for (let n = i + 1; n < j; n++) if (Math.abs((L.x[n] - L.x[i]) * dz - (L.z[n] - L.z[i]) * dx) > 0.15 * d) return true;
+    return false;
+  };
+  for (const { s: at, platform, side } of L.stops) {
     if (!platform) continue;
     for (let mid = at - 80; mid <= at + 80; mid += 1) {
       const k = Math.round((L.closed ? ((mid % L.len) + L.len) % L.len : mid) / DS);
-      if (k < 0 || k >= L.m) continue;
+      if (k < 0 || k >= L.m || !bent(k)) continue;
       carPose(L, mid, c, a, b);
-      for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L / 4) for (let u = -HALF_W; u <= HALF_W; u += 2 * HALF_W) {
+      const u = side * HALF_W; // the platform's side of the car: its two ends swing out, its middle cuts in
+      for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L) {
         const deep = intoPlatform(platform, c.x + c.hx * v - c.hz * u, c.z + c.hz * v + c.hx * u, out);
         if (deep > 0 && deep + 0.03 > Math.hypot(need[k * 2], need[k * 2 + 1])) { need[k * 2] = out.x * (deep + 0.03); need[k * 2 + 1] = out.z * (deep + 0.03); }
       }
