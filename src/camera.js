@@ -253,7 +253,9 @@ export class CameraRig {
       const dx = px - tx, dy = py - headY, dz = pz - tz, len = Math.hypot(dx, dy, dz);
       if (len > 0.3) {
         const hit = col.ray(tx, headY, tz, dx / len, dy / len, dz / len, len);
-        if (hit < len) {
+        // only for something wide: a post or an L column passing by must not yank the camera in
+        if (hit < len && col.ray(tx + rx * 0.5, headY, tz + rz * 0.5, dx / len, dy / len, dz / len, len) < len &&
+          col.ray(tx - rx * 0.5, headY, tz - rz * 0.5, dx / len, dy / len, dz / len, len) < len) {
           const k = Math.max(0.2, hit - 0.2) / len;
           px = tx + dx * k; py = headY + dy * k; pz = tz + dz * k;
         }

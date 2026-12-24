@@ -203,7 +203,10 @@ function auditCamera(w, area) {
     if (cut > 0.02) tally('camera', 'near plane cuts a surface', area, cut, info);
     f.copy(camera.position);
     const [t, l] = rayTo(w.seen, head, f);
-    if (t < l - 0.02) tally('camera', rayTo(w.col, head, f)[0] < l - 0.02 ? 'camera behind a surface' : 'camera behind drawn detail that has no collision', area, l - t,
+    // hidden means the hero's middle and half a metre to both sides of it: a post or column in between is not
+    const side = new THREE.Vector3(Math.cos(cam.yaw) * 0.5, 0, -Math.sin(cam.yaw) * 0.5);
+    const wide = [1, -1].every((k) => { const [u, v] = rayTo(w.seen, head.clone().addScaledVector(side, k), f.clone()); return u < v - 0.02; });
+    if (t < l - 0.02 && wide) tally('camera', rayTo(w.col, head, f)[0] < l - 0.02 ? 'camera behind a surface' : 'camera behind drawn detail that has no collision', area, l - t,
       { ...info, at: `seen ${t.toFixed(2)} of ${l.toFixed(2)} from ${f.x.toFixed(1)},${f.y.toFixed(2)},${f.z.toFixed(1)} root ${P.root.visible}` });
     const tree = inTree(w, camera.position);
     if (tree > 0.02) tally('camera', 'camera inside a tree', area, tree, info);
@@ -361,6 +364,7 @@ function auditVehicles(w, area) {
 function auditParked(w, area) {
   const game = makeGame(w), { vehicles: V, player: P } = game;
   const g = w.city.graph;
+  globalThis.parkEdges = Math.max(globalThis.parkEdges ?? 0, g.edges.length);
   const degree = new Int32Array(g.nx.length);
   for (const e of g.edges) { degree[e.a]++; degree[e.b]++; }
   const done = new Set();
@@ -368,7 +372,7 @@ function auditParked(w, area) {
     const s = roadSpot(w);
     if (!s) continue;
     P.teleport(s.x, s.z, 0);
-    for (let k = 0; k < 40; k++) V._parkCars();
+    for (let k = 0; k < 40; k++) { const t0 = performance.now(); V._parkCars(); const ms = performance.now() - t0; if (ms > (globalThis.parkMs ?? 0)) globalThis.parkMs = ms; }
     for (const v of [...V.list]) {
       const key = `${v.pos.x.toFixed(1)},${v.pos.z.toFixed(1)}`;
       if (!done.has(key)) { done.add(key); sampled('parked'); measureParked(w, area, v, degree); }
@@ -471,3 +475,4 @@ for (const [name, r] of Object.entries(report).sort()) {
   console.log(`${name}: ${r.n}  mean ${(r.sum / r.n).toFixed(2)} m  max ${r.max.toFixed(2)} m  ${JSON.stringify(r.areas)}`);
   for (const x of r.worst) console.log('    ', JSON.stringify(x));
 }
+process.on("exit", () => globalThis.parkMs && console.log("slowest _parkCars call ms", globalThis.parkMs.toFixed(1), "edges", globalThis.parkEdges));
