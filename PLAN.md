@@ -46,6 +46,8 @@ Overture places (free, open licence) has 334,000 places here with brand names, a
 5. **All, levels:** real overpasses, ramps and exits. Segment levels come from the data (`level_rules`). MAP writes a height per road vertex, WORLD meshes decks, ramps and walls and their collision,
    LIFE's traffic and MOVE's cars follow the height. Starts when 2 is in; MAP writes the format proposal into this file first. Lake Shore Drive, the Circle Interchange and the Ohio St ramps are the test cases.
 
+**Release (owner's decision, 2026-12-24):** items 1-4 go live together in one release once all have passed; nothing earlier on its own. Item 5 is the release after that.
+
 ## World
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
 - Playable area: every 2048 m region that touches the city limits (204 regions of 4 x 4 tiles of 512 m). Player is kept 10 m inside it. Details in Phase 4.
