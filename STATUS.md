@@ -3,24 +3,24 @@
 Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-24): the whole city, streamed, with start menu and saved games.
-**Next:** clipping fixes, then all CTA lines.
+**Next:** all CTA lines.
 
 ## Released: full map and start menu
 204 regions (39 MB, median 208 KB each), streaming, neighbourhood look, traffic and people everywhere, city map with fast travel, vehicles around the city,
 start and pause menus, saves, browser shortcuts blocked in play. All tests passed; toured 8 neighbourhoods locally and 2 on the live page without errors.
 Ctrl+W in fullscreen still needs a hand check in Chrome or Edge.
 
-## Now: clipping check (owner's request)
-| Piece | Owner | State |
-|---|---|---|
-| Camera, player, vehicles, parked cars at junction mouths | MOVE | done; rotor edges can still graze pitched roofs (19 of 135 samples, max 0.39 m) |
-| Static city: props in buildings or roads, flickering surfaces, collision matches what is drawn | WORLD | started |
-| People, traffic, buses, trains | LIFE | done: overlapping people 2,882 -> 4, cars in vehicles 109 -> 8 in the same samples |
+## Released: clipping fixes (2026-12-24)
+Same audits before and after: camera cutting through walls 160 -> 0 of 1,350; cars in walls 196 -> 12 of 405; people in each other 2,882 -> 4;
+trees through facades 2,491 -> 0; walls you could walk through 6,818 -> 2; porches in other buildings 16,183 -> 27. Character limbs now animate.
+Left: rotor tips can graze pitched roofs, hands and feet can poke into walls in a jump or slide, and 4,776 buildings stand in roads in the map data (fixed with the CTA map build).
+
+## Now: all eight CTA lines
+MAP works in a separate worktree: data for 136 stations is built; trains on all lines, parking lots and neighbourhood names are being put into the game.
 
 ## After that, in the owner's order
 | Piece | Owner | State |
 |---|---|---|
-| All eight CTA lines, about 145 stations | MAP, then LIFE | map data in progress in a scratch folder |
 | Landmarks outside downtown, with Wrigley Field | MAP | not started |
 | Wrigleyville matched to photos | MAP + WORLD | not started |
 | Underground: Lower Wacker, Red/Blue subway stations, opening bridges | | not started |
@@ -48,7 +48,7 @@ FPS on a real graphics card is **not measured**; it needs the owner's F3 numbers
 - Building fronts are generated patterns; some heights are estimates.
 - Outside downtown there are no stations, trains or landmark models yet. Suburbs are only a coarse distant view.
 - Station stairs are open straight flights, mezzanines cannot be entered, and a few station houses are missing.
-- Pedestrians pass through each other. Train cars are not connected inside.
+- Train cars are not connected inside.
 - Harbour and helicopter pad positions outside downtown are estimates.
 - Ctrl+W can only be blocked in fullscreen in Chrome and Edge; needs a hand check.
 
