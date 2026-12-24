@@ -263,21 +263,93 @@ function traffic() {
  * cars and queued work happen to fall in decides where junctions are tested. Each seed is its own process, two at a time.
  * TRAFFIC_SEED=n runs one of them by itself.
  */
-async function seeded(seeds = 20) {
+async function apart(seeds = 20) {
+  const run = env => new Promise(done => execFile(process.execPath, [fileURLToPath(import.meta.url)],
+    { env: { ...process.env, ...env }, maxBuffer: 1 << 22 }, (err, out) => done({ seed: +env.TRAFFIC_SEED, name: env.STAND, ok: !err, out })));
+  // the long ones first, then the seeds, never more than two processes at once
+  const jobs = [...Object.keys(SPOTS).map(STAND => ({ STAND })), ...Array.from({ length: seeds }, (_, i) => ({ TRAFFIC_SEED: String(i + 1) }))];
+  const done = [];
+  await Promise.all([0, 1].map(async () => { while (jobs.length) done.push(await run(jobs.shift())); }));
+  const line = (r, tag) => { const l = r.out.split('\n').find(l => l.startsWith(tag)); return l ? JSON.parse(l.slice(tag.length)) : null; };
+
+  console.log('--- ten minutes standing still ---');
+  for (const name of Object.keys(SPOTS)) {
+    const r = line(done.find(d => d.name === name), 'STAND '), m = r?.mins;
+    if (!m) { check(false, `standing at ${name}`, 'did not finish'); continue; }
+    const mean = a => a.reduce((t, x) => t + x.speed, 0) / a.length, keeps = mean(m.slice(7)) / mean(m.slice(1, 4));
+    const stopped = Math.max(...m.map(x => x.stopped)), longest = Math.max(...m.map(x => x.longest));
+    check(keeps >= 0.85 && stopped < 0.45 && longest <= 90 && !r.through && !r.vanished, `traffic keeps moving at ${name}`,
+      `speed ${m[0].speed.toFixed(1)} -> ${m[9].speed.toFixed(1)} m/s, last 3 min ${(keeps * 100).toFixed(0)}% of minutes 2-4, at most ${(stopped * 100).toFixed(0)}% stopped, longest wait ${longest.toFixed(0)} s, ${m[9].cars} cars, ${r.through} through each other, ${r.vanished} gone in view`);
+  }
+
   console.log(`--- traffic under ${seeds} seeded slicing schedules ---`);
-  const run = seed => new Promise(done => execFile(process.execPath, [fileURLToPath(import.meta.url)],
-    { env: { ...process.env, TRAFFIC_SEED: String(seed) }, maxBuffer: 1 << 22 }, (err, out) => done({ seed, ok: !err, out })));
-  const results = [];
-  let next = 1;
-  await Promise.all([0, 1].map(async () => { while (next <= seeds) results.push(await run(next++)); }));
-  results.sort((a, b) => a.seed - b.seed);
-  const read = r => { const l = r.out.split('\n').find(l => l.startsWith('SEEDED ')); return l ? JSON.parse(l.slice(7)) : null; };
+  const results = done.filter(d => !d.name).sort((a, b) => a.seed - b.seed);
+  const read = r => line(r, 'SEEDED ');
   for (const r of results) if (!r.ok || !read(r)) console.log(`     seed ${r.seed}: ` + (r.out.split('\n').filter(l => l.startsWith('FAIL')).join('; ') || 'did not finish'));
   const got = results.map(read).filter(Boolean);
   const share = got.map(g => g.onPaint / g.rest), worst = Math.max(...share);
   check(results.every(r => r.ok) && got.length === seeds, 'every seeded run passes the traffic checks', `${results.filter(r => r.ok).length}/${seeds}; kept clear: worst ${(worst * 100).toFixed(2)}% of standing samples (limit 0.50%)`);
 }
 
+// ---------------------------------------------------------------- standing still
+const SPOTS = { spawn: [141.9, 42], loop: [-149, 777], arterial: [-4277, -2366] }; // the last is Milwaukee and North
+
+/**
+ * Ten minutes of the game's life around a player who does not move: the streets must not silt up. One process per spot
+ * (STAND=name), with the slicing clock stopped.
+ */
+async function standing(name) {
+  let [x, z] = SPOTS[name];
+  const world = new Stream(source);
+  await world.move(x, z, 700, 1100);
+  const game = makeGame(world), P = game.player, dt = 0.05;
+  // on the nearest pavement clear of the carriageway: a player standing in the road rightly stops it
+  const paved = (a, b) => { const y = world.col.floor(a, b, 2); return y > 0.08 && y < 0.3; };
+  let at = [x, z];
+  find: for (let r = 0; r < 60; r += 2) for (let k = 0; k < 24; k++) {
+    const a = x + Math.cos(k / 24 * Math.PI * 2) * r, b = z + Math.sin(k / 24 * Math.PI * 2) * r;
+    if (paved(a, b) && [[2, 0], [-2, 0], [0, 2], [0, -2]].every(([i, j]) => paved(a + i, b + j))) { at = [a, b]; break find; }
+  }
+  [x, z] = at;
+  P.pos.set(x, 0.12, z);
+  // parked cars jutting into the lanes about, as the game's kerbside ones can
+  const list = [];
+  game.vehicles = { list };
+  game.camera.position.set(x, 4, z + 10); game.camera.lookAt(x, 1.5, z - 20); game.camera.updateMatrixWorld();
+  game.traffic = new Traffic(game); game.people = new People(game); game.train = new Train(game); game.missions = new Missions(game);
+  const tr = game.traffic, wait = new Float32Array(tr.total), mins = [], seen = new Set();
+  let through = 0, vanished = 0;
+  const look = game.camera.getWorldDirection(new Vector3());
+  const inView = o => { const dx = o.x - game.camera.position.x, dz = o.z - game.camera.position.z, d = Math.hypot(dx, dz); return d < 150 && dx * look.x + dz * look.z > 0.5 * d; };
+  const free = tr.free.bind(tr);
+  tr.free = (c, i) => { if (c.active && i < CARS && inView(c)) vanished++; free(c, i); };
+  function park() {
+    for (let i = 0; i < 90 && list.length < 8; i++) {
+      const c = tr.cars[i];
+      if (!c.active || c.conn || Math.hypot(c.x - x, c.z - z) > 160 || Math.hypot(c.x - x, c.z - z) < 20) continue;
+      const P = tr.path(c.d, c.lane), q = tr.sample(P, (P.len - P.t1 + P.t0) / 2, {});
+      if (list.every(v => Math.hypot(v.pos.x - q.x, v.pos.z - q.z) > 30)) list.push({ pos: new Vector3(q.x - q.tz * 1.6, 0, q.z + q.tx * 1.6), yaw: Math.atan2(-q.tx, -q.tz) });
+    }
+  }
+  for (let m = 1; m <= 10; m++) {
+    let speed = 0, stopped = 0, n = 0, longest = 0;
+    for (let f = 0; f < 60 / dt; f++) {
+      game.time += dt;
+      tr.update(dt); game.people.update(dt); game.train.update(dt); game.missions.update(dt);
+      if (m === 1 && f === 200) park();
+      if (f % 4 === 0 && (m > 1 || f > 100)) through += passing(tr, game, seen);
+      for (let i = 0; i < tr.total; i++) {
+        const c = tr.cars[i];
+        wait[i] = c.active && c.v < 0.3 && !c.knocked && !(c.dwell > 0) ? wait[i] + dt : 0;
+        longest = Math.max(longest, wait[i]);
+        if (f % 20 || !c.active) continue;
+        n++; speed += c.v; if (c.v < 0.3) stopped++;
+      }
+    }
+    mins.push({ speed: speed / n, stopped: stopped / n, longest, cars: tr.cars.filter(c => c.active).length });
+  }
+  console.log('STAND ' + JSON.stringify({ name, mins, through, vanished, parked: list.length }));
+}
 // ---------------------------------------------------------------- CTA
 function cta() {
   console.log('--- CTA, 10 minutes (after a 15 minute warm-up) ---');
@@ -582,12 +654,13 @@ async function streaming() {
 // behaviour is tested with the time slicing's clock stopped (the same run on any machine); streaming() runs it for real
 const real = clock.now;
 clock.now = () => 0;
+if (process.env.STAND) { clock.now = () => 0; await standing(process.env.STAND); process.exit(0); }
 if (SEED !== null) { traffic(); process.exit(failed ? 1 : 0); }
 traffic();
 cta();
 crowd();
 clock.now = real;
-await seeded();
+await apart();
 await streaming();
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;

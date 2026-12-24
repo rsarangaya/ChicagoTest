@@ -67,7 +67,8 @@ const BEZ = 8;
 // by class: motorway, trunk, primary, secondary, tertiary, residential, unclassified, living_street (and alleys)
 const BUSY = [1, 1, 1, 0.85, 0.55, 0.16, 0.12, 0.04];     // share of traffic a metre of lane attracts
 const TURN = [2, 2, 2, 2, 1.3, 0.45, 0.35, 0.1];          // preference at a junction
-const PER_SUPPLY = 1.65;                                  // cars per weighted 100 lane-metres within 300 m
+const SQUEEZE = 0.9;                                     // a parked car whose axis is at least this far off the path can be passed
+const PER_SUPPLY = 1.4;                                   // cars per weighted 100 lane-metres within 300 m
 const PARKED = 520, PARK_R = 240;
 
 export const nodeKey = (x, z) => (Math.round(x * 10) + 4e6) * 1e7 + Math.round(z * 10) + 4e6;
@@ -82,7 +83,7 @@ function makeCar() {
     p: new Float32Array(8), x: 0, z: 0, hx: 0, hz: 1, v: 0, a: 0, vx: 0, vz: 0, spin: 0, age: 0, pace: 1, color: 0,
     gap: 1e3, waited: 0, blocker: -1, turnV: 20, turnDot: 1, turnSide: 0, honkT: 0, dwell: 0,
     route: null, ri: 0, stops: null, atLight: 0,
-    claim: [], odo: 0, claimAt: 0, claimLane: 0, claimFrom: -1, claimTo: -1, // way through junctions that is this car's alone: x, z, odometer, ...
+    claim: [], odo: 0, claimAt: 0, claimLane: 0, why: 0, retry: 0, side: 0, sideTo: 0, again: 0, claimFrom: -1, claimTo: -1, // way through junctions that is this car's alone: x, z, odometer, ...
     plan: [],                                      // the roads chosen beyond this one
   };
 }
@@ -111,12 +112,13 @@ export class Traffic {
     this.marks = new Map();          // 64 m cell -> painted crossings (from the loaded full-detail tiles)
     this.tileMarks = new Map();
     this.lines = new Map();          // directed edge -> painted stop line
-    this.backs = new Map();          // directed edge -> how far short of its end to wait
+    this.backs = new Map();          // lane of a directed edge -> how far short of its end to wait
     this.depth = new Map();
     this.version = 0;
     this.target = CARS;
     this._seen = new Int32Array(16);
     this._way = [];
+    this.load = new Map();           // directed edge -> metres of it taken up by cars on it or turning into it
     this._first = { id: -1, way: [] };  // who has been kept waiting longest by others' ways, and the way it wants
     this._p = new Float32Array(8);
     this.parked = new Parked(this);
@@ -241,7 +243,7 @@ export class Traffic {
   _forget(i) {
     for (let k = i * 4; k < i * 4 + 4; k++) this.paths.delete(k);
     this.lines.delete(i * 2); this.lines.delete(i * 2 + 1);
-    this.backs.delete(i * 2); this.backs.delete(i * 2 + 1);
+    for (let k = i * 4; k < i * 4 + 4; k++) this.backs.delete(k);
     this.depth.delete(i * 2); this.depth.delete(i * 2 + 1);
     this.parked.drop(i);
     if (i * 2 + 2 > this.good.length) { const n = new Uint8Array(this.good.length * 2 + i * 2); n.set(this.good); this.good = n; }
@@ -379,7 +381,8 @@ export class Traffic {
       const u = this.sample(this.path(o, 0), Math.min(12, e.len * 0.5), this._pt2);
       const dot = tx * u.tx + tz * u.tz;
       if (dot < -0.75) continue;
-      const w = (dot > 0.8 ? 5 : 1) * TURN[e.cls];
+      const full = (this.load.get(o) ?? 0) / Math.max(8, e.len);
+      const w = (dot > 0.8 ? 5 : 1) * TURN[e.cls] / (1 + 12 * full * full); // and away from roads already full
       total += w;
       if (this.rand() * total < w) pick = o;
     }
@@ -467,7 +470,7 @@ export class Traffic {
   place(c, d, lane, s) {
     const P = this.path(d, lane);
     c.d = d; c.lane = lane; c.s = s; c.conn = 0; c.u = 0; c.knocked = false; c.v = 0; c.a = 0;
-    c.gap = 1e3; c.waited = 0; c.blocker = -1; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
+    c.gap = 1e3; c.waited = 0; c.blocker = -1; c.side = c.sideTo = 0; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
     const q = this.sample(P, s, this._pt);
     c.x = q.x; c.z = q.z; c.hx = q.tx; c.hz = q.tz;
     c.active = true;
@@ -567,6 +570,7 @@ export class Traffic {
     const front = c.half + 0.3, range = Math.min(48, 7 + c.v * c.v / 6 + c.v * 0.5);
     const h = this.hash, cs = h.cell, pt = this._pt;
     const pl = player.on, px = player.x, pz = player.z, pr = player.r;
+    c.sideTo = 0;
     for (let dist = front; dist <= front + range; dist += 2.2) {
       this.ahead(c, dist, pt);
       const x = pt.x, z = pt.z;
@@ -585,6 +589,12 @@ export class Traffic {
           const ex = dx - o.hx * t, ez = dz - o.hz * t;
           if (ex * ex + ez * ez > 1.9 * 1.9) continue;
           if ((o.x - c.x) * c.hx + (o.z - c.z) * c.hz < 0) continue; // behind me
+          // a parked car that only juts into the lane is driven round, giving it room
+          if (id >= this.total && ex * ex + ez * ez >= SQUEEZE * SQUEEZE) {
+            const room = (ez * c.hx - ex * c.hz > 0 ? 1 : -1) * (2.05 - Math.hypot(ex, ez));
+            if (dist < front + 14 && Math.abs(room) > Math.abs(c.sideTo)) c.sideTo = room;
+            continue;
+          }
           const dot = c.hx * o.hx + c.hz * o.hz;
           if (id < this.total && dot < -0.5 && !o.knocked) continue; // oncoming, other lane
           c.blocker = id;
@@ -600,8 +610,9 @@ export class Traffic {
    * How far short of the end of d a waiting car's nose has to stay to be out of the way of everyone crossing the junction
    * from its other roads. Without it a car waiting for one of them could be standing in the very way it waits for.
    */
-  _setback(d) {
-    let v = this.backs.get(d);
+  _setback(d, lane) {
+    const key = d * 2 + lane;
+    let v = this.backs.get(key);
     if (v !== undefined) return v;
     const g = this.graph, n = this.endNode(d), ways = [];
     for (const i of this.incident[n]) {
@@ -611,20 +622,22 @@ export class Traffic {
         if (this.endNode(from) !== n || ((from & 1) && e.oneway)) continue;
         for (const o of g.out[n]) {
           if (o >> 1 === i || o >> 1 === d >> 1 || !this.known(o >> 1) || ((o & 1) && g.edges[o >> 1].oneway)) continue;
-          const lane = this._turn(from, 0, o, false), len = this._bridge(from, 0, o, lane, this._p), Q = this.path(o, lane);
-          for (let j = 0, k = Math.ceil(len / 1.5); j <= k; j++) { const q = this._bez(this._p, j / k, this._pt2); ways.push(q.x, q.z); }
-          for (let s = 1.5; s <= 4.5; s += 1.5) { const q = this.sample(Q, Q.t0 + s, this._pt2); ways.push(q.x, q.z); }
+          for (let l = 0, last = this.lanes(from); l < last; l++) {
+            const to = this._turn(from, l, o, false), len = this._bridge(from, l, o, to, this._p), Q = this.path(o, to);
+            for (let j = 0, k = Math.ceil(len / 1.5); j <= k; j++) { const q = this._bez(this._p, j / k, this._pt2); ways.push(q.x, q.z); }
+            for (let s = 1.5; s <= 4.5; s += 1.5) { const q = this.sample(Q, Q.t0 + s, this._pt2); ways.push(q.x, q.z); }
+          }
         }
       }
     }
-    const P = this.path(d, 0), most = Math.min(12, P.len - P.t1 - 5);
+    const P = this.path(d, lane), most = Math.min(12, P.len - P.t1 - 5);
     for (v = 0; v < most; v++) {
       const q = this.sample(P, P.len - P.t1 - v, this._pt2);
       let clear = true;
       for (let k = 0; k < ways.length && clear; k += 2) clear = (ways[k] - q.x) ** 2 + (ways[k + 1] - q.z) ** 2 >= 2.4 * 2.4;
       if (clear) break;
     }
-    this.backs.set(d, v = Math.max(0, v));
+    this.backs.set(key, v = Math.max(0, v));
     return v;
   }
 
@@ -645,6 +658,13 @@ export class Traffic {
   _claim(c, i, rest) {
     const way = this._way, step = 1.6, plan = c.plan;
     let n = 0, d = c.d, lane = c.lane, at = c.odo + rest, length = 0, junction = !this._standing(c.d), hop = 0;
+    this._at = at;
+    // the last metres of the approach too, where they pass close by other ways through (junctions at a slant)
+    const A = this.path(d, lane), end = A.len - A.t1;
+    for (let e = Math.min(this._setback(d, lane), rest); e > 0; e -= step) {
+      const q = this.sample(A, end - e, this._pt2);
+      way[n++] = q.x; way[n++] = q.z; way[n++] = at - e;
+    }
     for (;;) {
       let next;
       if (c.route) next = c.route[(c.ri + 1 + hop) % c.route.length];
@@ -677,16 +697,18 @@ export class Traffic {
       junction = true;
     }
     // no way is given to anyone who could not then get clear of it: a car stopped in a junction is what knots are made of
-    if (junction && !this._fits(c, i, d, lane)) return false;
+    if (junction && !this._fits(c, i, d, lane)) { c.why = 3; return false; }
     // nobody new sets out across the way of a car that has been kept waiting by crossing traffic, or it may wait for ever
     const F = this._first, f = F.id >= 0 ? this.cars[F.id] : null;
-    if (f && (!f.active || f.claimFrom === f.d || f.waited < 6)) F.id = -1;
-    if (junction && F.id >= 0 && F.id !== i && !c.claim.length && c.waited < f.waited && this._cross(F.way, way, n)) return false;
+    if (f && (!f.active || f.atLight || f.claimFrom === f.d || f.waited < 6 || f.why !== 1)) F.id = -1; // (only while crossing traffic is what holds it)
+    if (junction && F.id >= 0 && F.id !== i && !c.claim.length && c.waited < f.waited && this._cross(F.way, way, n)) { c.why = 4; return false; }
     this._held = false;
     if (junction && !this._free(c, i, n, length + 4)) {
       if (this._held && c.waited > 6 && (F.id < 0 || F.id === i || c.waited > this.cars[F.id].waited)) { F.id = i; F.way.length = 0; for (let m = 0; m < n; m++) F.way.push(way[m]); }
+      c.why = this._held ? 1 : 2; // 1 another's way, 2 a body, 3 no room beyond, 4 giving way to the longest waiter
       return false;
     }
+    c.why = 0;
     if (F.id === i) F.id = -1;
     for (let m = 0; junction && m < n; m++) c.claim.push(way[m]);
     c.claimFrom = c.d; c.claimTo = d; c.claimLane = lane; c.claimAt = c.odo + rest;
@@ -702,7 +724,7 @@ export class Traffic {
       if (id === i || !o.active || o.claimFrom === d) continue;
       if ((o.claimTo === d && o.claimLane === lane) || (o.d === d && o.lane === lane)) taken += o.half * 2 + 1.5;
     }
-    return !taken || taken + c.half * 2 <= P.len - P.t0 - P.t1 - this._setback(d);
+    return !taken || taken + c.half * 2 <= P.len - P.t0 - P.t1 - this._setback(d, lane);
   }
 
   _cross(a, way, n) {
@@ -713,7 +735,7 @@ export class Traffic {
   /** Nothing of anyone's on the n numbers of way in this._way; this._held is set if it is another car's claim in the way. */
   _free(c, i, n, span) {
     const way = this._way;
-    const x0 = way[0], z0 = way[1], at = way[2];
+    const x0 = way[0], z0 = way[1], at = this._at;
     for (let id = 0; id < this.total + this.nStatic; id++) {
       if (id === i) continue;
       const o = this._ent(id);
@@ -743,7 +765,8 @@ export class Traffic {
       for (let m = 0; m < n; m += 3) {
         const dx = way[m] - o.x, dz = way[m + 1] - o.z;
         const t = Math.max(-half, Math.min(half, dx * o.hx + dz * o.hz));
-        if ((dx - o.hx * t) ** 2 + (dz - o.hz * t) ** 2 < 1.9 * 1.9) return false;
+        const r = id < this.total ? 1.9 : SQUEEZE; // parked cars are driven round
+        if ((dx - o.hx * t) ** 2 + (dz - o.hz * t) ** 2 < r * r) return false;
       }
     }
     return true;
@@ -820,6 +843,7 @@ export class Traffic {
           for (let id = h.head[h.key(ix, iz)]; id >= 0; id = h.next[id]) {
             const o = this._ent(id);
             if (o === c || o.hx * tx + o.hz * tz < 0.6 || (o.x - qx) ** 2 + (o.z - qz) ** 2 > 7) continue;
+            if (id >= this.total && Math.abs((o.z - qz) * tx - (o.x - qx) * tz) >= SQUEEZE) continue;
             let old = false;
             for (let j = 0; j < n; j++) if (seen[j] === id) old = true;
             if (old || n >= seen.length) continue;
@@ -860,13 +884,25 @@ export class Traffic {
       }
     }
 
+    // kept waiting by what is ahead: think again about which way to go
+    if (c.waited < 1) c.retry = 5;
+    else if (c.waited > c.retry && !c.route && !c.conn && c.why && c.claimFrom !== c.d) {
+      c.retry = c.waited + 3;
+      c.plan.length = 0;
+      this.chooseNext(c);
+    }
+
     // a junction is entered only once the way through it is free: asked for from the last road there is to wait on
     if (!c.conn && c.next >= 0 && !c.atLight && (c.claimTo < 0 || c.claimTo === c.d) && c.claimFrom !== c.d) {
       // wait at the painted line where there is one, else short of the junction
       const T = this.stopLine(c.d), nose = c.half + 0.3;
-      let wait = rest - nose - this._setback(c.d);
+      let wait = rest - nose - this._setback(c.d, c.lane);
       if (T >= 0 && P.len - c.s - T - nose > -1.5) wait = Math.min(wait, P.len - c.s - T - nose);
-      if (wait < c.v * c.v / 6 + 5 && !this._claim(c, i, Math.max(0, rest))) gap = Math.min(gap, Math.max(0, wait));
+      if (wait < c.v * c.v / 6 + 5 && (this.game.time < c.again || !this._claim(c, i, Math.max(0, rest)))) gap = Math.min(gap, Math.max(0, wait));
+    } else if (!c.conn && c.claimFrom === c.d && c.waited > 3 && c.blocker >= 0 && c.gap < 0.5 && c.claim.length && rest - c.half - 0.3 - this._setback(c.d, c.lane) > -0.5) {
+      // given a way through but held up before reaching it (a queue): hand it back, or those it shuts out may be the queue
+      this._release(c);
+      c.again = this.game.time + 2;
     }
 
     if (c.stops) gap = Math.min(gap, this.buses.stopGap(c, i, dt));
@@ -919,8 +955,12 @@ export class Traffic {
     let hx = c.hx + (q.tx - c.hx) * k, hz = c.hz + (q.tz - c.hz) * k;
     const l = Math.hypot(hx, hz) || 1;
     hx /= l; hz /= l;
-    c.vx = (q.x - c.x) / dt; c.vz = (q.z - c.z) / dt;
-    c.x = q.x; c.z = q.z; c.hx = hx; c.hz = hz;
+    // across to pass a parked car, and back again once it is by: only ever while rolling forward
+    const more = c.sideTo - c.side, most = step * (Math.abs(c.sideTo) > Math.abs(c.side) ? 0.3 : 0.12);
+    c.side += more > most ? most : more < -most ? -most : more;
+    const x = q.x - hz * c.side, z = q.z + hx * c.side;
+    c.vx = (x - c.x) / dt; c.vz = (z - c.z) / dt;
+    c.x = x; c.z = z; c.hx = hx; c.hz = hz;
 
     if (c.blocker === -2 && c.v < 1) {
       c.honkT += dt;
@@ -932,6 +972,12 @@ export class Traffic {
   _unseen(c) {
     const dx = c.x - this._px, dz = c.z - this._pz, d2 = dx * dx + dz * dz;
     return d2 > 250 * 250 || (d2 > 50 * 50 && dx * this._fx + dz * this._fz < -0.3 * Math.sqrt(d2));
+  }
+
+  /** Well outside what the camera takes in, even on a very wide screen: 75 degrees or more off where it looks. */
+  _offScreen(c) {
+    const dx = c.x - this._px, dz = c.z - this._pz, d2 = dx * dx + dz * dz;
+    return d2 > 250 * 250 || (d2 > 50 * 50 && dx * this._fx + dz * this._fz < 0.25 * Math.sqrt(d2));
   }
 
   _knocked(c, dt) {
@@ -1024,7 +1070,15 @@ export class Traffic {
     // hash of everything solid on the road
     const h = this.hash;
     h.clear();
-    for (let i = 0; i < this.total; i++) { const c = this.cars[i]; if (c.active) h.add(i, c.x, c.z); }
+    const load = this.load;
+    load.clear();
+    for (let i = 0; i < this.total; i++) {
+      const c = this.cars[i];
+      if (!c.active) continue;
+      h.add(i, c.x, c.z);
+      const d = c.conn ? c.next : c.d;
+      load.set(d, (load.get(d) ?? 0) + c.half * 2 + 2);
+    }
     this.nStatic = 0;
     const list = game.vehicles?.list;
     if (list) for (let i = 0; i < list.length && this.nStatic < 64; i++) {
@@ -1057,6 +1111,7 @@ export class Traffic {
         const behind = dx * fx + dz * fz < -0.3 * Math.sqrt(dist2);
         if (dist2 > 480 * 480 || (dist2 > 350 * 350 && behind) || (c.knocked && behind && (dist2 > 220 * 220 || (c.age > 30 && dist2 > 900)))
           || (c.waited > 30 && !c.atLight && behind && dist2 > 2500)
+          || (c.waited > 45 && this._offScreen(c))           // stuck for good: only ever where no one is looking
           || (dist2 > 150 * 150 && ((this.frame + i) & 31) === 0 && !ready(game, c.x, c.z))) { this.free(c, i); continue; }
       }
       if (c.knocked) this._knocked(c, dt);
