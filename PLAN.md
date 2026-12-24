@@ -149,6 +149,12 @@ Pullman, Humboldt Park, Uptown and Aragon, Logan Square column, Chinatown gate, 
 **Budgets:** first playable no slower than today, <= 250 draw calls, <= 3 M triangles in view, JS heap + buffers <= 1 GB, <= 60 MB repo data, median region <= 350 KB gzipped.
 Expressways, embankments and hills are at street level for now.
 
+## Start menu, saves and browser shortcuts
+- Start menu: Continue, New Game, Load Game, Options, Exit. Pause menu: Resume, Save, Load, Options, Quit to Main Menu.
+- During play every browser shortcut the page can catch is blocked; in menus they work normally. Ctrl+W, Ctrl+T and Ctrl+N can only be blocked in fullscreen with keyboard lock
+  (Chrome, Edge), so play starts in fullscreen by default. Elsewhere the browser asks before closing. C is slide and descend; Ctrl only as an option.
+- Saves live in the browser (localStorage): 3 slots and an autosave. A page cannot close its own tab, so Exit saves and says the tab can be closed.
+
 ## Later: Godot version (owner's request, once the browser game is done)
 - Reused as is: `tools/*.py`, the region files and their format, CTA lines and stations data, station notes, tuning numbers, budgets, missions and dialogue text.
 - Rewritten: everything in `src/` (rendering, shaders, streaming, movement, traffic, HUD, audio).
