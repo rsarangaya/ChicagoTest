@@ -260,6 +260,45 @@ console.log(`floor+push ${fp.toFixed(1)} us, ray(60 m) ${((performance.now() - t
   ok(after.tiles <= before.tiles + 24 && after.casters <= after.tiles && after.col <= before.col + 8, 'tiles are let go');
   ok(after.edges <= before.edges * 1.5 && city.graph.edges.length < 80000, 'graph is let go and slots are reused');
   for (const e of city.graph.edges) if (e) ok(city.graph.out[e.a].length && city.graph.nx[e.a] < 1e8, 'live edge, live nodes');
+
+  // ---- props are filled even when every frame has an upload (slow machine, fast travel), on a clock of our own
+  let clock = performance.now() + 1e6, refills = 0;
+  performance.now = () => (clock += 0.4); // each look at it moves it on
+  city._addTile = () => {};
+  city._nextPlan = Infinity;
+  const tile = [...city.tiles.values()].find((t) => t.benches?.length);
+  const [bx, bz] = tile.benches, seat = {};
+  focus.set(bx, 0.12, bz);
+  camera.position.set(bx, 3, bz);
+  const benches = city.props.find((p) => p.key === 'benches');
+  const fillBenches = benches.fill;
+  benches.fill = function (...a) { refills++; fillBenches.apply(this, a); };
+  const frame = (ms) => {
+    clock += ms;
+    city._ready.push({ type: 'tile', key: 'none', data: { lod: 0 } });
+    city._propsDirty = true; // something changed again
+    city.update(focus, 2);
+  };
+  const empty = () => {
+    for (const p of city.props) p.mesh.count = 0;
+    for (const t of city.tiles.values()) if (t.props) for (const k in t.props) t.props[k].filled = false;
+    city._refillAt = -Infinity;
+  };
+  const filled = () => ['benches', 'trees', 'lamps'].every((k) => city.props.find((p) => p.key === k).mesh.count > 0);
+  for (const [ms, limit, what] of [[16, 260, '60 fps'], [250, 260, '4 fps']]) {
+    frame(1000); // whatever was in hand is done with
+    empty();
+    const early = city.seatAt(focus, seat);
+    const from = clock;
+    let frames = 0;
+    while (!filled() && frames < 100) { frame(ms); frames++; }
+    ok(filled() && clock - from <= limit + 20, `props filled under constant uploads at ${what}: ${(clock - from).toFixed(0)} ms, ${frames} frames`);
+    ok(!early && city.seatAt(focus, seat), `a bench is offered once it is drawn, not before (${what})`);
+  }
+  refills = 0;
+  for (let i = 0; i < 180; i++) frame(16); // about 3 s
+  ok(refills >= 8 && refills <= 14, `refills are spaced while tiles keep arriving: ${refills} in 3 s`);
+  delete performance.now;
 }
 
 console.log(`ok, ${checks} checks`);

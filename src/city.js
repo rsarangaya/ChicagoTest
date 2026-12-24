@@ -17,6 +17,8 @@ const MARKS_RANGE = 600, TREE_RANGE = 800, LAMP_RANGE = 450, SIGNAL_RANGE = 900;
 const PROP_CELL = 128;
 const CAN_RANGE = 200, BENCH_RANGE = 260, SEAT_REACH = 1.4;
 const BUDGET = 3; // ms of uploads per frame
+// prop refills: kept off upload frames for at most this many frames or this long, and this far apart
+const HOLD_FRAMES = 3, HOLD_MS = 150, REFILL_GAP = 240;
 const IN_FLIGHT = 2;
 const NODES = 32768, GONE = 1e9; // graph capacity; position of a free node
 
@@ -172,13 +174,14 @@ class Props {
     for (const t of tiles) {
       const set = t.props?.[this.key];
       if (!set || Math.hypot(boxDistance(x, z, t), y) >= this.range) continue;
+      set.filled = true; // on screen: its seats may be offered
       if (this.cull) {
         // relative to the player, with room for the cell they can cross before the next fill
         const reach = (this.range + PROP_CELL) ** 2, ex = t.x0 - x, ez = t.z0 - z;
         for (let i = 0; i < set.m.length && count < this.capacity; i += 16) {
           const ix = set.m[i + 12] + ex, iz = set.m[i + 14] + ez;
           if (ix * ix + iz * iz > reach) continue;
-          M.set(set.m.subarray(i, i + 16), count * 16);
+          for (let k = 0; k < 16; k++) M[count * 16 + k] = set.m[i + k]; // no view: nothing allocated per instance
           M[count * 16 + 12] += t.x0 - ox;
           M[count * 16 + 14] += t.z0 - oz;
           count++;
@@ -238,6 +241,11 @@ export class City {
     this._time = 0;
     this._propsSig = 0;
     this._propsDirty = true;
+    this._dirtyAt = 0; // since when a refill has been waiting, and for how many frames
+    this._held = 0;
+    this._refillAt = -Infinity;
+    this._stopTile = null; // bus stop furniture as a tile of props, made again when it changes
+    this._stopsChanged = false;
     this._nearTiles = [];
     this.stats = { tiles: 0, full: 0, regions: 0, pending: 0, lastMs: 0, worstMs: 0, jobMs: 0, loaded: 0, unloaded: 0 };
 
@@ -713,7 +721,7 @@ export class City {
     this._send();
 
     const p = this.game.camera.position;
-    this._showDetail(p, !work);
+    this._showDetail(p, !work, now);
     this.signs.update(p);
     this.roadSigns.update(p);
     this._stations(p);
@@ -758,7 +766,7 @@ export class City {
       const near = Math.hypot(p.x - focus.x, p.z - focus.z) < BENCH_RANGE;
       const old = this._stops.get(key);
       if (!near) {
-        if (old) { col.removeTile(old.col); this._stops.delete(key); this._propsDirty = true; }
+        if (old) { col.removeTile(old.col); this._stops.delete(key); this._propsDirty = this._stopsChanged = true; }
         continue;
       }
       if (old || !this.ready(p.x, p.z)) continue;
@@ -776,13 +784,16 @@ export class City {
       const set = { col: solid.build(), can, bench: seat ? Float32Array.of(seat.x, seat.z, yaw) : null };
       col.addTile(set.col);
       this._stops.set(key, set);
-      this._propsDirty = true;
+      this._propsDirty = this._stopsChanged = true;
     }
   }
 
   // the stop furniture as one more "tile" for the props
   _stopProps(x, z) {
     const ox = Math.floor(x / TILE) * TILE, oz = Math.floor(z / TILE) * TILE;
+    const made = this._stopTile, bin = x > -1500 && x < 900 && z > -2000 && z < 2600 ? 'cans' : 'drums';
+    if (made && !this._stopsChanged && made.x0 === ox && made.z0 === oz && made.props[bin]) return made;
+    this._stopsChanged = false;
     const cans = [], benches = [];
     for (const s of this._stops.values()) {
       if (s.can) cans.push(s.can.x, s.can.z);
@@ -793,7 +804,7 @@ export class City {
       if (stride === 3) quat.setFromAxisAngle(UP, list[o + 2]); else quat.identity();
       scale.set(1, 1, 1);
     }) });
-    return { x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE, lod: 0, props: { [x > -1500 && x < 900 && z > -2000 && z < 2600 ? 'cans' : 'drums']: place(cans, 2), benches: place(benches, 3) } };
+    return this._stopTile = { x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE, lod: 0, props: { [bin]: place(cans, 2), benches: place(benches, 3) } };
   }
 
   /**
@@ -814,14 +825,15 @@ export class City {
       }
     };
     if (Math.abs(pos.y - 0.12) < 1) {
-      for (const t of this.tiles.values()) if (t.benches && boxDistance(pos.x, pos.z, t) < 3) look(t.benches);
-      for (const s of this._stops.values()) if (s.bench) look(s.bench);
+      // only benches that have been drawn
+      for (const t of this.tiles.values()) if (t.props?.benches.filled && boxDistance(pos.x, pos.z, t) < 3) look(t.benches);
+      for (const s of this._stops.values()) if (s.drawn && s.bench) look(s.bench);
     }
     return best < SEAT_REACH;
   }
 
   // markings per tile; props are refilled when the set of tiles in range changes
-  _showDetail(p, idle) {
+  _showDetail(p, idle, now) {
     let sig = 0, full = 0;
     for (const t of this.tiles.values()) {
       if (t.lod !== 0) continue;
@@ -834,15 +846,20 @@ export class City {
     this.stats.full = full;
     const cx = (Math.floor(p.x / PROP_CELL) + 0.5) * PROP_CELL, cz = (Math.floor(p.z / PROP_CELL) + 0.5) * PROP_CELL;
     sig = (Math.imul(sig, 31) + cx * 7 + cz * 13) | 0;
-    if (!this._propsDirty && sig === this._propsSig) return;
-    if (!idle && this.stats.loaded > 4) return; // not in the same frame as an upload
+    if (sig !== this._propsSig) { this._propsSig = sig; this._propsDirty = true; }
+    if (!this._propsDirty) return;
+    if (!this._dirtyAt) this._dirtyAt = now;
+    // rather not in the same frame as an upload, but not for long: tiles can arrive on every frame
+    if (!idle && this.stats.loaded > 4 && ++this._held < HOLD_FRAMES && now - this._dirtyAt < HOLD_MS) return;
+    if (now - this._refillAt < REFILL_GAP) return;
     this._propsDirty = false;
-    this._propsSig = sig;
-    for (const props of this.props) {
-      this._nearTiles.length = 0;
-      for (const t of this.tiles.values()) if (t.lod === 0) this._nearTiles.push(t);
-      if (this._stops.size) this._nearTiles.push(this._stopProps(p.x, p.z));
-      props.fill(this._nearTiles, p.x, p.y, p.z, cx, cz);
-    }
+    this._dirtyAt = this._held = 0;
+    this._refillAt = now;
+    const near = this._nearTiles;
+    near.length = 0;
+    for (const t of this.tiles.values()) if (t.lod === 0) near.push(t);
+    if (this._stops.size) near.push(this._stopProps(p.x, p.z));
+    for (const props of this.props) props.fill(near, p.x, p.y, p.z, cx, cz);
+    for (const s of this._stops.values()) s.drawn = true;
   }
 }
