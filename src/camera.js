@@ -92,7 +92,7 @@ export class CameraRig {
       const c = T.cars[i];
       if (c.active && Math.abs(c.x - p.x) < 8 && Math.abs(c.z - p.z) < 8) this._overCar(c.x, c.z, c.hx, c.hz, c.half, c.half > 3 ? 3.2 : 1.5);
     }
-    if (this.want === 0 && !player.vehicle) forProps(g.city, p.x, p.z, 3, this.tree);
+    if (this.want === 0 && !player.vehicle) forProps(g.city, p.x, p.z, 6, this.tree);   // 6: the widest park crown reaches 5.2 m
     return this.want;
   }
 

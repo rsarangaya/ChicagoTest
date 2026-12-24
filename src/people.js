@@ -296,7 +296,7 @@ export class People {
       const m = props[kind]?.m;
       for (let i = 0; m && i < m.length; i += 16) {
         if ((i & 2047) === 0 && i) { yield; if (this.tilePoles.get(key) !== mine) return; }
-        const cx = m[i + 12] + t.x0, cz = m[i + 14] + t.z0, r = kind === 'trees' ? 0.2 : kind === 'cans' || kind === 'drums' ? 0.33 : kind === 'benches' ? 0.35 : 0.12;
+        const cx = m[i + 12] + t.x0, cz = m[i + 14] + t.z0, r = kind === 'trees' ? Math.min(0.38, 0.17 * Math.hypot(m[i], m[i + 2])) : kind === 'cans' || kind === 'drums' ? 0.33 : kind === 'benches' ? 0.35 : 0.12;
         for (let end = kind === 'benches' ? -1 : 0; end <= (kind === 'benches' ? 1 : 0); end += 2) {   // a bench is long: one at each end
           const x = cx + m[i] * 0.55 * end, z = cz + m[i + 2] * 0.55 * end, k = poleKey(x, z);
           let list = this.poles.get(k);
