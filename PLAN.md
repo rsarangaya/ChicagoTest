@@ -149,6 +149,12 @@ Pullman, Humboldt Park, Uptown and Aragon, Logan Square column, Chinatown gate, 
 **Budgets:** first playable no slower than today, <= 250 draw calls, <= 3 M triangles in view, JS heap + buffers <= 1 GB, <= 60 MB repo data, median region <= 350 KB gzipped.
 Expressways, embankments and hills are at street level for now.
 
+## Later: Godot version (owner's request, once the browser game is done)
+- Reused as is: `tools/*.py`, the region files and their format, CTA lines and stations data, station notes, tuning numbers, budgets, missions and dialogue text.
+- Rewritten: everything in `src/` (rendering, shaders, streaming, movement, traffic, HUD, audio).
+- Until then: keep data and tuning numbers in plain tables, apart from three.js code, and keep the region format documented here.
+- The switch point is not decided yet (after the CTA release, or after every phase).
+
 ## Budgets (desktop, 1080p)
 60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.
 
