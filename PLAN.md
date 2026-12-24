@@ -26,6 +26,13 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 7. **Action:** police and chases, more missions across the city, combat if wanted (called "phase 2" below).
 8. **Godot version,** only after everything above is finished in the browser.
 
+## Owner's notes, 2026-12-24 (do these right after the CTA release, before the landmarks)
+- **LIFE:** train interior: benches and poles clip (with the car, people and each other). First and last car have a cab with an operator in it. The player can walk from car to car through the end doors. On a platform, the HUD says which train comes next (line, destination, minutes), only for the track on the player's side. Real screens only where we can tell that a station has them. Bus stops never in the roadway.
+- **MOVE:** the camera sometimes stops turning one way while the other way still works. Sitting: on train seats and street benches (E to sit, E or moving to stand up).
+- **WORLD:** trash cans, benches, stop signs, speed limit and one-way signs. An audit for things standing where they cannot be (stops, signs, benches, kiosks, stairs in a roadway, or floating, or inside a building).
+- Sitting interface: anything with seats registers with `player.seats.add(provider)`; `provider(pos, out)` fills `{ x, y, z, yaw, car }` for the nearest free seat within 1.4 m and returns true. `car` is the train car the seat moves with, or null.
+- Stop signs: `src/stops.js` (WORLD) decides which approaches have one, from the graph, for the sign meshes and for LIFE's traffic alike.
+
 ## World
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
 - Playable area: every 2048 m region that touches the city limits (204 regions of 4 x 4 tiles of 512 m). Player is kept 10 m inside it. Details in Phase 4.
