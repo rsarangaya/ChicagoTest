@@ -366,11 +366,12 @@ function cta() {
       total += performance.now() - s; frames++;
       if (f % 20) continue;
       const live = tr.trains.filter(t => t.active);
+      for (const t of live) if (t.slot < 0) tr._pose(t);   // only trains with meshes are posed every frame
       maxLive = Math.max(maxLive, live.length); minLive = Math.min(minLive, live.length);
       // car bodies of different trains must never intersect
       for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
         for (const a of live[i].cars) for (const b of live[j].cars) {
-          if (!a.on || !b.on || Math.hypot(a.x - b.x, a.z - b.z) > 16) continue;
+          if (!a.on || !b.on || Math.abs(a.y - b.y) > 3 || Math.hypot(a.x - b.x, a.z - b.z) > 16) continue;
           let hit = false;
           for (let u = -7; u <= 7; u += 1) for (const s2 of [-1.3, 0, 1.3]) {
             const x = a.x + a.hx * u - a.hz * s2, z = a.z + a.hz * u + a.hx * s2;
@@ -380,9 +381,10 @@ function cta() {
           if (hit) { overlaps++; offenders.add(`${live[i].line.name}/${live[j].line.name} at ${a.x.toFixed(0)},${a.z.toFixed(0)} dot ${(a.hx * b.hx + a.hz * b.hz).toFixed(2)} dist ${Math.hypot(a.x - b.x, a.z - b.z).toFixed(1)} v ${live[i].v.toFixed(1)}/${live[j].v.toFixed(1)}`); }
         }
       }
-      // doors against platforms
+      // doors against the downtown platforms (tools/test_cta.mjs checks every station)
       for (const t of live) {
-        if (!t.atStop || t.open < 0.9 || !t.atStop.platform) continue;
+        if (!t.atStop || t.open < 0.9 || !t.atStop.platform || (t.atStop.platform.floor ?? FLOOR) !== FLOOR) continue;
+        if (Math.abs(t.atStop.platform.x) > 700 || t.atStop.platform.z < -100 || t.atStop.platform.z > 1700) continue;   // collision loaded here
         const p = t.atStop.platform;
         for (const c of t.cars) for (const k of [-DOOR_V, DOOR_V]) {
           tr.local(c, t.side * (HALF_W + 0.5), k, FLOOR, v);
@@ -406,10 +408,10 @@ function cta() {
   for (const o of [...offenders].slice(0, 12)) console.log('     ', o);
 
   // riding: stand in a car and be carried
-  const t = tr.trains.find(t => t.active && t.v > 6 && t.cars[1].on);
+  const t = tr.trains.find(t => t.active && t.slot >= 0 && t.v > 6 && t.cars[1].on);
   if (t) {
     const c = t.cars[1], P = game.player;
-    P.pos.set(c.x, FLOOR, c.z); P.riding = true;
+    P.pos.set(c.x, c.y, c.z); P.riding = true;
     P.carry = (dx, dz) => { P.pos.x += dx; P.pos.z += dz; };
     let worst = 0;
     for (let f = 0; f < 600; f++) {
@@ -418,10 +420,10 @@ function cta() {
       worst = Math.max(worst, Math.hypot(P.pos.x - c.x, P.pos.z - c.z));
     }
     check(worst < 0.6, 'rider is carried with the car', `max drift ${worst.toFixed(2)} m over 30 s`);
-    check(tr.floorAt(c.x, c.z, FLOOR + 0.4) === FLOOR, 'floorAt inside a car');
-    const p = new Vector3(c.x - c.hz * 1.3, FLOOR, c.z + c.hx * 1.3);
+    check(Math.abs(tr.floorAt(c.x, c.z, c.y + 0.4) - c.y) < 0.1, 'floorAt inside a car');
+    const p = new Vector3(c.x - c.hz * 1.3, c.y, c.z + c.hx * 1.3);
     t.open = 0;
-    check(tr.push(p, 0.35, FLOOR + 0.45, FLOOR + 1.75), 'car walls push back');
+    check(tr.push(p, 0.35, c.y + 0.45, c.y + 1.75), 'car walls push back');
   }
 }
 
