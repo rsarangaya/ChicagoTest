@@ -28,7 +28,8 @@ Updated 2026-12-23. Phase 1, downtown.
 | 4b Movement across regions, vehicles, fast travel | MOVE | done, waiting for a test on the real regions |
 | Start menu, saves, shortcuts blocked in play | MOVE | started |
 | 4c All CTA lines and stations | MAP + LIFE | map data started |
-| 4d Landmarks outside downtown | MAP | after 4a |
+| 4d Landmarks outside downtown | MAP | after 4c |
+| 4e Wrigleyville matched to photos | MAP + WORLD | after 4d |
 
 ## Known gaps
 - Stacked streets (Lower Wacker) are left out; everything is at street level.

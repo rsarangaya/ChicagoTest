@@ -146,6 +146,11 @@ All of Chicago inside the city limits at 1:1 (O'Hare to Hegewisch), streamed aro
 Wrigley Field, United Center, Rate Field, Soldier Field and Museum Campus, Museum of Science and Industry, Garfield Park Conservatory, Lincoln Park Zoo, University of Chicago,
 Pullman, Humboldt Park, Uptown and Aragon, Logan Square column, Chinatown gate, Midway and O'Hare terminals and runways, Calumet bridges, Chicago Skyway, harbours and beaches.
 
+**4e. Hand-matched neighbourhoods (owner's order: after 4c and 4d)**
+1. **Wrigleyville:** Clark, Addison, Sheffield, Waveland and the blocks around them, matched to photos: Wrigley Field's surroundings and Gallagher Way, the rooftop
+   grandstands on Waveland and Sheffield, the Clark Street bars, Addison station (Red Line) and the typical greystones and three-flats. Wrigley Field itself comes with 4d.
+   Real business names and logos only as plain, generic signs unless the owner decides otherwise. Reference photos never go in the repo.
+
 **Budgets:** first playable no slower than today, <= 250 draw calls, <= 3 M triangles in view, JS heap + buffers <= 1 GB, <= 60 MB repo data, median region <= 350 KB gzipped.
 Expressways, embankments and hills are at street level for now.
 
