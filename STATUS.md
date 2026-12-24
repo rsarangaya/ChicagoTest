@@ -2,8 +2,8 @@
 
 Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-24): the whole city, streamed, with start menu and saved games.
-**Next:** all CTA lines.
+**Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-24): the whole city, streamed, with start menu, saved games, all CTA lines and the owner's notes below.
+**Next:** buildings standing in roads, then landmarks.
 
 ## Released: full map and start menu
 204 regions (39 MB, median 208 KB each), streaming, neighbourhood look, traffic and people everywhere, city map with fast travel, vehicles around the city,
@@ -22,7 +22,20 @@ Streaming frame time p99.9 2.5-2.6 ms (2.3-2.5 before) when timed alone; run tes
 Known limits: Purple ends at Howard and Yellow at Oakton-Skokie, underground stations stay shut, Belmont and Fullerton are plain from the street,
 Howard's roof braces look crooked, O'Hare is only an entrance.
 
-**Next:** 4,776 buildings standing in roads, 32 in water, 1,992 overlapping (map data).
+## Owner's notes (released 2026-12-24)
+Train seats and poles no longer clip; sit on trains and street benches (E); cabs with an operator at both ends; walk from car to car; the next train for your side of the platform;
+bus stops off the roadway (10 of 49 were wrong, now 0); trash cans, benches, stop, one-way, do-not-enter and speed limit signs; traffic obeys the stop signs.
+Things standing in a roadway: 1,653 trees, 331 lamps, 251 poles -> 0. The camera sticking was the game running without the mouse captured; it now asks for a click.
+Not confirmed on the owner's computer.
+Trees, lamps and benches used to stay away while the city was loading; they now come within about a quarter of a second.
+Loading and frame cost are unchanged within noise; about 5 more draw calls (98 -> 103 downtown).
+
+## Flicker
+Overlapping buildings had walls on exactly the same plane: up to 190,945 of 518,400 pixels fighting, now 0-9 in 8 views; 644,328 m2 -> 12,180 m2 across the city.
+Distant shadows vanished for a second or more when tiles loaded (6 of 27 maps, now 0 of 26). `tools/audit_flicker.mjs` checks both.
+Left: small wood trim on houses, thin lane lines shimmering far away. Not tested on a real graphics card.
+
+**Next:** 66 station stair feet and 3 subway entrances in a roadway, and 4,776 buildings standing in roads, 32 in water, 1,992 overlapping (map data).
 
 ## After that, in the owner's order
 | Piece | Owner | State |
@@ -52,9 +65,8 @@ FPS on a real graphics card is **not measured**; it needs the owner's F3 numbers
 ## Known gaps
 - Land is flat; expressways, embankments and stacked streets are all at street level.
 - Building fronts are generated patterns; some heights are estimates.
-- Outside downtown there are no stations, trains or landmark models yet. Suburbs are only a coarse distant view.
+- Outside downtown there are no landmark models yet. Suburbs are only a coarse distant view.
 - Station stairs are open straight flights, mezzanines cannot be entered, and a few station houses are missing.
-- Train cars are not connected inside.
 - Harbour and helicopter pad positions outside downtown are estimates.
 - Ctrl+W can only be blocked in fullscreen in Chrome and Edge; needs a hand check.
 

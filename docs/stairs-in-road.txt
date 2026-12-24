@@ -1,0 +1,69 @@
+stair Bryn Mawr -2735.9 -10663.6
+stair Bryn Mawr -2732.8 -10515.7
+stair Bryn Mawr -2709.9 -10516.3
+stair Bryn Mawr -2712.9 -10664.3
+stair Berwyn -2696 -9834.5
+stair Berwyn -2699 -9982.4
+stair Argyle -2711.1 -9447.9
+stair Argyle -2708.3 -9299.9
+stair Argyle -2685 -9300.6
+stair Argyle -2688.1 -9448.6
+stair Lawrence -2678 -8850.6
+stair Lawrence -2680.3 -8998.6
+stair Wilson -2677.1 -8484.8
+stair Sheridan -2498.2 -7219.7
+stair Belmont -2282.1 -5714.1
+entrance Clark/Division -513 -1646
+stair Lake -165.1 490.5
+stair Cermak-Chinatown -438.9 3834.5
+stair 95th/Dan Ryan 133 18574.3
+stair California -5937.8 -3711.1
+stair California -5816.5 -3624.4
+stair California -5931.4 -3717.7
+stair Western -4984.6 -2941.9
+stair Damen -4224.2 -2263.4
+stair Division -3453.8 -1639
+entrance Division -3457 -1639
+stair Clinton -1266.6 1472.5
+entrance Clinton -1269.8 1472.5
+stair Rockwell -5609.8 -8578.4
+stair Damen -4478.8 -8601.4
+stair Addison -4045.4 -6545.2
+stair Paulina -3644.8 -6074.8
+stair Paulina -3645.5 -6084.5
+stair Southport -3043.6 -6096.5
+stair Pulaski -8192.6 3903.1
+stair Kedzie -6672.9 3872.4
+stair Kedzie -6525 3869.4
+stair California -5757.1 3855.7
+stair California -5609.1 3852.9
+stair Western -4807.5 3844.3
+stair Polk -3618 1859.2
+stair Ashland -3412.1 412.6
+stair Ashland -3264.2 408.4
+stair Ashland -3265.1 398.6
+stair Ashland -3413.1 402.7
+stair Morgan -2188.5 383.7
+stair Morgan -2040.5 380
+stair Morgan -2039.4 370.4
+stair Morgan -2187.4 374
+stair Laramie -10734.3 197.7
+stair Laramie -10587.2 210.3
+stair Cicero -9885.4 267.9
+stair Cicero -9738.2 279.6
+stair Pulaski -8442.1 379.6
+stair Pulaski -8294.7 389.9
+stair Conservatory-Central Park Drive -7560.6 444.7
+stair Conservatory-Central Park Drive -7413 456.2
+stair Kedzie -6721.1 509.8
+stair Kedzie -6573.5 521.2
+stair California -5909.1 530.4
+stair California -5761.3 523
+stair 43rd 581.8 8148.1
+stair 43rd 579.2 8000.2
+stair 47th 598.7 8958
+stair Garfield 640.1 10472.8
+stair King Drive 787 12082.5
+stair King Drive 935 12078.9
+stair Cottage Grove 1586.8 12063.2
+stair Cottage Grove 1734.8 12059.9
