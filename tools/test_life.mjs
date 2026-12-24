@@ -123,7 +123,7 @@ export function makeGame(world = downtown) {
 }
 
 // ---------------------------------------------------------------- traffic
-const SEED = process.env.TRAFFIC_SEED === undefined ? null : +process.env.TRAFFIC_SEED;
+let SEED = null; // set for each seeded run of a worker
 /**
  * A repeatable stand-in for the machine's speed: every look at the clock moves it on by the step drawn for that frame, so a
  * frame gets through anything from all of its queued work down to a single step of it.
@@ -267,18 +267,23 @@ function traffic() {
  * cars and queued work happen to fall in decides where junctions are tested. Each seed is its own process, two at a time.
  * TRAFFIC_SEED=n runs one of them by itself.
  */
-async function apart(seeds = 20) {
-  const run = env => new Promise(done => execFile(process.execPath, [fileURLToPath(import.meta.url)],
-    { env: { ...process.env, ...env }, maxBuffer: 1 << 22 }, (err, out) => done({ seed: +env.TRAFFIC_SEED, name: env.STAND, ok: !err, out })));
-  // the long ones first, then the seeds, never more than two processes at once
-  const jobs = [...Object.keys(SPOTS).map(STAND => ({ STAND })), ...Array.from({ length: seeds }, (_, i) => ({ TRAFFIC_SEED: String(i + 1) }))];
-  const done = [];
-  await Promise.all([0, 1].map(async () => { while (jobs.length) done.push(await run(jobs.shift())); }));
-  const line = (r, tag) => { const l = r.out.split('\n').find(l => l.startsWith(tag)); return l ? JSON.parse(l.slice(tag.length)) : null; };
+const SEEDS = 20, FIRST = 7; // the first worker takes the long standing runs and fewer of the seeds, so both end together
+/** A second process that works through the standing spots and seeds it is given, loading the city only once. */
+function worker(env) {
+  return new Promise(done => execFile(process.execPath, [fileURLToPath(import.meta.url)],
+    { env: { ...process.env, ...env }, maxBuffer: 1 << 24 }, (err, out) => done({ ok: !err, out })));
+}
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i).join();
+
+async function apart(workers) {
+  const done = await Promise.all(workers), lines = done.flatMap(d => d.out.split('\n'));
+  const all = tag => lines.filter(l => l.startsWith(tag)).map(l => JSON.parse(l.slice(tag.length)));
+  const stood = all('STAND '), seeded = all('SEEDED ').sort((a, b) => a.seed - b.seed);
+  if (done.some(d => !d.ok)) check(false, 'the test workers finish', done.filter(d => !d.ok).map(d => d.out.slice(-400)).join(' | '));
 
   console.log('--- ten minutes standing still ---');
   for (const name of Object.keys(SPOTS)) {
-    const r = line(done.find(d => d.name === name), 'STAND '), m = r?.mins;
+    const r = stood.find(r => r.name === name), m = r?.mins;
     if (!m) { check(false, `standing at ${name}`, 'did not finish'); continue; }
     const mean = a => a.reduce((t, x) => t + x.speed, 0) / a.length, keeps = mean(m.slice(7)) / mean(m.slice(1, 4));
     const stopped = Math.max(...m.map(x => x.stopped)), longest = Math.max(...m.map(x => x.longest));
@@ -288,7 +293,7 @@ async function apart(seeds = 20) {
 
   console.log('--- clipping, one look every five seconds at those three spots ---');
   const total = tally();
-  for (const name of Object.keys(SPOTS)) for (const [k, v] of Object.entries(line(done.find(d => d.name === name), 'STAND ')?.clip ?? {})) total[k] += v;
+  for (const name of Object.keys(SPOTS)) for (const [k, v] of Object.entries(stood.find(r => r.name === name)?.clip ?? {})) total[k] += v;
   const few = (label, per, keys, limit) => {
     const n = keys.reduce((t, k) => t + total[k], 0);
     check(total[per] > 100 && n <= total[per] * limit / 1000, label, `${keys.map(k => `${k} ${total[k]}`).join(', ')} of ${total[per]} ${per} looks (limit ${limit} in 1000)`);
@@ -297,13 +302,11 @@ async function apart(seeds = 20) {
   few('people are not inside one another', 'person', ['personPerson'], 3);
   few('people are not inside walls, poles, vehicles, benches or the player', 'person', ['personWall', 'personPole', 'personCar', 'personBench', 'personPlayer'], 3);
 
-  console.log(`--- traffic under ${seeds} seeded slicing schedules ---`);
-  const results = done.filter(d => !d.name).sort((a, b) => a.seed - b.seed);
-  const read = r => line(r, 'SEEDED ');
-  for (const r of results) if (!r.ok || !read(r)) console.log(`     seed ${r.seed}: ` + (r.out.split('\n').filter(l => l.startsWith('FAIL')).join('; ') || 'did not finish'));
-  const got = results.map(read).filter(Boolean);
-  const share = got.map(g => g.onPaint / g.rest), worst = Math.max(...share);
-  check(results.every(r => r.ok) && got.length === seeds, 'every seeded run passes the traffic checks', `${results.filter(r => r.ok).length}/${seeds}; kept clear: worst ${(worst * 100).toFixed(2)}% of standing samples (limit 0.50%)`);
+  console.log(`--- traffic under ${SEEDS} seeded slicing schedules ---`);
+  const bad = lines.filter(l => l.startsWith('FAIL'));
+  for (const l of bad) console.log('     in a seeded run: ' + l);
+  const worst = Math.max(...seeded.map(g => g.onPaint / g.rest));
+  check(seeded.length === SEEDS && !bad.length, 'every seeded run passes the traffic checks', `${seeded.length}/${SEEDS} finished, ${bad.length} checks failed; kept clear: worst ${(worst * 100).toFixed(2)}% of standing samples (limit 0.50%)`);
 }
 
 // ---------------------------------------------------------------- clipping
@@ -815,14 +818,20 @@ async function streaming() {
 // behaviour is tested with the time slicing's clock stopped (the same run on any machine); streaming() runs it for real
 const real = clock.now;
 clock.now = () => 0;
-if (process.env.STAND) { clock.now = () => 0; await standing(process.env.STAND); process.exit(0); }
-if (SEED !== null) { traffic(); process.exit(failed ? 1 : 0); }
+if (process.env.STAND || process.env.SEEDS) { // a worker
+  for (const name of process.env.STAND?.split(',') ?? []) await standing(name);
+  for (const seed of process.env.SEEDS?.split(',') ?? []) { SEED = +seed; clock.now = () => 0; traffic(); }
+  process.exit(0);
+}
+// two processes at most: one worker runs beside the checks here, and a second once they are done
+const first = worker({ STAND: Object.keys(SPOTS).join(), SEEDS: range(1, FIRST) });
 traffic();
 cta();
 crowd();
 places();
+const second = worker({ SEEDS: range(FIRST + 1, SEEDS) });
 clock.now = real;
-await apart();
+await apart([first, second]);
 await streaming();
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;
