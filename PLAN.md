@@ -1,6 +1,6 @@
 # Chicago: plan
 
-Third-person open-world browser game on a true-scale (1:1), low-poly downtown Chicago. Desktop only.
+Third-person open-world browser game on a true-scale (1:1), low-poly Chicago, everything inside the city limits. Desktop only.
 Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 
 ## Rules (from the owner)
@@ -16,30 +16,34 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 - Movement must be clean and smooth, like Deadlock.
 - Report real FPS, draw calls and load time before calling anything done.
 
-## Phases
-1. **Downtown (now):** map, on-foot movement, car / boat / helicopter, traffic, pedestrians, rideable CTA (five elevated lines, stations, buses), NPCs you can talk to, landmarks, first missions.
-2. **Action:** police and chases, combat if wanted, more missions.
-3. **Depth:** Lower Wacker and other stacked streets, opening bridges, Red/Blue subway.
-4. **Whole city:** more tile files streamed around the player.
+## Order of work (decided by the owner)
+1. **Downtown:** done and live.
+2. **Full map and start menu** (4a, 4b, menu section): one release together, once every check passes.
+3. **All eight CTA lines** (4c): own release when done.
+4. **Landmarks outside downtown** (4d), with Wrigley Field.
+5. **Wrigleyville** matched to photos (4e), then other neighbourhoods the owner names.
+6. **Underground:** Lower Wacker and other stacked streets, Red/Blue subway stations, opening bridges (called "phase 3" below).
+7. **Action:** police and chases, more missions across the city, combat if wanted (called "phase 2" below).
+8. **Godot version,** only after everything above is finished in the browser.
 
 ## World
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
-- Playable box x -1792..1792, z -2560..2560, 7 x 10 tiles of 512 m. Player is kept 10 m inside it.
+- Playable area: every 2048 m region that touches the city limits (204 regions of 4 x 4 tiles of 512 m). Player is kept 10 m inside it. Details in Phase 4.
 - Road y=0, sidewalk/grass y=0.12, bridge underside y=-0.9, water surface `WATER_Y=-5`, L deck 5.6..6.6.
-- `tools/fetch.py` -> `tools/build_map.py` -> `public/city.json` (a one-element JSON array holding the base64 of gzipped little-endian int16; the page host does not serve .bin). The "write" section of
-  build_map.py is the format's source of truth. 0.1 m units, 0.4 m in the far ring. Rings: first point absolute, then deltas.
+- `tools/fetch.py` -> `tools/build_map.py` -> `public/city/` (region files, index.json, far.json; base64 of gzipped little-endian int16 inside JSON, because the page host does not serve .bin).
+  The region writer in `tools/` is the format's source of truth; `city.json` no longer exists. 0.1 m units, 0.4 m in the far ring. Rings: first point absolute, then deltas.
   Order: header; per tile (z outer, x inner): buildings, 6 ground layers (road, walk, grass, sand, rail, bridge underside),
   shore lines, bridge railing lines, trees; then graph nodes, edges, L loop, L track lines, far land, far buildings.
-- Building style byte: 0 plain (roof, steel), 1 masonry, 2 glass, 3 dark steel grid, 4 concrete bands, 5 vertical piers.
+- Building style byte: 0 plain (roof, steel), 1 masonry, 2 glass, 3 dark steel grid, 4 concrete bands, 5 vertical piers, 6 house, 7 industrial.
 - Map data licence is ODbL: "© OpenStreetMap contributors, Overture Maps Foundation" must stay visible in the pause menu.
 
 ## Files and interfaces (one owner each; do not edit another owner's file)
 | File | Owner | Exports |
 |---|---|---|
-| tools/*.py, public/city.json, src/landmarks.js, src/cta.js | MAP | `addLandmarks(scene)`, `STATIONS, LINES` |
-| index.html, vite.config.js, src/main.js, src/gpu.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js | WORLD | below |
-| src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js | MOVE | below |
-| src/traffic.js, src/people.js, src/npc.js, src/train.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
+| tools/*.py, public/city/, src/landmarks.js, src/stations.js, src/cta.js | MAP | `addLandmarks(scene)`, `STATIONS, LINES` |
+| index.html, vite.config.js, src/main.js, src/gpu.js, src/city.js, src/city.worker.js, src/materials.js, src/collision.js, src/regions.js, src/signs.js | WORLD | below |
+| src/input.js, src/camera.js, src/player.js, src/vehicles.js, src/body.js, src/menu.js, src/save.js | MOVE | below |
+| src/traffic.js, src/people.js, src/npc.js, src/train.js, src/bus.js, src/missions.js, src/hud.js, src/audio.js | LIFE | below |
 
 `game` is one plain object created in main.js: `{scene, camera, renderer, city, col, input, cam, player, vehicles, traffic, people, train, missions, hud, audio, time, dt, paused}`.
 Every system is `new X(game)` with `update(dt)`. dt is clamped to 0.05. Update order: input, player, vehicles, traffic, people, train, missions, camera, hud, audio, render, `input.endFrame()`.

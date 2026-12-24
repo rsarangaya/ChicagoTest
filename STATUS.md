@@ -1,46 +1,54 @@
 # Status
 
-Updated 2026-12-23. Phase 1, downtown.
+Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 
+**Live** (https://rsarangaya.github.io/ChicagoTest/): downtown with matched stations, trains and buses.
+**On the branch, not live:** the whole city, streamed. **Next release:** full map + start menu. **After that:** all CTA lines.
+
+## Next release: full map and start menu
 | Piece | Owner | State |
 |---|---|---|
-| Plan and interfaces | Opus | done |
-| Map converter and `city.json` | MAP | done (639 KB), wrong heights fixed |
-| Landmarks | MAP | done, 11 landmarks, 3 draw calls |
-| World rendering, worker, collision, main loop | WORLD | done, review fixes in; playable in ~2.4 s on a software GPU |
-| Movement, camera, vehicles | MOVE | done, tests pass; needs a real player's feel check |
-| Traffic, people, missions, HUD, sound | LIFE | done |
-| CTA: 13 stations and 5 line routes | MAP | done |
-| CTA: running trains, buses | LIFE | done |
-| NPCs: crowd behaviour, 8 named characters | LIFE | done |
-| Integration and review | Opus + Sonnet | played through; needs FPS and feel check on real hardware |
-| Destination signs, CTA-style trains and buses | LIFE | done |
-| Street signs, station name signs | WORLD + MAP | done |
-| Stations matched to real photos | MAP | done; remaining differences in docs/stations.md |
-| Trains and buses matched to real photos | LIFE | done, live |
+| Region files for all of Chicago | MAP | done: 204 regions, 39 MB (median 208 KB each) |
+| Streaming, detail rings, neighbourhood look | WORLD | works; fixing load spikes (worst 16 ms, target under 6), lane lines on side streets, blank lots |
+| Traffic, people, city map with fast travel | LIFE | works; fixing cars that sometimes jam a junction (3 of 20 runs) |
+| Movement across regions, vehicles around the city | MOVE | done |
+| Start menu, saves, shortcuts blocked in play | MOVE | in progress |
+| Full test: all tests, drive and fly across the city, load time, then the live page | Opus | waiting for the rows above |
 
-## Whole city (phase 4)
+## After that, in the owner's order
 | Piece | Owner | State |
 |---|---|---|
-| 4a Region files for all of Chicago | MAP | built: 204 regions, 39 MB; waiting for the in-game check |
-| 4a Streaming, detail rings, neighbourhood look | WORLD | works; removing load spikes (worst 16 ms), lane lines and blank lots |
-| 4b Traffic, people, city map everywhere | LIFE | tests pass; fixing cars that sometimes jam a junction (3 of 20 runs) |
-| 4b Movement across regions, vehicles, fast travel | MOVE | done, waiting for a test on the real regions |
-| Start menu, saves, shortcuts blocked in play | MOVE | started |
-| 4c All CTA lines and stations | MAP + LIFE | map data started |
-| 4d Landmarks outside downtown | MAP | after 4c |
-| 4e Wrigleyville matched to photos | MAP + WORLD | after 4d |
+| All eight CTA lines, about 145 stations | MAP, then LIFE | map data in progress in a scratch folder |
+| Landmarks outside downtown, with Wrigley Field | MAP | not started |
+| Wrigleyville matched to photos | MAP + WORLD | not started |
+| Underground: Lower Wacker, Red/Blue subway stations, opening bridges | | not started |
+| Action: police and chases, more missions, combat if wanted | | not started |
+| Godot version | | after everything above |
+
+## Done and live (downtown)
+Map, 11 landmarks, movement, cars, boats, helicopters, traffic, people, 8 named characters, missions, 13 L stations matched to photos (`docs/stations.md`),
+five line routes with running trains, buses, destination signs, street signs, sound, GitHub Pages release on every push to `main`.
+
+## Measured (no graphics card: software renderer)
+| | Live downtown | Whole city (branch) |
+|---|---|---|
+| Playable | 2.3-3.2 s on the live page | 2.5-3.4 s locally (pre-streaming build on the same machine: 3.8-4.0 s) |
+| Draw calls | 88-143 | up to 117 on the test flights |
+| Triangles | | up to 1.72 M |
+| Streaming work per frame | | p99 4.9 ms, worst 15.9 ms |
+| City life work per frame | | p99.9 1.3 ms, worst 3.8 ms |
+| JS memory | | 80 MB, peak 175 MB on a flight to O'Hare |
+
+FPS on a real graphics card is **not measured**; it needs the owner's F3 numbers.
 
 ## Known gaps
-- Stacked streets (Lower Wacker) are left out; everything is at street level.
-- CTA Red and Blue line subways need an underground level (phase 3).
+- Land is flat; expressways, embankments and stacked streets are all at street level.
+- Building fronts are generated patterns; some heights are estimates.
+- Outside downtown there are no stations, trains or landmark models yet. Suburbs are only a coarse distant view.
 - Station stairs are open straight flights, mezzanines cannot be entered, and a few station houses are missing.
-- No police or combat yet (phase 2).
-- Real-GPU FPS is unmeasured (built on a machine without a graphics card).
 - Pedestrians pass through each other. Train cars are not connected inside.
-
-## Measured (software renderer, local)
-Playable 1.5 s, all tiles 3.3 s, 88-143 draw calls, ~1.0 MB download.
+- Harbour and helicopter pad positions outside downtown are estimates.
+- Ctrl+W can only be blocked in fullscreen in Chrome and Edge; needs a hand check.
 
 ## Run it
 `npm install`, then `npm run dev` and open the printed address. `?webgl` forces WebGL2, F3 shows FPS.
