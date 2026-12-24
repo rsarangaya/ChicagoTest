@@ -99,9 +99,12 @@ function gable(m, f, { roof, rib, trim, under, eave = 10.45, rise = 0.8, lattice
   }
   for (const o of [lo, hi]) sheet(m, f, -f.c, f.c, [[o, eave + 0.02], [o, eave - 0.2]], trim);
   bays(f, f.c - 1.5, 9, (a) => {
-    for (const o of [lo, hi]) {   // curved knee braces from the post
-      stick(m, f, [a, f.oc, eave - 0.9], [a, (f.oc + o) / 2, eave - 0.25], 0.055, trim);
-      stick(m, f, [a, (f.oc + o) / 2, eave - 0.25], [a, o, eave - 0.05], 0.055, trim);
+    const half = (hi - lo) / 2, r = Math.min(1.1, half * 0.7);
+    for (const k of [-1, 1]) {   // curved knee braces from the post up to the rafters on each side
+      const end = [a, f.oc + k * r, eave + rise * (1 - r / half) - 0.1];
+      stick(m, f, [a, f.oc, eave - 0.75], [a, f.oc + k * r * 0.4, eave - 0.2], 0.055, trim);
+      stick(m, f, [a, f.oc + k * r * 0.4, eave - 0.2], end, 0.055, trim);
+      stick(m, f, [a, f.oc, eave + rise - 0.1], end, 0.04, trim);
     }
   });
   if (lattice) steps(-c, c, 1.5, (s, t) => {   // lattice girders under the ridge
@@ -580,12 +583,13 @@ function southside(m, f, roof, frame) {
   });
 }
 // 95th/Dan Ryan: deep flat roof with a red edge, glazed wind walls
-function ryan95(m, f) {
+function ryan95(m, f, pl) {
   const red = 0xb02a30, roof = 0xd4d8da;
   sheet(m, f, -f.c, f.c, [[IN + 0.3, 11.2], [f.oc, 11.55], [f.o1 - 0.3, 11.2]], roof);
   for (const o of [IN + 0.3, f.o1 - 0.3]) sheet(m, f, -f.c, f.c, [[o, 11.22], [o, 10.7]], red);
   bays(f, f.c, 8, (a) => stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.5], 0.14, 0x8c949a));
-  for (const a of [-f.c, f.c]) flip(m, f, [[a, IN + 0.9, FLOOR], [a, f.o1 - 0.9, FLOOR], [a, f.o1 - 0.9, 10.2], [a, IN + 0.9, 10.2]], 0xb4d0d6);
+  for (const o of [IN + 0.3, f.o1 - 0.3]) sheet(m, f, -f.c, f.c, [[o, 10.72], [o, 10.6]], 0xd4d8da);
+  screens(m, f, pl, 0x8c949a);
 }
 // Midway: grey roof on green steel beams pierced with round holes
 function midway(m, f) {
@@ -600,6 +604,11 @@ function midway(m, f) {
 
 const SPECIAL = {
   'Belmont/Red': northside, 'Fullerton/Red': northside, 'Wilson/Red': wilson,
+  ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, (m, f, pl, i, line) => gullwing(m, f, pl, line)])),
+  ...Object.fromEntries(['Lawrence', 'Argyle', 'Berwyn', 'Bryn Mawr'].map((n) => [`${n}/Red`, (m, f, pl, i, line) => rpm(m, f, pl, line)])),
+  ...Object.fromEntries(['Southport', 'Paulina', 'Addison', 'Irving Park', 'Montrose', 'Damen', 'Western', 'Armitage', 'Diversey', 'Wellington'].map((n) => [`${n}/Brown`, ravenswood])),
+  ...Object.fromEntries(['Indiana', '43rd', '47th', '51st', 'King Drive', 'Cottage Grove', 'Halsted', 'Ashland/63rd'].map((n) => [`${n}/Green`,
+    (m, f, pl) => { southside(m, f, 0xd4d8d4, 0x6a7478); screens(m, f, pl, 0x6a7478); }])),
   'Ashland/Green': (m, f, pl, i) => victorian(m, f, pl, 0x5e7a60, 0xeae6d8, 0x6a7468, i === 0),
   'Conservatory-Central Park Drive/Green': (m, f, pl, i) => conservatory(m, f, pl, i),
   'Howard/Red': (m, f, pl) => howard(m, f, pl),
@@ -632,6 +641,10 @@ function entrance(m, s) {
   }
   const line = HEX(LINES.find((l) => s.lines.includes(l.name))?.color ?? '#444444');
   m.both([x + 2.62, 2.0, z - 1.1], [x + 2.62, 2.0, z + 1.1], [x + 2.62, 2.5, z + 1.1], [x + 2.62, 2.5, z - 1.1], line);
+  if (s.lines.includes('Red')) for (const k of [-1, 1]) {
+    for (const y of [1.2, 1.45]) m.beam([x - 2.5, y, z + k * 1.22], [x + 2.5, y, z + k * 1.22], 0.045, 0xc22a30, 0.045, 6);
+    for (let a = -2.5; a <= 2.51; a += 1.25) m.beam([x + a, 0, z + k * 1.22], [x + a, 1.45, z + k * 1.22], 0.05, 0xc22a30, 0.05, 6, false);
+  }
   if (s.name === 'O\'Hare') {
     for (let i = 0; i < 12; i++) for (let j = 0; j < 6; j++) {
       const a = x - 2.4 + i * 0.4, y = 1.2 + j * 0.4;
@@ -690,11 +703,13 @@ const HOUSES = {
   '35th-Bronzeville-IIT': { frame: 0xaab2b6, glass: 0x6c8c98, fascia: 0x5c4636, over: 0.4 },
   'Garfield': { frame: 0xe6e8e6, glass: 0x7b9aa6, fascia: 0xe6e8e6, over: 0.6, full: true },
   'Belmont': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
+  ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, { skin: 0xc0a67a, frame: 0xece4d0, glass: 0x40525a, fascia: 0xece4d0, over: 0.3 }])),
+  ...Object.fromEntries(['Lawrence', 'Argyle', 'Berwyn', 'Bryn Mawr'].map((n) => [`${n}/Red`, { skin: 0xdcdcd6, frame: 0xf2f4f4, glass: 0x7da4b2, fascia: 0xf2f4f4, over: 0.9, full: true }])),
   'Fullerton': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
 };
 function stationHouse(m, st, h, line) {
   const median = st.type === 'median';
-  const s = HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
+  const s = st.lines.map((l) => HOUSES[`${st.name}/${l}`]).find(Boolean) ?? HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
   const r = h.ring, n = r.length / 2, base = h.y0 || 0, top = h.y1 - base;
   let longest = 0, at = 0;
   for (let i = 0; i < n; i++) {
@@ -717,6 +732,7 @@ function stationHouse(m, st, h, line) {
       m.beam(P(a, 0.05, top - 0.04), P(a + 1.4, o - 0.05, top - 0.04), 0.05, 0x9aa0a4, 0.05, 3, false);
       m.beam(P(a + 1.4, 0.05, top - 0.04), P(a, o - 0.05, top - 0.04), 0.05, 0x9aa0a4, 0.05, 3, false);
     }
+    if (s.skin !== undefined) panel(0, l, 0.015, 0, top, s.skin);   // the wall's own material over the plain city.json wall
     if (l < 2.2) continue;
     if (base) panel(0, l, 0.02, -0.35, 0.05, s.fascia);
     const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at && !base ? bays >> 1 : -1;
@@ -746,6 +762,85 @@ function stationHouse(m, st, h, line) {
     }
   }
 }
+
+// Jarvis to Thorndale (1921): "gullwing" canopies on the embankment islands: a centre row of white steel posts, curved
+// arms, a roof that rises from the middle to both edges, boarded brown underneath
+function gullwing(m, f, pl, line) {
+  const white = 0xe6e8e6, lo = IN + 0.35, hi = f.o1 - 0.35, r = (hi - lo) / 2, mid = (lo + hi) / 2;
+  const roof = [[lo, 11.3], [mid - r * 0.45, 10.62], [mid, 10.45], [mid + r * 0.45, 10.62], [hi, 11.3]];
+  sheet(m, f, -f.c, f.c, roof, (i) => i % 2 ? 0x9aa0a4 : 0x90969a, 3);
+  sheet(m, f, -f.c, f.c, roof.map(([o, y]) => [o, y - 0.08]), (i) => i % 2 ? 0x7a5a3c : 0x6c4e34, 3);
+  for (const o of [lo, hi]) sheet(m, f, -f.c, f.c, [[o, 11.34], [o, 11.1]], white);
+  bays(f, f.c, 6.5, (a) => {
+    stick(m, f, [a, mid, FLOOR], [a, mid, 10.4], 0.11, white, 6);
+    sheet(m, f, a - 0.04, a + 0.04, [[mid - 0.13, 9.0], [mid + 0.13, 9.0]], line);
+    for (const k of [-1, 1]) {
+      stick(m, f, [a, mid, 9.4], [a, mid + k * r * 0.3, 10.2], 0.07, white);
+      stick(m, f, [a, mid + k * r * 0.3, 10.2], [a, mid + k * r, 11.12], 0.07, white);
+    }
+  });
+}
+// Lawrence, Argyle, Berwyn and Bryn Mawr, rebuilt and reopened in July 2025: a wide pale canopy with a glazed
+// centre on forked white columns (shape of the canopy unconfirmed: no reachable photo of the finished stations)
+function rpm(m, f, pl, line) {
+  const white = 0xf0f2f2, lo = IN + 0.25, hi = f.o1 - 0.25, mid = (lo + hi) / 2, g = Math.min(0.6, (hi - lo) / 6);
+  sheet(m, f, -f.c, f.c, [[lo, 11.5], [mid - g, 11.0]], white, 4);
+  sheet(m, f, -f.c, f.c, [[mid - g, 11.0], [mid + g, 11.0]], 0xbcd6de, 4);
+  sheet(m, f, -f.c, f.c, [[mid + g, 11.0], [hi, 11.5]], white, 4);
+  for (const o of [lo, hi]) sheet(m, f, -f.c, f.c, [[o, 11.56], [o, 11.34]], 0xc2c8cc);
+  bays(f, f.c, 8, (a) => {
+    stick(m, f, [a, mid, FLOOR], [a, mid, 9.6], 0.14, white, 6);
+    for (const k of [-1, 1]) stick(m, f, [a, mid, 9.5], [a, mid + k * (hi - lo) * 0.36, 11.2], 0.08, white);
+    sheet(m, f, a - 0.05, a + 0.05, [[mid - 0.16, 9.0], [mid + 0.16, 9.0]], line);
+  });
+  screens(m, f, pl, white);
+}
+// Brown Line stations rebuilt 2006-09: the old hipped canopies re-erected over the middle of new timber platforms,
+// galvanised glazed windbreaks beyond them
+function ravenswood(m, f, pl) {
+  gable(m, f, { roof: 0xdcdedb, rib: 0xcccfcb, trim: 0x5a3a2e, under: 0x74584a, rise: 0.75, lattice: true });
+  if (pl.island) return;
+  const o = f.o1 - 0.12;
+  for (const e of [-1, 1]) steps(f.c + 2, Math.min(f.half - 2, f.c + 14), 2.4, (s, t) => {
+    const a = e * s, b = e * (t - 0.12);
+    if (pl.taken.some(([u, v]) => Math.max(a, b) > u && Math.min(a, b) < v)) return;
+    flip(m, f, [[a, o, 8.4], [b, o, 8.4], [b, o, 9.8], [a, o, 9.8]], 0xa8bec6);
+    stick(m, f, [a, o, FLOOR], [a, o, 10.0], 0.05, 0x9aa2a8);
+    stick(m, f, [a, o, 9.95], [b, o, 9.95], 0.05, 0x9aa2a8);
+  });
+}
+// What carries an elevated platform, seen from the street: the girder along its outer edge, over the face of the deck.
+// 'lattice' is the open riveted truss of the old lines, 'plate' the solid girder of rebuilt stations. Above 6.5 m,
+// clear of traffic; left out where stairs or houses take the edge. In the plate kind the upright strips are stiffeners.
+function underside(m, f, pl, colour, kind) {
+  if (pl.island) return;   // its outer edge is inside the structure
+  const o = f.o1 + 0.07, top = FLOOR - 0.12, bottom = 6.25;   // just proud of the 1.4 m deck box
+  const free = (a0, a1) => !pl.taken.some(([u, v]) => a1 > u && a0 < v);
+  // flat strips facing the street: a truss member is two triangles a side, a fraction of a round bar
+  const strip = (a0, y0, a1, y1, w) => flip(m, f, [[a0, o, y0 - w], [a1, o, y1 - w], [a1, o, y1 + w], [a0, o, y0 + w]], colour);
+  steps(-f.half, f.half, 6, (s, t) => {
+    if (!free(s, t)) return;
+    strip(s, top, t, top, 0.09);
+    strip(s, bottom, t, bottom, 0.09);
+    if (kind === 'plate') {
+      flip(m, f, [[s, o - 0.02, top], [t, o - 0.02, top], [t, o - 0.02, bottom], [s, o - 0.02, bottom]], colour);
+      for (const a of [s, (s + t) / 2]) strip(a, (top + bottom) / 2, a + 0.1, (top + bottom) / 2, (top - bottom) / 2);
+      return;
+    }
+    const d = (t - s) / 4;
+    for (let k = 0; k < 4; k++) strip(s + d * k, k % 2 ? top : bottom, s + d * (k + 1), k % 2 ? bottom : top, 0.07);
+    for (const a of [s, (s + t) / 2]) strip(a, (top + bottom) / 2, a + 0.12, (top + bottom) / 2, (top - bottom) / 2);
+  });
+}
+// colour and kind of that structure for a station
+function structureOf(st) {
+  if (['Belmont', 'Fullerton'].includes(st.name) && st.lines.includes('Red')) return [0x9aa4aa, 'plate'];
+  if (RPM.has(st.name) && st.lines.includes('Red')) return [0xc4c2ba, 'plate'];
+  if (st.name === 'Cermak-McCormick Place') return [0xaab0b4, 'plate'];
+  if (st.lines.includes('Green') || st.lines.includes('Blue')) return [0x9a8458, 'lattice'];   // tan steel of Lake St and Damen
+  return [0x86725c, 'lattice'];
+}
+const RPM = new Set(['Lawrence', 'Argyle', 'Berwyn', 'Bryn Mawr']);
 
 // glazed wind screens along the back of a side platform, in bays with a gap now and then
 function screens(m, f, pl, frame, glass = 0xa8c6d0) {
@@ -814,6 +909,7 @@ function outlying(m, st, n) {
     const local = { ...pl, signs: pl.signs.map((s) => ({ ...s, y: s.y - dy })), flights: pl.flights.map((q) => [...q.slice(0, 5), q[5] - dy, q[6] - dy]) };
     const f = frameOf(local);
     (special ?? BY_TYPE[st.type] ?? BY_TYPE.elevated)(m, f, local, i, line, n);
+    if (st.type === 'elevated' && pl.floor > 6) underside(m, f, local, ...structureOf(st));
     fittings(m, f, local, st.name);
     if (pl.island) steps(-f.half, f.half, 3, (s, t) => {   // the second tactile edge
       const q = [[s, f.o1 - 0.55], [s, f.o1], [t, f.o1], [t, f.o1 - 0.55]].map(([a, o]) => f.P(a, o, FLOOR + 0.03));
@@ -851,6 +947,11 @@ function addOutlying(scene, material, camera) {
     for (const [st, n] of list) outlying(m, st, n);
     if (m.p.length) add_(m);
   } }));
+  jobs.push({ x: -300, z: 800, run: () => {
+    const m = new Soup();
+    for (const st of STATIONS) if (!st.gen) for (const pl of st.platforms) underside(m, frameOf(pl), pl, 0x8c7456, 'lattice');
+    if (m.p.length) add_(m);
+  } });
   jobs.push({ x: 0, z: 5915, run: () => {
     const tube = new Soup();
     iitTube(tube);
