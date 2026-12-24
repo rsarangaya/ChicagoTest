@@ -15,7 +15,7 @@ Ctrl+W in fullscreen still needs a hand check in Chrome or Edge.
 |---|---|---|
 | Camera, player, vehicles, parked cars at junction mouths | MOVE | done; fixing the helicopter against pitched roofs |
 | Static city: props in buildings or roads, flickering surfaces, collision matches what is drawn | WORLD | started |
-| People, traffic, buses, trains | LIFE | started |
+| People, traffic, buses, trains | LIFE | done: overlapping people 2,882 -> 4, cars in vehicles 109 -> 8 in the same samples |
 
 ## After that, in the owner's order
 | Piece | Owner | State |
