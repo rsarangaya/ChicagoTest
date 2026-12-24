@@ -455,7 +455,9 @@ export class City {
           const s = t[o + 2];
           pos.set(t[o] - ox, 0.12, t[o + 1] - oz);
           quat.setFromAxisAngle(UP, t[o + 3] * 6.283);
-          scale.set(s, s * (0.9 + t[o + 3] * 0.3), s);
+          const form = t[o + 3] * 3 | 0; // three shapes from one mesh: spreading, round, upright
+          const w = s * [1, 0.9, 0.74][form], h = s * [0.84, 1, 1.22][form] * (0.92 + ((t[o + 3] * 31) % 1) * 0.16);
+          scale.set(w, h, w);
         }),
       },
       lamps: { m: matrices(l, 3, (o) => { pos.set(l[o] - ox, 0.12, l[o + 1] - oz); quat.setFromAxisAngle(UP, l[o + 2]); scale.set(1, 1, 1); }) },

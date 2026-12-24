@@ -1,6 +1,7 @@
 // Decodes and meshes the city. Also importable from Node (tools/test_collision.mjs):
 // the pure functions are exported and the message handler only installs itself inside a worker.
 import earcut from 'three/src/extras/lib/earcut.js';
+import { parkTrees } from './parks.js';
 import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
 import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey } from './regions.js';
 
@@ -82,6 +83,8 @@ export function decode(buf) {
   });
   // parking lots, appended after everything else (older files end here): per tile, each with the direction of its stall rows
   if (i < u.length) for (const t of tiles) t.lots = list(() => [n(), poly(0.1)]);
+  // what the grass is, for the park trees (tools/parks.py), after the lots
+  if (i < u.length) for (const t of tiles) t.zones = list(() => [n(), poly(0.1)]);
   if (i !== u.length) throw new Error(`map file: read ${i} of ${u.length} words`);
   return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, sig, edges, out }, loop, lLines, farLand, farBuildings };
 }
@@ -1866,6 +1869,13 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
       }
     }
   }
+  // park trees: after everything else, so nothing generated crowds a mapped tree, a bench or a sign
+  for (let i = 0; i < spots?.length; i += 2) occupy(spots[i], spots[i + 1], 2);
+  parkTrees(t, city, {
+    grass, park: park || parkland(t, city), around, vacant, onBorder,
+    inside: (polys) => insideOf(nearPolys(polys, t, 8), t.z0 - 8, t.z1 + 8),
+    add: (x, z, scale, spin) => { trees.push(x, z, scale, spin); occupy(x, z, 0.8); },
+  });
   return { trees: new Float32Array(trees), lamps: new Float32Array(lamps), cans: new Float32Array(cans), benches: new Float32Array(benches) };
 }
 

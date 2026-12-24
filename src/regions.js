@@ -41,6 +41,7 @@ export function regionFromData(buffer, extra, rx, rz) {
     n.buildings = t.buildings.map((b) => ({ ...b, ring: moved(b.ring, ox, oz) }));
     n.layers = t.layers.map((l) => l.map((p) => p.map((r) => moved(r, ox, oz))));
     n.lots = (t.lots ?? []).map(([bearing, p]) => [bearing, p.map((r) => moved(r, ox, oz))]);
+    n.zones = t.zones?.map(([kind, p]) => [kind, p.map((r) => moved(r, ox, oz))]);
     n.shore = t.shore.map((r) => moved(r, ox, oz));
     n.rails = t.rails.map((r) => moved(r, ox, oz));
     n.trees = Array.from(t.trees, (v, i) => v + (i & 1 ? oz : ox));

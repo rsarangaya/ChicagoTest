@@ -231,6 +231,10 @@ ring count, then per ring point count and delta pairs in 0.1 m). `bearing` = dir
 stall rows run along it. Lots are cut out of pavement (not out of parks or water) and hold no trees. The reader must accept files with and without the section
 (today `src/city.worker.js` throws if words are left over). WORLD draws them as asphalt with stall lines in the shader; they are walkable ground at pavement height.
 
+**Park trees and building heights (MAP, two calls to add in `tools/region.py`; see the docstrings).** `tools/parks.py` appends a section after the lots: per tile
+`count`, then `kind` (1 no trees, 2 wood, 3 cemetery, 4 golf course, 5 park), `polygon`. `src/parks.js` generates the trees from it in the worker; files without
+it still get trees in open parkland, but also on pitches and fairways. `tools/heights.py` gives surveyed storeys to the few buildings with no height or floors.
+
 ### Phase 4c interfaces (MAP proposal; LIFE code against this). New data is being built in a scratch folder until merged.
 - **`src/cta.js`** keeps `STATIONS` and `LINES`; `pts` stays flat `[x,z,..]`, so today's code keeps working. New fields:
   - `LINES[j].y`: one number per point of `pts`: rail-top height in metres (car floor = y + 1.0). Downtown elevated is 6.6 (floor 7.6, as now), street level 0.3,
