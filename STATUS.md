@@ -16,7 +16,10 @@ trees through facades 2,491 -> 0; walls you could walk through 6,818 -> 2; porch
 Left: rotor tips can graze pitched roofs, hands and feet can poke into walls in a jump or slide, and 4,776 buildings stand in roads in the map data (fixed with the CTA map build).
 
 ## Now: all eight CTA lines
-MAP works in a separate worktree: data for 136 stations is built; trains on all lines, parking lots and neighbourhood names are being put into the game.
+Done in a separate worktree: trains ride end to end in all 14 directions, 136 stations, subway tunnels, parking lots, neighbourhood names, startup unchanged.
+**Not released:** stations outside downtown need another pass. Mapped station buildings are drawn as shops around platforms (95th, Howard, Conservatory, IIT, 54th/Cermak),
+some station houses are blank boxes, and the well-known ones must be compared with photos.
+Known limits: no Evanston stations on Purple, underground stations stay shut, buildings standing in roads are not fixed yet.
 
 ## After that, in the owner's order
 | Piece | Owner | State |
