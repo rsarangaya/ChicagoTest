@@ -32,7 +32,7 @@ async function tryWebGPU(canvas, allowSoftware) {
   if (!adapter) return null;
   const fallback = adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter;
   if (fallback && !allowSoftware) return null;
-  const renderer = new WebGPURenderer({ canvas, antialias: true, powerPreference: PREF });
+  const renderer = new WebGPURenderer({ canvas, antialias: true, powerPreference: PREF, reversedDepthBuffer: true });
   renderer._getFallback = null; // we do the WebGL2 fallback ourselves, with the right attributes
   await renderer.init();
   return { renderer, canvas, backend: 'WebGPU', gpu: adapterName(adapter) };
@@ -41,7 +41,7 @@ async function tryWebGPU(canvas, allowSoftware) {
 async function webgl(canvas) {
   const context = canvas.getContext('webgl2', { powerPreference: PREF, antialias: true, alpha: true, depth: true, stencil: false });
   if (!context) throw new Error('This browser has neither WebGPU nor WebGL2.');
-  const renderer = new WebGPURenderer({ canvas, context, forceWebGL: true, antialias: true, powerPreference: PREF });
+  const renderer = new WebGPURenderer({ canvas, context, forceWebGL: true, antialias: true, powerPreference: PREF, reversedDepthBuffer: true });
   await renderer.init();
   return { renderer, canvas, backend: 'WebGL2', gpu: glName(context) };
 }

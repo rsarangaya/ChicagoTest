@@ -145,6 +145,7 @@ export class Collision {
     for (let i = t.wStart[c], end = t.wStart[c + 1]; i < end; i++) {
       const o = t.wItems[i] * 6;
       const ax = W[o], az = W[o + 1], ex = W[o + 2] - ax, ez = W[o + 3] - az;
+      if (ex * ex + ez * ez < 0.15) continue; // trunks and posts never stop the camera
       const det = dx * ez - dz * ex;
       if (det > -1e-9 && det < 1e-9) continue;
       const d = ((ax - ox) * ez - (az - oz) * ex) / det;

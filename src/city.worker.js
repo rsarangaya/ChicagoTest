@@ -168,6 +168,11 @@ export class ColBuilder {
   constructor() { this.f = []; this.w = []; }
   tri(ax, ay, az, bx, by, bz, cx, cy, cz) { this.f.push(ax, ay, az, bx, by, bz, cx, cy, cz); }
   wall(x0, z0, x1, z1, y0, y1) { this.w.push(x0, z0, x1, z1, y0, y1); }
+  // a trunk or post: a small square you cannot walk through (Collision.ray looks past walls this short)
+  post(x, z, half, y1) {
+    this.wall(x - half, z - half, x + half, z - half, 0, y1); this.wall(x + half, z - half, x + half, z + half, 0, y1);
+    this.wall(x + half, z + half, x - half, z + half, 0, y1); this.wall(x - half, z + half, x - half, z - half, 0, y1);
+  }
   // kind per floor triangle: 1 walkable (facing up), 0 ceiling (ray only)
   build(kinds) {
     const tris = new Float32Array(this.f), walls = new Float32Array(this.w);
@@ -263,6 +268,103 @@ function concat(rings) {
 // an edge lying along a tile line is a cut, not a real kerb, shore or railing
 const onGrid = (v) => Math.abs(v - Math.round(v / 256) * 256) < 0.15;
 const onBorder = (ax, az, bx, bz) => (Math.abs(ax - bx) < 0.05 && onGrid(ax)) || (Math.abs(az - bz) < 0.05 && onGrid(az));
+
+// ---------------------------------------------------------------- what stands around a tile
+// point-in-polygons with the edges bucketed in 8 m strips, so thousands of tests stay cheap
+function insideOf(polys) {
+  const strips = new Map();
+  polys.forEach((p, id) => {
+    for (const r of p) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const z0 = Math.min(r[i + 1], r[j + 1]), z1 = Math.max(r[i + 1], r[j + 1]);
+      for (let k = Math.floor(z0 / 8); k <= Math.floor(z1 / 8); k++) {
+        let list = strips.get(k);
+        if (!list) strips.set(k, list = []);
+        list.push(id, r[i], r[i + 1], r[j], r[j + 1]);
+      }
+    }
+  });
+  return (x, z) => {
+    const L = strips.get(Math.floor(z / 8));
+    if (!L) return false;
+    // polygons are listed one after another: parity per polygon
+    let c = false, id = L[0];
+    for (let o = 0; o < L.length; o += 5) {
+      if (L[o] !== id) { if (c) return true; id = L[o]; }
+      if ((L[o + 2] > z) !== (L[o + 4] > z) && x < (L[o + 3] - L[o + 1]) * (z - L[o + 2]) / (L[o + 4] - L[o + 2]) + L[o + 1]) c = !c;
+    }
+    return c;
+  };
+}
+// how far from (x, z) along the unit vector (nx, nz) the outermost wall of the ring stands, or -Infinity
+function wallAt(r, x, z, nx, nz) {
+  let best = -Infinity;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const ax = r[j] - x, az = r[j + 1] - z, bx = r[i] - x, bz = r[i + 1] - z;
+    const sa = ax * -nz + az * nx, sb = bx * -nz + bz * nx;
+    if ((sa > 0) === (sb > 0)) continue;
+    const k = sa / (sa - sb);
+    best = Math.max(best, (ax + (bx - ax) * k) * nx + (az + (bz - az) * k) * nz);
+  }
+  return best;
+}
+function ringDistance(r, x, z) {
+  let best = Infinity;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const ax = r[j], az = r[j + 1], dx = r[i] - ax, dz = r[i + 1] - az, l2 = dx * dx + dz * dz;
+    let t = l2 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = x - ax - dx * t, ez = z - az - dz * t;
+    best = Math.min(best, ex * ex + ez * ez);
+  }
+  return Math.sqrt(best);
+}
+const near = new WeakMap();
+/** Buildings and roads on and just around tile t, so nothing generated is put into them. */
+function surroundings(t, city) {
+  let s = near.get(t);
+  if (s) return s;
+  const x0 = (t.x0 ?? -Infinity) - 24, z0 = (t.z0 ?? -Infinity) - 24, x1 = (t.x1 ?? Infinity) + 24, z1 = (t.z1 ?? Infinity) + 24;
+  const cells = new Map(), roads = [];
+  for (const o of city.tiles) {
+    if (o.x0 > x1 || o.x1 < x0 || o.z0 > z1 || o.z1 < z0) continue;
+    roads.push(...o.layers[0]);
+    for (const b of o.buildings) {
+      let ax = Infinity, az = Infinity, bx = -Infinity, bz = -Infinity;
+      for (let i = 0; i < b.ring.length; i += 2) {
+        ax = Math.min(ax, b.ring[i]); bx = Math.max(bx, b.ring[i]); az = Math.min(az, b.ring[i + 1]); bz = Math.max(bz, b.ring[i + 1]);
+      }
+      if (ax > x1 || bx < x0 || az > z1 || bz < z0) continue;
+      for (let cz = Math.floor((az - 4) / 16); cz <= Math.floor((bz + 4) / 16); cz++) {
+        for (let cx = Math.floor((ax - 4) / 16); cx <= Math.floor((bx + 4) / 16); cx++) {
+          const k = cx * 65536 + cz;
+          let list = cells.get(k);
+          if (!list) cells.set(k, list = []);
+          list.push(b);
+        }
+      }
+    }
+  }
+  const at = (x, z) => cells.get(Math.floor(x / 16) * 65536 + Math.floor(z / 16)) || [];
+  s = {
+    road: insideOf(roads),
+    // a building other than own that fills (x, y, z)
+    filled: (x, z, y, own) => at(x, z).some((b) => b !== own && b.lo < y && b.hi > y && inRing(b.ring, x, z)),
+    // distance to the nearest facade between heights 2.5 and 4, up to 4 m; 0 inside
+    clear: (x, z) => {
+      let d = 4;
+      for (const b of at(x, z)) {
+        if (b.hi <= 1 || b.lo >= 4) continue;
+        if (inRing(b.ring, x, z)) return 0;
+        d = Math.min(d, ringDistance(b.ring, x, z));
+      }
+      return d;
+    },
+    // under something that starts overhead (the L deck) within r
+    deck: (x, z, r) => at(x, z).some((b) => b.lo >= 3.9 && b.lo < 7 && (inRing(b.ring, x, z) || ringDistance(b.ring, x, z) < r)),
+  };
+  near.set(t, s);
+  return s;
+}
 
 // ---------------------------------------------------------------- buildings
 function building(m, col, b, rnd, details) {
@@ -458,60 +560,94 @@ function house(m, col, b, rnd, simple, city, poles, t) {
       face(m, [b.ring[i * 2], b.hi, b.ring[i * 2 + 1]], [b.ring[j * 2], b.hi, b.ring[j * 2 + 1]], [f.cx, b.hi + rise, f.cz],
         [f.cx, b.hi - 4, f.cz], shingle[0], shingle[1], shingle[2], S.roof, col);
     }
-  } else m.flat(b.ring, null, b.hi, 1, 92 + rnd() * 30, 88 + rnd() * 30, 86 + rnd() * 28, S.roof, col);
+  } else m.flat(b.ring, null, roofY(b), 1, 92 + rnd() * 30, 88 + rnd() * 30, 86 + rnd() * 28, S.roof, col);
   if (simple || b.lo > 0.5) return;
+  const around = surroundings(t, city);
+  // true if the strip out to `reach` from the wall point (x, z) towards (dx, dz), `half` wide, is free
+  const room = (x, z, dx, dz, reach, half, y) => {
+    for (const out of [0.25, reach / 2, reach]) {
+      for (const k of [-1, 0, 1]) {
+        const qx = x + dx * out - dz * k * half, qz = z + dz * out + dx * k * half;
+        if (around.filled(qx, qz, y, b) || around.road(qx, qz)) return false;
+      }
+    }
+    return true;
+  };
   const [sx, sz] = streetSide(city, f.cx, f.cz);
   // the side of the box that faces the street
   const along = sx * f.ux + sz * f.uz, across = -sx * f.uz + sz * f.ux;
   const end = Math.abs(along) >= Math.abs(across);
   const nx = end ? f.ux * Math.sign(along) : -f.uz * Math.sign(across), nz = end ? f.uz * Math.sign(along) : f.ux * Math.sign(across);
-  const depth = end ? f.hl : f.hw, width = end ? f.hw : f.hl, px = -nz, pz = nx;
-  const at = (out, side) => [f.cx + nx * (depth + out) + px * side, f.cz + nz * (depth + out) + pz * side];
+  const width = end ? f.hw : f.hl, px = -nz, pz = nx;
+  // the footprint is not its box: doors and porches go on a stretch of wall that is really there and straight
+  const facade = (dir, side, half) => {
+    const d = [-half, 0, half].map((k) => wallAt(b.ring, f.cx + px * (side + k), f.cz + pz * (side + k), nx * dir, nz * dir));
+    const lo = Math.min(...d), hi = Math.max(...d);
+    return lo > 0 && hi - lo < 0.12 ? hi : null;
+  };
   if (garage) {
     // overhead door on the alley side
-    const w = Math.min(2.4, width - 0.3);
+    const w = Math.min(2.4, width - 0.3), depth = facade(-1, 0, w);
+    if (depth === null) return;
     const [ax, az] = [f.cx - nx * (depth + 0.04) - px * w, f.cz - nz * (depth + 0.04) - pz * w];
     const [bx, bz] = [f.cx - nx * (depth + 0.04) + px * w, f.cz - nz * (depth + 0.04) + pz * w];
     m.wall(ax, az, bx, bz, 0.15, Math.min(2.4, b.hi - 0.3), 0, 0, 0, 0, 205, 200, 190, S.paint);
     m.wall(bx, bz, ax, az, 0.15, Math.min(2.4, b.hi - 0.3), 0, 0, 0, 0, 205, 200, 190, S.paint);
     return;
   }
-  if (!pitch) {
+  if (!pitch && facade(1, 0, width - 0.05) !== null) {
     // limestone coping, taller across the front
     for (const [out, y1] of [[0.12, b.hi + 0.55]]) {
-      const [cx, cz] = at(out - 0.2, 0);
+      const front = facade(1, 0, width - 0.05), cx = f.cx + nx * (front + out - 0.2), cz = f.cz + nz * (front + out - 0.2);
       m.box(cx, cz, b.hi - 0.15, y1, width + 0.08, 0.2, px, pz, 196, 188, 172, S.plain, null, false);
     }
   }
   // stoop: steps up to the front door, off centre
-  const side = (rnd() < 0.5 ? -1 : 1) * Math.max(0, width - 1.3) * 0.7;
+  let side = (rnd() < 0.5 ? -1 : 1) * Math.max(0, width - 1.3) * 0.7;
+  let depth = facade(1, side, 0.8);
+  if (depth === null) depth = facade(1, side = 0, 0.8);
+  const door = depth !== null, back = facade(-1, 0, Math.min(2, width - 0.2));
+  if (!door) depth = end ? f.hl : f.hw;
+  const at = (out, along_) => [f.cx + nx * (depth + out) + px * along_, f.cz + nz * (depth + out) + pz * along_];
   const stoop = [168, 160, 148];
-  for (let k = 0; k < 3; k++) {
+  const [wx, wz] = at(0, side);
+  const open = door && room(wx, wz, nx, nz, 1.35, 0.8, 0.5);
+  for (let k = 0; k < (open ? 3 : 0); k++) {
     const [cx, cz] = at((3 - k) * 0.42 - 0.2, side);
+    AUDIT.list?.push({ type: 'stoop', own: b, x: cx, z: cz, hx: 0.8, hz: 0.22, ux: px, uz: pz, y0: 0, y1: 0.3 * (k + 1) });
     m.box(cx, cz, 0, 0.3 * (k + 1), 0.8, 0.22, px, pz, stoop[0], stoop[1], stoop[2], S.plain, col, false);
   }
   const [dx0, dz0] = at(0.04, side - 0.55), [dx1, dz1] = at(0.04, side + 0.55);
-  m.wall(dx1, dz1, dx0, dz0, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
-  m.wall(dx0, dz0, dx1, dz1, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
+  if (door) {
+    m.wall(dx1, dz1, dx0, dz0, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
+    m.wall(dx0, dz0, dx1, dz1, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
+  }
   if (h < 6.6 && rnd() < 0.5) {
     // bungalow porch roof on two posts
     const [cx, cz] = at(0.8, side * 0.4), w = Math.min(width - 0.2, 2.6);
-    m.box(cx, cz, 3.15, 3.35, w, 0.85, px, pz, shingle[0], shingle[1], shingle[2], S.plain, col, true);
-    for (const k of [-1, 1]) m.box(cx + px * k * (w - 0.15) + nx * 0.7, cz + pz * k * (w - 0.15) + nz * 0.7, 0, 3.15, 0.08, 0.08, px, pz, 214, 208, 196, S.wood, col, false);
-  } else if (!pitch && h > 6) {
+    const [ex, ez] = at(0, side * 0.4);
+    if (door && room(ex, ez, nx, nz, 1.7, w, 3.25)) {
+      AUDIT.list?.push({ type: 'porch', own: b, x: cx, z: cz, hx: w, hz: 0.85, ux: px, uz: pz, y0: 3.15, y1: 3.35 });
+      m.box(cx, cz, 3.15, 3.35, w, 0.85, px, pz, shingle[0], shingle[1], shingle[2], S.plain, col, true);
+      for (const k of [-1, 1]) m.box(cx + px * k * (w - 0.15) + nx * 0.7, cz + pz * k * (w - 0.15) + nz * 0.7, 0, 3.15, 0.08, 0.08, px, pz, 214, 208, 196, S.wood, col, false);
+    }
+  } else if (!pitch && h > 6 && back !== null && room(f.cx - nx * back, f.cz - nz * back, -nx, -nz, 1.65, Math.min(2, width - 0.2), 3.02)) {
     // wooden back porches of a flat building
     const w = Math.min(2, width - 0.2);
     for (let y = 3; y < b.hi - 1; y += 3) {
-      const cx = f.cx - nx * (depth + 0.8), cz = f.cz - nz * (depth + 0.8);
+      const cx = f.cx - nx * (back + 0.8), cz = f.cz - nz * (back + 0.8);
+      AUDIT.list?.push({ type: 'back porch', own: b, x: cx, z: cz, hx: w, hz: 0.8, ux: px, uz: pz, y0: y, y1: y + 0.14 });
       m.box(cx, cz, y, y + 0.14, w, 0.8, px, pz, 122, 100, 76, S.wood, col, true);
       m.box(cx - nx * 0.75, cz - nz * 0.75, y + 0.9, y + 1.0, w, 0.05, px, pz, 122, 100, 76, S.wood, null, false);
     }
-    for (const k of [-1, 1]) m.box(f.cx - nx * (depth + 1.5) + px * k * w, f.cz - nz * (depth + 1.5) + pz * k * w, 0, b.hi - 1, 0.09, 0.09, px, pz, 110, 90, 68, S.wood, col, false);
+    for (const k of [-1, 1]) m.box(f.cx - nx * (back + 1.5) + px * k * w, f.cz - nz * (back + 1.5) + pz * k * w, 0, b.hi - 1, 0.09, 0.09, px, pz, 110, 90, 68, S.wood, col, false);
   }
   // a wooden utility pole behind the house, one per stretch of alley
-  const qx = f.cx - nx * (depth + 2.6) + px * width, qz = f.cz - nz * (depth + 2.6) + pz * width;
+  const rear = (end ? f.hl : f.hw) + 2.6;
+  const qx = f.cx - nx * rear + px * width, qz = f.cz - nz * rear + pz * width;
   if (poles.some(([x, z]) => Math.abs(x - qx) < 30 && Math.abs(z - qz) < 30)) return;
-  if (t.buildings.some((o) => inRing(o.ring, qx, qz))) return;
+  if (around.road(qx, qz) || [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]].some(([x, z]) => around.filled(qx + x, qz + z, 2, null))) return;
+  AUDIT.list?.push({ type: 'pole', own: null, x: qx, z: qz, hx: 0.13, hz: 0.13, ux: px, uz: pz, y0: 0, y1: 9.2 });
   m.box(qx, qz, 0, 9.2, 0.13, 0.13, px, pz, 96, 74, 54, S.wood, col, false);
   m.box(qx, qz, 8.6, 8.74, 0.9, 0.06, nx, nz, 96, 74, 54, S.wood, null, true);
   // wires to the previous pole down the same alley
@@ -528,7 +664,7 @@ function house(m, col, b, rnd, simple, city, poles, t) {
 function industrial(m, col, b, rnd, simple, city) {
   walls(m, col, b, S.industrial);
   const grey = 120 + rnd() * 60;
-  m.flat(b.ring, null, b.hi, 1, grey, grey - 2, grey - 6, S.roof, col);
+  m.flat(b.ring, null, roofY(b), 1, grey, grey - 2, grey - 6, S.roof, col);
   if (simple) return;
   const f = footprint(b.ring);
   if (f.area < 300) return;
@@ -590,11 +726,16 @@ function pieces(line, max, fn) {
 }
 
 const NO_COL = { wall() {}, tri() {} };
+/** tools/audit_city.mjs sets .list to collect what the worker itself adds around buildings. */
+export const AUDIT = { list: null };
 // the same building looks the same wherever and whenever it is meshed
 const seedOf = (b) => Math.imul(Math.round(b.ring[0] * 10), 73856093) ^ Math.imul(Math.round(b.ring[1] * 10), 19349663) ^ Math.round(b.hi * 10);
 
+// up to 9 cm under the eave, fixed by the footprint
+const roofY = (b) => b.hi - ((seedOf(b) >>> 3) % 16) * 0.006;
+
 /** simple: shell only (no roof detail, kerbs, garages or collision). ox, oz: origin of the returned positions. */
-export function meshTile(t, city, { simple = false, ox = 0, oz = 0 } = {}) {
+export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = null } = {}) {
   const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
   const poles = [];
   for (const b of t.buildings) {
@@ -652,6 +793,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0 } = {}) {
       col.wall(ax, az, bx, bz, UNDER_Y, 1.12);
     });
   }
+  if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }
 
@@ -1146,17 +1288,41 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
 }
 
 // ---------------------------------------------------------------- street lamps and trees
-export function placeProps(t, city, roads) {
+/** posts: [x, z] of things already standing (signals, utility poles). */
+export function placeProps(t, city, roads, posts = []) {
   const trees = [];
   const seed = Math.imul(t.x0 | 0, 83492791) ^ Math.imul(t.z0 | 0, 2971215073);
   const rnd = rand(seed);
-  for (let i = 0; i < t.trees.length; i += 2) trees.push(t.trees[i], t.trees[i + 1], 0.75 + rnd() * 0.55, rnd());
   const lamps = [];
   const ti = t.tz * city.NX + t.tx;
-  const road = t.layers[0], walk = [...t.layers[1], ...t.layers[2]];
+  const around = surroundings(t, city), walk = insideOf([...t.layers[1], ...t.layers[2]]);
+  // what already stands, by 4 m cell, so nothing shares a spot
+  const taken = new Map();
+  const occupy = (x, z, r) => {
+    const k = Math.floor(x / 4) * 65536 + Math.floor(z / 4);
+    let list = taken.get(k);
+    if (!list) taken.set(k, list = []);
+    list.push(x, z, r);
+  };
+  const vacant = (x, z, r) => {
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+      const L = taken.get((Math.floor(x / 4) + dx) * 65536 + Math.floor(z / 4) + dz);
+      if (L) for (let i = 0; i < L.length; i += 3) if (Math.hypot(L[i] - x, L[i + 1] - z) < r + L[i + 2]) return false;
+    }
+    return true;
+  };
+  for (const [x, z] of posts) occupy(x, z, 0.4);
+  // a tree shrinks until its crown clears the facades, or is left out
+  const tree = (x, z, scale, spin) => {
+    if (around.road(x, z) || !vacant(x, z, 0.8)) return;
+    scale = Math.min(scale, around.clear(x, z) / (1.9 * 0.75));
+    if (scale < 0.45 || around.deck(x, z, 1.9 * scale)) return;
+    trees.push(x, z, scale, spin);
+    occupy(x, z, 0.8);
+  };
   let houses = 0;
   for (const b of t.buildings) if (b.style === HOUSE) houses++;
-  const free = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1 && !inPolys(road, x, z) && inPolys(walk, x, z);
+  const free = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1 && !around.road(x, z) && walk(x, z);
   for (const i of roads.edgeTiles[ti]) {
     const e = city.graph.edges[i];
     if (e.cls === 0 && e.oneway) continue;
@@ -1166,17 +1332,23 @@ export function placeProps(t, city, roads) {
       const [x, z, dx, dz] = sample(e.pts, s);
       const off = e.w / 2 + 0.7, px = -dz * side, pz = dx * side;
       const lx = x + px * off, lz = z + pz * off;
-      // lamps stand on pavement, never on another road
-      if (!free(lx, lz)) continue;
+      // lamps stand on pavement, never on another road, in a wall or through the L
+      if (!free(lx, lz) || !vacant(lx, lz, 0.4) || around.filled(lx, lz, 1, null) || around.filled(lx - px * 1.45, lz - pz * 1.45, 6.25, null)) continue;
+      if (around.deck(lx, lz, 0.2) || around.deck(lx - px * 1.45, lz - pz * 1.45, 0.3)) continue;
       lamps.push(lx, lz, Math.atan2(px, pz)); // arm points back to the road
+      occupy(lx, lz, 0.4);
     }
-    // parkway trees along residential streets
-    if (houses < 25 || e.cls < 4) continue;
+  }
+  for (let i = 0; i < t.trees.length; i += 2) tree(t.trees[i], t.trees[i + 1], 0.75 + rnd() * 0.55, rnd());
+  // parkway trees along residential streets
+  if (houses >= 25) for (const i of roads.edgeTiles[ti]) {
+    const e = city.graph.edges[i];
+    if (e.cls < 4) continue;
     for (let s = roads.trim(e, 0, i) + 6; s < e.len - roads.trim(e, 1, i) - 4; s += 11) {
       const [x, z, dx, dz] = sample(e.pts, s);
       for (const k of [-1, 1]) {
         const off = e.w / 2 + 1.3, tx = x - dz * k * off + dx * (rnd() - 0.5) * 3, tz = z + dx * k * off + dz * (rnd() - 0.5) * 3;
-        if (rnd() < 0.75 && free(tx, tz) && !t.buildings.some((b) => inRing(b.ring, tx, tz))) trees.push(tx, tz, 0.8 + rnd() * 0.5, rnd());
+        if (rnd() < 0.75 && free(tx, tz)) tree(tx, tz, 0.8 + rnd() * 0.5, rnd());
       }
     }
   }

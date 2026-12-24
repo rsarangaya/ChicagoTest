@@ -23,12 +23,42 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
 const COLORS = [0xd8432f, 0x2f6fd8, 0xf2b632, 0x2fa37a, 0xe8e4da, 0x5b4a9e, 0x333842];
 
-// hull circles along the length: offsets from the middle (positive = forward) and radius
+// hull circles covering the drawn body: [offset forward of the middle, offset to the right, radius]
 const HULL = {
-  car: { off: [1.42, 0, -1.42], r: 0.93, y0: 0.45, y1: 1.3 },
-  boat: { off: [2.0, 0.1, -1.8], r: 1.12, y0: 0, y1: 2 },
-  heli: { off: [0.4, -3.4], r: 1.7, y0: 0.25, y1: 2.9 },
+  car: { c: [[1.42, 0, 0.93], [0, 0, 0.93], [-1.42, 0, 0.93], [1.82, 0.5, 0.5], [1.82, -0.5, 0.5], [-1.82, 0.5, 0.5], [-1.82, -0.5, 0.5],
+    [0.71, 0.47, 0.52], [0.71, -0.47, 0.52], [-0.71, 0.47, 0.52], [-0.71, -0.47, 0.52]], y0: 0.45, y1: 1.3 },
+  boat: { c: [[2.65, 0, 0.6], [1.9, 0, 0.95], [0.95, 0, 1.2], [0.1, 0, 1.2], [-0.75, 0, 1.2], [-1.55, 0, 1.2], [-2.15, 0, 1.12]], y0: 0, y1: 2 },
+  heli: { c: [[0.4, 0, 1.7], [-3.4, 0, 1.7]], y0: 0.25, y1: 2.9 },
 };
+const ROTOR = 4.75; // blades, clear of walls while they turn
+
+// ---------------------------------------------------------------- trunks and posts the city draws but collision leaves out
+const tileKeys = new Map();
+function scan(m, x0, z0, x, z, reach, radius, fn) {
+  for (let o = 0; m && o < m.length; o += 16) {
+    const dx = m[o + 12] + x0 - x;
+    if (dx > reach || dx < -reach) continue;
+    const dz = m[o + 14] + z0 - z;
+    if (dz > reach || dz < -reach) continue;
+    fn(x + dx, z + dz, radius || 0.22 * Math.hypot(m[o], m[o + 2]), m, o, !radius);
+  }
+}
+/** fn(x, z, radius, matrices, offset, isTree) for every tree, lamp post and signal near (x, z). No allocation. */
+export function forProps(city, x, z, reach, fn) {
+  if (!city?.tiles) return;
+  for (let tx = Math.floor((x - reach) / 512); tx <= Math.floor((x + reach) / 512); tx++) {
+    for (let tz = Math.floor((z - reach) / 512); tz <= Math.floor((z + reach) / 512); tz++) {
+      const n = tx * 100003 + tz;
+      let key = tileKeys.get(n);
+      if (!key) tileKeys.set(n, key = `${tx}_${tz}`);
+      const t = city.tiles.get(key), p = t?.props;
+      if (!p) continue;
+      scan(p.trees?.m, t.x0, t.z0, x, z, reach, 0, fn);
+      scan(p.lamps?.m, t.x0, t.z0, x, z, reach, 0.13, fn);
+      scan(p.signals?.m, t.x0, t.z0, x, z, reach, 0.12, fn);
+    }
+  }
+}
 
 class Vehicle {
   constructor(type, x, y, z, yaw, color) {
@@ -367,9 +397,9 @@ export class Vehicles {
 
   _boatFits(x, z, yaw) {
     const h = HULL.boat, q = this.tmp, fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-    for (const o of h.off) {
-      q.set(x + fx * o, WATER_Y, z + fz * o);
-      if (!this._isWater(q.x, q.z) || this.game.col.push(q, h.r + 0.2, -5, -3)) return false;
+    for (const [o, side, r] of h.c) {
+      q.set(x + fx * o - fz * side, WATER_Y, z + fz * o + fx * side);
+      if (!this._isWater(q.x, q.z) || this.game.col.push(q, r + 0.2, -5, -3)) return false;
     }
     return true;
   }
@@ -456,9 +486,10 @@ export class Vehicles {
     }
   }
 
-  // cars parked along the side streets around the player, taken from whatever roads are loaded
+  // Cars parked along the side streets around the player, taken from whatever roads are loaded: mid-block, at the
+  // kerb, and only where the street leaves the moving traffic its lane.
   _parkCars() {
-    const edges = this.game.city?.graph?.edges, col = this.game.col, me = this.game.player.pos;
+    const edges = this.game.city?.graph?.edges, col = this.game.col, me = this.game.player.pos, traffic = this.game.traffic;
     if (!edges?.length || !col) return;
     let have = 0;
     for (let i = 0; i < this.list.length; i++) {
@@ -468,32 +499,72 @@ export class Vehicles {
     if (have >= CARS_NEAR) return;
     for (let k = 0; k < 600; k++) {
       if (this.edgeI >= edges.length) { this.edgeI = 0; return; }
-      const e = edges[this.edgeI++];
-      if (!e || e.cls < 4) continue;
-      const p = e.pts, i = Math.max(0, ((p.length / 4) | 0) * 2 - 2);
-      const mx = (p[i] + p[i + 2]) / 2, mz = (p[i + 1] + p[i + 3]) / 2;
-      const d = Math.hypot(mx - me.x, mz - me.z);
+      const id = this.edgeI++, e = edges[id];
+      // 10 m clear of both ends; residential streets wide enough for it are lined by traffic.js itself
+      if (!e || e.cls < 4 || (traffic?.parked && (e.cls === 5 || e.cls === 6) && e.w >= 8)) continue;
+      const p = e.pts;
+      if (Math.abs(p[0] - me.x) > 200 + (e.len ?? 400) || Math.abs(p[1] - me.z) > 200 + (e.len ?? 400)) continue;
+      let len = 0;
+      for (let i = 0; i + 3 < p.length; i += 2) len += Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
+      if (!(len >= 25)) continue;
+      let i = 0, s = len / 2;
+      for (; i + 5 < p.length; i += 2) {
+        const l = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
+        if (s <= l) break;
+        s -= l;
+      }
+      const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l = Math.hypot(dx, dz);
+      if (!(l > 0.5)) continue;
+      const mx = p[i] + dx / l * s, mz = p[i + 1] + dz / l * s, d = Math.hypot(mx - me.x, mz - me.z);
       if (d > 200 || d < 9) continue;
       // the same streets have cars every time you come back
       if (((Math.imul(Math.round(mx), 73856093) ^ Math.imul(Math.round(mz), 19349663)) >>> 4) % 3 === 0 && d > 60) continue;
-      const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l = Math.hypot(dx, dz);
-      if (!(l > 6)) continue;
-      const off = Math.max(0, (e.w || 9) / 2 - 1.15);
-      if (this._park(mx - dz / l * off, mz + dx / l * off, Math.atan2(-dx, -dz))) return;
+      const w = e.w || 9, off = w / 2 - 1.1;
+      const lane = traffic?.laneOffset ? traffic.laneOffset(id * 2, 1) : e.oneway ? (w >= 9 ? w / 4 : 0) : w >= 13 ? w * 0.375 : w / 4;
+      if (off - 0.93 < lane + 0.9) continue;
+      if (this._park(mx - dz / l * off, mz + dx / l * off, Math.atan2(-dx, -dz), e)) return;
     }
   }
 
-  _park(x, z, yaw) {
+  // whether another road's surface reaches (x, z): a junction mouth
+  _inOtherRoad(x, z, own) {
+    const edges = this.game.city.graph.edges;
+    for (let n = 0; n < edges.length; n++) {
+      const e = edges[n];
+      if (!e || e === own) continue;
+      const p = e.pts, far = (e.len ?? 500) + 20;
+      if (Math.abs(p[0] - x) > far || Math.abs(p[1] - z) > far) continue;
+      for (let i = 0; i + 3 < p.length; i += 2) {
+        const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], t = clamp(((x - p[i]) * dx + (z - p[i + 1]) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+        if (Math.hypot(x - p[i] - dx * t, z - p[i + 1] - dz * t) < e.w / 2 + 0.05) return true;
+      }
+    }
+    return false;
+  }
+
+  _park(x, z, yaw, edge) {
     const col = this.game.col;
     if (!groundReady(this.game, x, z) || !playable(this.game.city, x, z)) return false;
     for (let i = 0; i < this.list.length; i++) if (Math.hypot(this.list[i].pos.x - x, this.list[i].pos.z - z) < 20) return false;
     const y = col.floor(x, z, 1);
-    if (!(y > -0.5)) return false;
+    if (!(y > -0.5) || y > 0.05) return false;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-    for (const o of HULL.car.off) {
-      this.tmp.set(x + fx * o, y, z + fz * o);
-      if (col.push(this.tmp, HULL.car.r, y + 0.5, y + 1.3)) return false;
+    for (const [o, side, r] of HULL.car.c) {
+      this.tmp.set(x + fx * o - fz * side, y, z + fz * o + fx * side);
+      if (col.push(this.tmp, r + 0.05, y + 0.5, y + 1.3)) return false;
     }
+    // every corner on the roadway, none of them in a crossing road
+    for (let k = 0; k < 6; k++) {
+      const along = k < 2 ? 2.3 : k < 4 ? -2.3 : 0, side = k & 1 ? 0.97 : -0.97;
+      const px = x + fx * along - fz * side, pz = z + fz * along + fx * side;
+      if (col.floor(px, pz, 0.6) > 0.05 || (edge && this._inOtherRoad(px, pz, edge))) return false;
+    }
+    this.parkX = x; this.parkZ = z; this.parkFx = fx; this.parkFz = fz; this.parkHit = false;
+    forProps(this.game.city, x, z, 3, this._parkProp ??= (px, pz, r) => {
+      const dx = px - this.parkX, dz = pz - this.parkZ;
+      if (Math.abs(dx * this.parkFx + dz * this.parkFz) < 2.35 + r && Math.abs(dz * this.parkFx - dx * this.parkFz) < 1.05 + r) this.parkHit = true;
+    });
+    if (this.parkHit) return false;
     const v = this.spawn('car', x, z, yaw, COLORS[(Math.abs(Math.round(x + z))) % COLORS.length]);
     v.parked = v.transient = true;
     return true;
@@ -629,25 +700,28 @@ export class Vehicles {
     }
   }
 
-  // Multi circle hull against walls and other vehicles. Removes velocity into the wall with a little bounce.
+  // Multi circle hull against walls, trunks and posts. Removes velocity into the wall with a little bounce.
   _hull(v, bounce, y0, y1) {
     const col = this.game.col, h = HULL[v.type], q = this.tmp;
-    for (let it = 0; it < 2; it++) {
+    for (let it = 0; it < 3; it++) {
       let any = false;
-      for (let i = 0; i < h.off.length; i++) {
-        const o = h.off[i], fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
-        const cx = v.p.x + fx * o, cz = v.p.z + fz * o;
+      for (let i = 0; i < h.c.length; i++) {
+        const o = h.c[i][0], side = h.c[i][1], fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
+        const rx = fx * o - fz * side, rz = fz * o + fx * side, cx = v.p.x + rx, cz = v.p.z + rz;
         q.set(cx, v.p.y, cz);
-        const hit = col ? col.push(q, h.r, y0, y1) : false;
+        const hit = col ? col.push(q, h.c[i][2], y0, y1) : false;
         if (!hit) continue;
         const dx = q.x - cx, dz = q.z - cz, l = Math.hypot(dx, dz);
         if (l < 1e-5) continue;
         any = true;
         v.p.x += dx; v.p.z += dz;
-        this._impact(v, dx / l, dz / l, fx * o, fz * o, bounce);
+        this._impact(v, dx / l, dz / l, rx, rz, bounce);
       }
       if (!any) break;
     }
+    if (v.type !== 'car') return;
+    this.propV = v; this.propBounce = bounce;
+    forProps(this.game.city, v.p.x, v.p.z, 3.2, this._propHit ??= (px, pz, r) => this._circle(this.propV, px, pz, r, this.propBounce));
   }
 
   // n = wall normal, (rx,rz) = contact relative to the middle
@@ -668,18 +742,50 @@ export class Vehicles {
       const b = this.list[i];
       if (b === v || Math.abs(b.p.y - v.p.y) > 2) continue;
       if (Math.abs(b.p.x - v.p.x) > 8 || Math.abs(b.p.z - v.p.z) > 8) continue;
-      const bx = -Math.sin(b.pyaw), bz = -Math.cos(b.pyaw), bh = HULL[b.type];
-      for (let j = 0; j < bh.off.length; j++) this._circle(v, b.p.x + bx * bh.off[j], b.p.z + bz * bh.off[j], bh.r);
+      const bx = -Math.sin(b.pyaw), bz = -Math.cos(b.pyaw), bh = HULL[b.type].c;
+      for (let j = 0; j < bh.length; j++) {
+        this._circle(v, b.p.x + bx * bh[j][0] - bz * bh[j][1], b.p.z + bz * bh[j][0] + bx * bh[j][1], bh[j][2]);
+      }
     }
   }
 
-  _circle(v, ox, oz, or) {
-    const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw), h = HULL[v.type];
-    for (let i = 0; i < h.off.length; i++) {
-      const o = h.off[i], dx = v.p.x + fx * o - ox, dz = v.p.z + fz * o - oz, d = Math.hypot(dx, dz), m = h.r + or;
+  // one round obstacle against every circle of the hull
+  _circle(v, ox, oz, or, bounce = 0.25) {
+    const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw), h = HULL[v.type].c;
+    for (let i = 0; i < h.length; i++) {
+      const rx = fx * h[i][0] - fz * h[i][1], rz = fz * h[i][0] + fx * h[i][1];
+      const dx = v.p.x + rx - ox, dz = v.p.z + rz - oz, d = Math.hypot(dx, dz), m = h[i][2] + or;
       if (d >= m || d < 1e-4) continue;
       v.p.x += dx / d * (m - d); v.p.z += dz / d * (m - d);
-      this._impact(v, dx / d, dz / d, fx * o, fz * o, 0.25);
+      this._impact(v, dx / d, dz / d, rx, rz, bounce);
+    }
+  }
+
+  // Blades and tail keep off walls, roofs and decks. Rays see pitched roofs, which the push circles do not;
+  // an overlap already there is eased out, not jumped out of.
+  _rotor(v, h) {
+    const col = this.game.col, p = v.p;
+    if (!col?.ray || (v.grounded && !v.occupied && v.rotorSpeed < 1)) return;
+    // pitched roofs have no wall to push off: rise over whatever stands under the nose, the belly or the tail
+    if (!v.grounded) {
+      let top = -Infinity;
+      for (let i = 0; i < 5; i++) {
+        const o = i === 0 ? 2.2 : i === 1 ? 0 : i === 2 ? -2.4 : -4.8, side = i === 4 ? 3 : 0, o2 = i === 4 ? 0 : o;
+        const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
+        top = Math.max(top, col.floor(p.x + fx * o2 - fz * side, p.z + fz * o2 + fx * side, p.y + 2.6),
+          side ? col.floor(p.x + fz * side, p.z - fx * side, p.y + 2.6) : -Infinity);
+      }
+      if (top > p.y) { p.y = Math.min(top, p.y + 8 * h); v.vel.y = Math.max(v.vel.y, 0); }
+    }
+    for (let i = 0; i < 18; i++) {
+      // twelve blade directions, then the tail boom and both sides of the tail rotor
+      const a = i < 12 ? v.pyaw + i * Math.PI / 6 : v.pyaw + Math.PI + (i % 3 - 1) * 0.14;
+      const reach = i < 12 ? ROTOR : 5.45, dx = -Math.sin(a), dz = -Math.cos(a);
+      const hit = col.ray(p.x, p.y + (i < 12 ? HELI.rotorY : i < 15 ? HELI.tailY : HELI.tailY - 0.6), p.z, dx, 0, dz, reach);
+      if (!(hit < reach)) continue;
+      const k = Math.min(reach - hit, 24 * h) /* more than the top speed covers, less than a visible jump */;
+      p.x -= dx * k; p.z -= dz * k;
+      this._impact(v, -dx, -dz, 0, 0, 0.2);
     }
   }
 
@@ -810,9 +916,9 @@ export class Vehicles {
     this._hull(v, 0.3, -5, -3);
     this._others(v);
     // shores without walls: stay on the water
-    const nfx = -Math.sin(v.pyaw), nfz = -Math.cos(v.pyaw), off = HULL.boat.off;
-    for (let i = 0; i < off.length; i++) {
-      const cx = p.x + nfx * off[i], cz = p.z + nfz * off[i];
+    const nfx = -Math.sin(v.pyaw), nfz = -Math.cos(v.pyaw), hull = HULL.boat.c;
+    for (let i = 0; i < hull.length; i++) {
+      const o = hull[i][0], cx = p.x + nfx * o, cz = p.z + nfz * o;
       if (this._isWater(cx, cz)) continue;
       const mx = p.x - ox, mz = p.z - oz;
       p.x = ox; p.z = oz;
@@ -820,8 +926,8 @@ export class Vehicles {
       const l = Math.hypot(mx, mz);
       vel.x *= -0.25; vel.z *= -0.25;
       // already touching land: nudge back toward the middle of the hull
-      if (l < 1e-4 || !this._isWater(ox + nfx * off[i], oz + nfz * off[i])) {
-        p.x -= nfx * off[i] * h; p.z -= nfz * off[i] * h;
+      if (l < 1e-4 || !this._isWater(ox + nfx * o, oz + nfz * o)) {
+        p.x -= nfx * o * h; p.z -= nfz * o * h;
       }
       break;
     }
@@ -851,6 +957,7 @@ export class Vehicles {
     if (p.y > 320 && vel.y > 0) vel.y = 0;
     p.x += vel.x * h; p.z += vel.z * h;
     this._hull(v, 0.35, p.y + HULL.heli.y0, p.y + HULL.heli.y1);
+    this._rotor(v, h);
     this._others(v);
     let ny = p.y + vel.y * h;
     let ground = col ? col.floor(p.x, p.z, p.y + 0.6) : 0;

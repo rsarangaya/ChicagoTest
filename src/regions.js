@@ -153,15 +153,9 @@ export function tileJob(regions, tx, tz, lod) {
   const t = city.tiles[4];
   const ox = t.x0, oz = t.z0;
   const roads = prepareRoads(city);
-  const { mesh, col } = meshTile(t, city, { simple: lod > 0, ox, oz });
-  const msg = { tx, tz, lod, ox, oz, mesh };
-  if (lod > 0) return msg;
-  msg.col = col;
-  msg.marks = meshMarks(city, roads, 4, ox, oz);
-  const props = placeProps(t, city, roads);
-  msg.trees = props.trees;
-  msg.lamps = props.lamps;
+  if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
+  const msg = { tx, tz, lod, ox, oz };
   const posts = [];
   for (let i = 0; i < roads.posts.length; i += 4) {
     if (!own(roads.posts[i], roads.posts[i + 1])) continue;
@@ -171,6 +165,23 @@ export function tileJob(regions, tx, tz, lod) {
   msg.crossings = roads.crossings.filter((c) => c.ti === 4)
     .map((c) => ({ x: c.cx, z: c.cz, dx: c.dx, dz: c.dz, D: c.D, lo: c.lo, hi: c.hi, stops: c.stops }));
   msg.signs = names.length ? streetSigns(city, roads, names, edgeName, own) : null;
+  // the ground furniture goes into the collision with the buildings
+  const furnish = (col, poles) => {
+    const standing = [...poles];
+    for (let i = 0; i < roads.posts.length; i += 4) standing.push([roads.posts[i], roads.posts[i + 1]]);
+    const { trees, lamps } = placeProps(t, city, roads, standing);
+    msg.trees = trees;
+    msg.lamps = lamps;
+    for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], 0.17 * trees[i + 2], 2.6 * trees[i + 2]);
+    for (let i = 0; i < lamps.length; i += 3) col.post(lamps[i], lamps[i + 1], 0.1, 6.2);
+    for (let i = 0; i < msg.posts.length; i += 4) col.post(msg.posts[i], msg.posts[i + 1], 0.1, 4.4);
+    const s = msg.signs?.boxes;
+    if (s) for (let o = 0; o < s.length; o += 8) if (s[o + 5] > 3 && s[o + 4] < 0.2) col.post(s[o], s[o + 2], 0.06, 3.5);
+  };
+  const { mesh, col } = meshTile(t, city, { ox, oz, furnish });
+  msg.mesh = mesh;
+  msg.col = col;
+  msg.marks = meshMarks(city, roads, 4, ox, oz);
   return msg;
 }
 

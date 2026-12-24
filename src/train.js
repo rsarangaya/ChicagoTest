@@ -167,8 +167,60 @@ export function buildLines(LINES, STATIONS) {
     const loop = L.stops.filter(s => LOOP.has(s.name));
     L.switchS = loop.length ? (loop[0].s + loop[loop.length - 1].s) / 2 : L.len / 2;
     L.south = L.pts[L.pts.length - 1] > L.pts[1];
+    clearPlatforms(L);
   }
   return { lines, nodes: nx.length };
+}
+
+/** How deep (metres) the point (x, z) is into platform pl; leaves the way out, towards the track, in `out`. */
+export function intoPlatform(pl, x, z, out) {
+  const q = pl.axis, n = q.length / 2 - 1;
+  let best = Infinity, o = 0, at = 0, ox = 0, oz = 0;
+  for (let k = 0; k < n; k++) {
+    const x0 = q[k * 2], z0 = q[k * 2 + 1], dx = q[k * 2 + 2] - x0, dz = q[k * 2 + 3] - z0, d = Math.hypot(dx, dz) || 1;
+    const t = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / (d * d))), far = Math.hypot(x - x0 - dx * t, z - z0 - dz * t);
+    if (far < best) { best = far; at = (k + t) / n; ox = -dz / d * pl.side; oz = dx / d * pl.side; o = (x - x0) * ox + (z - z0) * oz; }
+  }
+  if (out) { out.x = -ox; out.z = -oz; }
+  return at > 0.002 && at < 0.998 && best < 6 && o > PLATFORM_EDGE ? o - PLATFORM_EDGE : 0;
+}
+const PLATFORM_EDGE = 1.6; // platform edges are this far from the middle of the track
+
+/** Pose of a car whose middle is at distance `mid`: it rides on its two trucks, eased clear of platforms on curves. */
+export function carPose(L, mid, c, a = { x: 0, z: 0 }, b = { x: 0, z: 0 }) {
+  pointAt(L, mid + 4.6, a); pointAt(L, mid - 4.6, b);
+  const hx = a.x - b.x, hz = a.z - b.z, l = Math.hypot(hx, hz) || 1;
+  c.hx = hx / l; c.hz = hz / l;
+  c.x = (a.x + b.x) / 2; c.z = (a.z + b.z) / 2;
+  if (L.ease) {
+    const f = Math.max(0, Math.min(L.m - 1.001, (L.closed ? ((mid % L.len) + L.len) % L.len : mid) / DS)), k = f | 0, t = f - k;
+    c.x += L.ease[k * 2] * (1 - t) + L.ease[k * 2 + 2] * t;
+    c.z += L.ease[k * 2 + 1] * (1 - t) + L.ease[k * 2 + 3] * t;
+  }
+  return c;
+}
+
+/** The long cars' ends swing wide on curves; where that would put them into a platform, note how far to hold them off. */
+function clearPlatforms(L) {
+  const need = new Float32Array(L.m * 2), c = {}, a = {}, b = {}, out = { x: 0, z: 0 };
+  for (const { s: at, platform } of L.stops) {
+    if (!platform) continue;
+    for (let mid = at - 80; mid <= at + 80; mid += 1) {
+      const k = Math.round((L.closed ? ((mid % L.len) + L.len) % L.len : mid) / DS);
+      if (k < 0 || k >= L.m) continue;
+      carPose(L, mid, c, a, b);
+      for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L / 4) for (let u = -HALF_W; u <= HALF_W; u += 2 * HALF_W) {
+        const deep = intoPlatform(platform, c.x + c.hx * v - c.hz * u, c.z + c.hz * v + c.hx * u, out);
+        if (deep > 0 && deep + 0.03 > Math.hypot(need[k * 2], need[k * 2 + 1])) { need[k * 2] = out.x * (deep + 0.03); need[k * 2 + 1] = out.z * (deep + 0.03); }
+      }
+    }
+  }
+  // the most needed within two samples, so that it comes on and goes off gently and is all there when it counts
+  const ease = new Float32Array(L.m * 2 + 2);
+  for (let k = 0; k < L.m; k++) for (let j = Math.max(0, k - 2); j <= Math.min(L.m - 1, k + 2); j++) {
+    if (Math.hypot(need[j * 2], need[j * 2 + 1]) > Math.hypot(ease[k * 2], ease[k * 2 + 1])) { ease[k * 2] = need[j * 2]; ease[k * 2 + 1] = need[j * 2 + 1]; }
+  }
+  L.ease = ease;
 }
 
 export function pointAt(L, s, out) {
@@ -481,10 +533,7 @@ export class Train {
     for (let i = 0; i < CARS_PER; i++) {
       const c = t.cars[i], mid = t.s - HALF_L - i * (CAR + COUPLE);
       c.px = c.x; c.pz = c.z; c.phx = c.hx; c.phz = c.hz;
-      pointAt(L, mid + 4.6, a); pointAt(L, mid - 4.6, b);
-      const hx = a.x - b.x, hz = a.z - b.z, l = Math.hypot(hx, hz) || 1;
-      c.hx = hx / l; c.hz = hz / l;
-      c.x = (a.x + b.x) / 2; c.z = (a.z + b.z) / 2;
+      carPose(L, mid, c, a, b);
       c.on = L.closed || (mid > -HALF_L && mid < L.len + HALF_L);
     }
   }

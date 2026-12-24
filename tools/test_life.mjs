@@ -10,8 +10,9 @@ import { Collision } from '../src/collision.js';
 import { City } from '../src/city.js';
 import { Traffic, CARS, clock } from '../src/traffic.js';
 import { People } from '../src/people.js';
-import { Missions } from '../src/missions.js';
-import { Train, FLOOR, DOOR_V, HALF_W, CARS_PER } from '../src/train.js';
+import { Missions, MISSIONS } from '../src/missions.js';
+import { LINES, STATIONS } from '../src/cta.js';
+import { Train, FLOOR, DOOR_V, HALF_W, HALF_L, CARS_PER, buildLines, carPose, intoPlatform } from '../src/train.js';
 
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -90,6 +91,9 @@ class Stream {
     for (const [rx, rz] of regionsFor(tx, tz)) if (this.source.has(rx, rz)) near.set(`${rx}_${rz}`, await this._data(rx, rz));
     const d = tileJob(near, tx, tz, 0), key = `${tx}_${tz}`;
     const t = { key, tx, tz, lod: 0, x0: tx * TILE, z0: tz * TILE, x1: (tx + 1) * TILE, z1: (tz + 1) * TILE, col: d.col, crossings: d.crossings };
+    // where the trees, lamps and signal poles stand, as the game keeps it for drawing them
+    const set = (a, stride) => { const m = new Float32Array(a.length / stride * 16); for (let i = 0; i < a.length / stride; i++) { m[i * 16 + 12] = a[i * stride] - t.x0; m[i * 16 + 13] = 0.12; m[i * 16 + 14] = a[i * stride + 1] - t.z0; m[i * 16] = stride === 4 && a === d.trees ? a[i * 4 + 2] : 1; } return { m }; };
+    t.props = { trees: set(d.trees, 4), lamps: set(d.lamps, 3), signals: set(d.posts, 4) };
     this.col.addTile(d.col);
     c.tiles.set(key, t);
     c._emit('tile', c._tileEvent('add', t));
@@ -282,6 +286,17 @@ async function apart(seeds = 20) {
       `speed ${m[0].speed.toFixed(1)} -> ${m[9].speed.toFixed(1)} m/s, last 3 min ${(keeps * 100).toFixed(0)}% of minutes 2-4, at most ${(stopped * 100).toFixed(0)}% stopped, longest wait ${longest.toFixed(0)} s, ${m[9].cars} cars, ${r.through} through each other, ${r.vanished} gone in view`);
   }
 
+  console.log('--- clipping, one look every five seconds at those three spots ---');
+  const total = tally();
+  for (const name of Object.keys(SPOTS)) for (const [k, v] of Object.entries(line(done.find(d => d.name === name), 'STAND ')?.clip ?? {})) total[k] += v;
+  const few = (label, per, keys, limit) => {
+    const n = keys.reduce((t, k) => t + total[k], 0);
+    check(total[per] > 100 && n <= total[per] * limit / 1000, label, `${keys.map(k => `${k} ${total[k]}`).join(', ')} of ${total[per]} ${per} looks (limit ${limit} in 1000)`);
+  };
+  few('cars are not inside other vehicles, poles, walls or over kerbs', 'car', ['carCar', 'carPole', 'carWall', 'carKerb'], 4);
+  few('people are not inside one another', 'person', ['personPerson'], 3);
+  few('people are not inside walls, poles, vehicles, benches or the player', 'person', ['personWall', 'personPole', 'personCar', 'personBench', 'personPlayer'], 3);
+
   console.log(`--- traffic under ${seeds} seeded slicing schedules ---`);
   const results = done.filter(d => !d.name).sort((a, b) => a.seed - b.seed);
   const read = r => line(r, 'SEEDED ');
@@ -289,6 +304,148 @@ async function apart(seeds = 20) {
   const got = results.map(read).filter(Boolean);
   const share = got.map(g => g.onPaint / g.rest), worst = Math.max(...share);
   check(results.every(r => r.ok) && got.length === seeds, 'every seeded run passes the traffic checks', `${results.filter(r => r.ok).length}/${seeds}; kept clear: worst ${(worst * 100).toFixed(2)}% of standing samples (limit 0.50%)`);
+}
+
+// ---------------------------------------------------------------- clipping
+/** Trees, lamps and signal poles within r of (x, z): [x, z, radius] each. */
+function polesNear(world, x, z, r) {
+  const out = [];
+  for (const t of world.city.tiles.values()) for (const [kind, rad] of [['trees', 0.2], ['lamps', 0.12], ['signals', 0.12]]) {
+    const m = t.props?.[kind]?.m;
+    for (let i = 0; m && i < m.length; i += 16) {
+      const px = m[i + 12] + t.x0, pz = m[i + 14] + t.z0;
+      if (Math.hypot(px - x, pz - z) < r) out.push([px, pz, rad]);
+    }
+  }
+  return out;
+}
+const halfWide = c => c.type === 1 ? 1.3 : 0.93;
+/** Whether two vehicle bodies, seen from above, are inside one another by more than a few centimetres. */
+function overlap(a, b) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  if (dx * dx + dz * dz > (a.half + b.half + 1) ** 2) return false;
+  for (const [ux, uz] of [[a.hx, a.hz], [-a.hz, a.hx], [b.hx, b.hz], [-b.hz, b.hx]]) {
+    const reach = c => c.half * Math.abs(c.hx * ux + c.hz * uz) + halfWide(c) * Math.abs(c.hz * ux - c.hx * uz);
+    if (Math.abs(dx * ux + dz * uz) > reach(a) + reach(b) - 0.06) return false;
+  }
+  return true;
+}
+const inBody = (c, x, z, grow) => Math.abs((x - c.x) * c.hx + (z - c.z) * c.hz) < c.half + grow && Math.abs((z - c.z) * c.hx - (x - c.x) * c.hz) < halfWide(c) + grow;
+const AROUND = [[1, 1], [1, -1], [-1, 1], [-1, -1], [0, 1], [0, -1], [1, 0], [-1, 0]];
+const probe = new Vector3();
+
+/** One look at everything near the player: how many bodies are inside something. */
+function clipSample(game, poles, n) {
+  const tr = game.traffic, col = game.col, P = game.player, cars = [];
+  for (let i = 0; i < tr.total; i++) { const c = tr.cars[i]; if (c.active && !c.knocked) cars.push(c); }
+  const bodies = [...cars];
+  for (let i = 0; i < tr.nStatic; i++) bodies.push({ ...tr.statics[i], type: 0 });
+  const park = tr.parked;
+  for (let i = 0; i < park.n; i++) bodies.push({ x: park.pos[i * 4], z: park.pos[i * 4 + 1], hx: park.pos[i * 4 + 2], hz: park.pos[i * 4 + 3], half: 2.25, type: 2 });
+  const near = (c, r) => Math.hypot(c.x - P.pos.x, c.z - P.pos.z) < r;
+  for (const c of cars) {
+    if (!near(c, 150)) continue;
+    const kind = c.type === 1 ? 'bus' : 'car';
+    n[kind]++;
+    const hit = bodies.find(o => o !== c && overlap(c, o));
+    if (hit) { n[kind + 'Car']++; if (process.env.HITS) { const g = game.city.graph, e = g.edges[c.d >> 1]; console.log('HIT', kind, 'vs', hit.type, hit.d === undefined ? 'still' : 'agent', 'lat', ((hit.z - c.z) * c.hx - (hit.x - c.x) * c.hz).toFixed(2), 'lon', ((hit.x - c.x) * c.hx + (hit.z - c.z) * c.hz).toFixed(2), 'par', (c.hx * hit.hx + c.hz * hit.hz).toFixed(2), 'v', c.v.toFixed(1), (hit.v || 0).toFixed(1), 'conn', c.conn, hit.conn, 'w', e.w.toFixed(1), e.cls, e.oneway, 'd', c.d, c.next, hit.d, hit.next, 'lane', c.lane, hit.lane, 'x', c.x.toFixed(0), c.z.toFixed(0), 's', c.s.toFixed(0), e.len.toFixed(0)); } }
+    if (poles.some(([x, z, r]) => Math.abs(x - c.x) < 8 && Math.abs(z - c.z) < 8 && inBody(c, x, z, r - 0.05))) n[kind + 'Pole']++;
+    let wall = false, kerb = false;
+    for (const [a, b] of AROUND) {
+      const along = a * (c.half - 0.25), side = b * (halfWide(c) - 0.08), x = c.x + c.hx * along - c.hz * side, z = c.z + c.hz * along + c.hx * side;
+      probe.set(x, 0, z);
+      if (!wall && col.push(probe, 0.05, 0.6, 1.4)) wall = true;
+      const y = col.floor(x, z, 0.6);
+      if (y > 0.08 && y < 0.3) kerb = true;
+    }
+    if (wall) n[kind + 'Wall']++;
+    if (kerb) n[kind + 'Kerb']++;
+  }
+  const folk = game.people.list.filter(p => p.state && p.state !== 'ride' && p.state !== 'knocked' && near(p, 110));
+  const at = p => [p.x + (p.ox || 0), p.z + (p.oz || 0)];
+  for (const p of folk) {
+    const [x, z] = at(p), street = p.y < 2;
+    n.person++;
+    if (folk.some(o => o !== p && Math.abs(o.y - p.y) < 1 && Math.hypot(at(o)[0] - x, at(o)[1] - z) < 0.36)) n.personPerson++;
+    probe.set(x, p.y, z);
+    if (p.state !== 'sit' && col.push(probe, 0.16, p.y + 0.5, p.y + 1.5) && Math.hypot(probe.x - x, probe.z - z) > 0.03) n.personWall++;
+    if (!street) continue;
+    if (poles.some(([a, b, r]) => Math.hypot(a - x, b - z) < r + 0.17)) n.personPole++;
+    if (bodies.some(c => inBody(c, x, z, 0.1))) n.personCar++;
+    if (folk.some(o => o !== p && o.state === 'sit' && inBody({ x: at(o)[0], z: at(o)[1], hx: Math.cos(o.yaw), hz: -Math.sin(o.yaw), half: 0.8, type: 3 }, x, z, -0.66))) n.personBench++;
+    if (Math.hypot(P.pos.x - x, P.pos.z - z) < 0.45) n.personPlayer++;
+  }
+}
+
+/** The parked instances about the player, each against the other parked things and the poles. */
+function clipParked(game, poles, n) {
+  const tr = game.traffic, park = tr.parked, list = [];
+  for (let i = 0; i < park.n; i++) list.push({ x: park.pos[i * 4], z: park.pos[i * 4 + 1], hx: park.pos[i * 4 + 2], hz: park.pos[i * 4 + 3], half: 2.25, type: 2 });
+  const others = [...list];
+  for (let i = 0; i < tr.nStatic; i++) others.push({ ...tr.statics[i], type: 0 });
+  for (const c of list) {
+    n.parked++;
+    if (others.some(o => o !== c && overlap(c, o))) n.parkedCar++;
+    if (poles.some(([x, z, r]) => inBody(c, x, z, r - 0.05))) n.parkedPole++;
+  }
+}
+const tally = () => Object.fromEntries(['car', 'carCar', 'carPole', 'carWall', 'carKerb', 'bus', 'busCar', 'busPole', 'busWall', 'busKerb',
+  'person', 'personPerson', 'personWall', 'personPole', 'personCar', 'personPlayer', 'personBench', 'parked', 'parkedCar', 'parkedPole'].map(k => [k, 0]));
+
+// ---------------------------------------------------------------- fixed places
+/** Named characters, mission markers and rings stand clear of walls, trees and poles; trains clear of platforms. */
+function places() {
+  console.log('--- people, rings and trains against the city ---');
+  const game = makeGame();
+  game.traffic = new Traffic(game); game.people = new People(game); game.missions = new Missions(game);
+  const poles = polesNear(downtown, 0, 0, 1e5), at = new Vector3(), bad = [];
+  const poled = (x, z, r) => poles.some(([a, b, q]) => Math.hypot(a - x, b - z) < q + r);
+  for (const n of game.people.npc.list) {
+    for (const _ of game.people.npc._snap(n)) { /* run to the end */ }
+    at.set(n.x, n.y, n.z);
+    if (col.push(at, 0.5, n.y + 0.4, n.y + 1.7) || poled(n.x, n.z, 0.45)) bad.push(n.name);
+  }
+  for (const m of MISSIONS) for (const [i, point] of [m.start, ...m.points].entries()) {
+    if (point.t !== 'foot') continue;
+    const p = { ...point };
+    game.missions._snap(p);
+    at.set(p.x, p.y, p.z);
+    const y = p.y + (i && p.jump ? 4.2 : 1.5), room = i ? p.jump ? 1.5 : 1.8 : 1.2;
+    if (col.push(at, room, y - 0.5, y + 0.5) || poled(p.x, p.z, i ? 0.5 : 0.8)) bad.push(`${m.id} ${i || 'start'}`);
+  }
+  check(!bad.length, 'characters, markers and rings are not inside anything', bad.join(', '));
+
+  // a few minutes on a busy platform
+  game.train = new Train(game);
+  const st = STATIONS.find(s => s.name === 'Clark/Lake'), P = game.player;
+  P.pos.set(st.x, 0.12, st.z); game.camera.position.set(st.x, 12, st.z + 30);
+  let waiting = 0, edge = 0, close = 0;
+  for (let f = 0; f < 2400; f++) {
+    game.time += 0.05; game.train.update(0.05); game.people.update(0.05);
+    if (f % 40 || f < 100) continue;
+    const there = game.people.list.filter(p => p.state && p.plat);
+    for (const p of there) {
+      const x = p.x + p.ox, z = p.z + p.oz;
+      waiting++;
+      if (intoPlatform(p.plat, x, z) < 0.2) edge++;
+      if (there.some(o => o !== p && Math.hypot(o.x + o.ox - x, o.z + o.oz - z) < 0.36)) close++;
+    }
+  }
+  check(waiting > 100 && edge <= waiting * 0.01 && close <= waiting * 0.02, 'those waiting for a train stand back from the edge and apart', `${waiting} looks: ${edge} within 0.2 m of the edge, ${close} inside another`);
+
+  const { lines } = buildLines(LINES, STATIONS), platforms = STATIONS.flatMap(st => st.platforms), car = {};
+  let hits = 0, deepest = 0;
+  for (const L of lines) for (let mid = 0; mid < L.len; mid += 1) {
+    carPose(L, mid, car);
+    for (const pl of platforms) {
+      if (Math.abs(pl.axis[20] - car.x) > pl.len || Math.abs(pl.axis[21] - car.z) > pl.len) continue;
+      for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L / 6) for (let u = -HALF_W; u <= HALF_W; u += 2 * HALF_W) {
+        const deep = intoPlatform(pl, car.x + car.hx * v - car.hz * u, car.z + car.hz * v + car.hx * u);
+        if (deep > 0.05) { hits++; deepest = Math.max(deepest, deep); }
+      }
+    }
+  }
+  check(!hits, 'no train cuts into a platform anywhere on the lines', `${hits} points, deepest ${deepest.toFixed(2)} m`);
 }
 
 // ---------------------------------------------------------------- standing still
@@ -323,6 +480,8 @@ async function standing(name) {
   const inView = o => { const dx = o.x - game.camera.position.x, dz = o.z - game.camera.position.z, d = Math.hypot(dx, dz); return d < 150 && dx * look.x + dz * look.z > 0.5 * d; };
   const free = tr.free.bind(tr);
   tr.free = (c, i) => { if (c.active && i < CARS && inView(c)) vanished++; free(c, i); };
+  const clipped = tally();
+  let poles = null;
   function park() {
     for (let i = 0; i < 90 && list.length < 8; i++) {
       const c = tr.cars[i];
@@ -337,6 +496,7 @@ async function standing(name) {
       game.time += dt;
       tr.update(dt); game.people.update(dt); game.train.update(dt); game.missions.update(dt);
       if (m === 1 && f === 200) park();
+      if (f % 100 === 50 && (m > 1 || f > 400)) clipSample(game, poles ??= polesNear(world, x, z, 200), clipped);
       if (f % 4 === 0 && (m > 1 || f > 100)) through += passing(tr, game, seen);
       for (let i = 0; i < tr.total; i++) {
         const c = tr.cars[i];
@@ -348,7 +508,8 @@ async function standing(name) {
     }
     mins.push({ speed: speed / n, stopped: stopped / n, longest, cars: tr.cars.filter(c => c.active).length });
   }
-  console.log('STAND ' + JSON.stringify({ name, mins, through, vanished, parked: list.length }));
+  clipParked(game, poles, clipped);
+  console.log('STAND ' + JSON.stringify({ name, mins, through, vanished, parked: list.length, clip: clipped }));
 }
 // ---------------------------------------------------------------- CTA
 function cta() {
@@ -659,6 +820,7 @@ if (SEED !== null) { traffic(); process.exit(failed ? 1 : 0); }
 traffic();
 cta();
 crowd();
+places();
 clock.now = real;
 await apart();
 await streaming();
