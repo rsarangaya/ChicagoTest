@@ -1,5 +1,5 @@
 // Clipping audit on the real regions: camera, player body, vehicles and parked cars against what is drawn.
-//   node tools/audit_clip.mjs [--src <dir with player.js, camera.js, vehicles.js>] [--part camera,body,vehicles,parked]
+//   node tools/audit_clip.mjs [--src <dir with player.js, camera.js, vehicles.js>] [--part camera,body,vehicles,parked,roofs]
 //                             [--area Wrigleyville,...] [--samples 100] [--list 5]
 // Collision queries of the game run on the collision data; every measurement is against the render triangles
 // (tile meshes and stations) plus trees and lamps. Depths are in metres. Seeded: the same code gives the same numbers.
@@ -15,7 +15,7 @@ import { addStations } from '../src/stations.js';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? fallback : process.argv[i + 1]; };
 const SRC = resolve(arg('src', join(ROOT, 'src')));
-const PARTS = arg('part', 'camera,body,vehicles,parked').split(',');
+const PARTS = arg('part', 'camera,body,vehicles,parked,roofs').split(',');
 const SAMPLES = +arg('samples', 100), LIST = +arg('list', 0);
 const load = (f) => import(pathToFileURL(join(SRC, f)).href);
 const { Player, WATER_Y } = await load('player.js');
@@ -352,12 +352,79 @@ function auditVehicles(w, area) {
         if (t < l && l - t > worst) { worst = l - t; at = `n ${n} y ${car.pos.y.toFixed(1)} dy ${(p.y - car.pos.y).toFixed(2)} r ${l.toFixed(2)} wall ${t.toFixed(2)} col ${w.col.ray(a.x, a.y, a.z, (p.x - a.x) / l, 0, (p.z - a.z) / l, l).toFixed(2)} push ${[[0.4, 1.7], [-3.4, 1.7]].map(([o, r]) => w.col.push(new THREE.Vector3(car.pos.x - Math.sin(car.pyaw) * o, 0, car.pos.z - Math.cos(car.pyaw) * o), r, car.pos.y + 0.25, car.pos.y + 2.9))} v ${car.vel.x.toFixed(1)},${car.vel.z.toFixed(1)} rot ${car.rotorSpeed?.toFixed(1)} yaw ${car.pyaw.toFixed(2)} hit ${(() => { const hx = a.x + (p.x - a.x) / l * (t + 0.05), hz = a.z + (p.z - a.z) / l * (t + 0.05); return `floor ${w.col.floor(hx, hz, 200).toFixed(1)} wallthere ${w.col.push(new THREE.Vector3(hx, 0, hz), 0.3, p.y - 0.1, p.y + 0.1)} at ${hx.toFixed(1)},${hz.toFixed(1)}`; })()} start ${s.yaw.toFixed(2)} ang ${Math.atan2(p.x - a.x, p.z - a.z).toFixed(2)}`; }
       }
     }
-    if (worst > 0.05) tally(type, 'body or rotor in a wall', area, worst, { x: +s.x.toFixed(1), z: +s.z.toFixed(1), at });
+    if (worst > 0.05) tally(type, / col ([\d.]+)/.exec(at) && +/ col ([\d.]+)/.exec(at)[1] > +/ r ([\d.]+)/.exec(at)[1] - 0.02 ? 'in drawn detail that has no collision' : 'body or rotor in a wall', area, worst, { x: +s.x.toFixed(1), z: +s.z.toFixed(1), at });
     if (post > 0.05) tally(type, 'body through a tree or post', area, post, { x: +s.x.toFixed(1), z: +s.z.toFixed(1) });
     V.abandon();
     car.transient = true;
     V.release(car);
   }
+}
+
+// ---------------------------------------------------------------- helicopter against roofs: dive, push, climb away
+// a pole or wire: nothing to either side of the crossing edge, neither across nor above and below
+function thin(col, a, b) {
+  const d = b.clone().sub(a).normalize(), u = new THREE.Vector3(-d.z, 0, d.x);
+  if (u.lengthSq() < 0.01) u.set(1, 0, 0);
+  const v = d.clone().cross(u.normalize());
+  return [u, v].some((axis) => ![0.4, -0.4].some((k) => { const [t, l] = rayTo(col, a.clone().addScaledVector(axis, k), b.clone().addScaledVector(axis, k)); return t < l; }));
+}
+function auditRoofs(w, area) {
+  const game = makeGame(w), { vehicles: V, input } = game;
+  const c = new THREE.Vector3(), q = new THREE.Vector3(), p = new THREE.Vector3();
+  let ms = 0, steps = 0;
+  for (let i = 0; i < Math.ceil(SAMPLES / 3); i++) {
+    let x, z, y, n = 0;
+    // start in clear air 25 m up
+    do { x = w.cx + (rnd() - 0.5) * 600; z = w.cz + (rnd() - 0.5) * 600; y = 25; }
+    while (++n < 200 && (!w.city.ready(x, z) || V._heliHits?.(x, y, z, 0, 0, 0) || w.col.floor(x, z, 200) > 20));
+    if (n >= 200) continue;
+    const yaw = rnd() * Math.PI * 2, car = V.spawn('heli', x, z, yaw);
+    car.p.y = car.pos.y = car.prev.y = y; car.grounded = false;
+    V.enter(car);
+    sampled('roofs');
+    let rose = 0, worst = 0, shake = 0, last = null, lastD = null, info = '';
+    const slow = i % 2 === 0;
+    input.held.clear();
+    for (let n = 0; n < 660; n++) {
+      input.held.clear();
+      input.moveY = n >= 540 ? 1 : n >= 420 ? -1 : slow ? (n % 60 < 20 ? 1 : 0) : n < 330 ? 1 : 0;
+      input.moveX = n > 200 && n < 300 ? (i & 2 ? 1 : -1) : 0;
+      if (n < 330) input.held.add('KeyC'); else input.held.add('Space');
+      const t0 = performance.now(); V.update(1 / 60); ms += performance.now() - t0; steps++;
+      input.endFrame();
+      // jitter: the step turning back on itself frame after frame
+      if (last && n > 30) {
+        const d = car.pos.clone().sub(last);
+        if (lastD && d.length() > 0.03 && lastD.length() > 0.03 && d.dot(lastD) < -0.5 * d.length() * lastD.length()) shake++;
+        lastD = d;
+      }
+      last = car.pos.clone();
+      if (n === 329) c.copy(car.pos);
+      if (n > 329) rose = Math.max(rose, car.pos.y - c.y, car.pos.distanceTo(c));
+      if (n % 10 !== 9) continue;
+      // every edge of every drawn triangle against the surfaces: how far past the crossing it goes, the short way
+      car.group.updateMatrixWorld(true);
+      car.group.traverseVisible((o) => {
+        if (!o.isMesh) return;
+        const g = o.geometry, at = g.attributes.position, idx = g.index, count = idx ? idx.count : at.count;
+        for (let k = 0; k < count; k += 3) for (let e = 0; e < 3; e++) {
+          q.fromBufferAttribute(at, idx ? idx.getX(k + e) : k + e).applyMatrix4(o.matrixWorld);
+          p.fromBufferAttribute(at, idx ? idx.getX(k + (e + 1) % 3) : k + (e + 1) % 3).applyMatrix4(o.matrixWorld);
+          const [t, l] = rayTo(w.col, q, p);
+          if (Math.max(p.y, q.y) - car.pos.y < 0.15) continue; // skids touching what they rest on
+          if (t < l - 1e-3 && Math.min(t, l - t) > worst && !thin(w.col, q, p)) { worst = Math.min(t, l - t);
+            info = `n ${n} y ${car.pos.y.toFixed(2)} hits ${V._heliHits?.(car.p.x, car.p.y, car.p.z, car.pyaw, car.pitch, car.roll, 99)} ${o === car.rotor ? 'rotor' : o === car.tail ? 'tail' : 'body'} t ${t.toFixed(2)} of ${l.toFixed(2)} q ${(q.x - car.pos.x).toFixed(1)},${(q.y - car.pos.y).toFixed(2)},${(q.z - car.pos.z).toFixed(1)} grp ${(o.getWorldPosition(new THREE.Vector3()).y - car.pos.y).toFixed(2)} at ${(p.x - car.pos.x).toFixed(1)},${(p.y - car.pos.y).toFixed(2)},${(p.z - car.pos.z).toFixed(1)}`; }
+        }
+      });
+    }
+    if (worst > 0.08) tally('roofs', 'helicopter inside a roof or wall', area, worst, { x: +x.toFixed(1), z: +z.toFixed(1), slow, info });
+    if (shake > 5) tally('roofs', 'helicopter jitters', area, shake, { x: +x.toFixed(1), z: +z.toFixed(1) });
+    if (rose < 3) tally('roofs', 'helicopter cannot get 3 m away again', area, 3 - rose, { i, x: +x.toFixed(1), z: +z.toFixed(1), y: +car.pos.y.toFixed(1), hits: V._heliHits?.(car.p.x, car.p.y, car.p.z, car.pyaw, car.pitch, car.roll, 99), vy: +car.vel.y.toFixed(2), up: car.grounded });
+    V.abandon();
+    car.transient = true;
+    V.release(car);
+  }
+  globalThis.heliMs = ms / steps;
 }
 
 // ---------------------------------------------------------------- parked cars
@@ -467,6 +534,7 @@ for (const [area, at] of Object.entries(AREAS)) {
   if (PARTS.includes('body')) auditBody(w, area);
   if (PARTS.includes('vehicles')) auditVehicles(w, area);
   if (PARTS.includes('parked')) auditParked(w, area);
+  if (PARTS.includes('roofs')) auditRoofs(w, area);
   regions.clear();
   process.stderr.write(`${area} `);
 }
@@ -475,4 +543,5 @@ for (const [name, r] of Object.entries(report).sort()) {
   console.log(`${name}: ${r.n}  mean ${(r.sum / r.n).toFixed(2)} m  max ${r.max.toFixed(2)} m  ${JSON.stringify(r.areas)}`);
   for (const x of r.worst) console.log('    ', JSON.stringify(x));
 }
+process.on("exit", () => globalThis.heliMs && console.log("heli vehicles.update ms per frame", globalThis.heliMs.toFixed(3)));
 process.on("exit", () => globalThis.parkMs && console.log("slowest _parkCars call ms", globalThis.parkMs.toFixed(1), "edges", globalThis.parkEdges));

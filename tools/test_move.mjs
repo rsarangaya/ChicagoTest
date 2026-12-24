@@ -596,12 +596,19 @@ for (const fps of [30, 60, 144]) {
   check('the near plane stays out of walls while turning', cut === 0, `${cut} corners behind`);
   check('a camera pushed close fades the hero', hidden > 0, `${hidden} frames`);
 
-  // a helicopter beside a wall keeps its blades out of it
-  const V = g.vehicles, heli = V.spawn('heli', 0, -1.5, Math.PI / 2);
-  p.teleport(0, 0);
+  // a helicopter flown at full speed into a wall or a pitched roof stops with its blades outside, and stays steady
+  g.input.held.clear();
+  const V = g.vehicles, heli = V.spawn('heli', 0, 40, 0);
+  p.teleport(0, 40);
   V.enter(heli);
-  run(g, 60, 1.5, (t) => { if (t < 0.6) g.input.held.add('Space'); else g.input.held.delete('Space'); });
-  check('rotor keeps off walls', heli.pos.z - 4.7 > -5.05, `middle at z ${heli.pos.z.toFixed(2)}`);
+  run(g, 60, 8, (t) => { g.input.moveY = t > 1 ? 1 : 0; if (t < 0.6) g.input.held.add('Space'); else g.input.held.delete('Space'); });
+  const z = heli.p.z;
+  run(g, 60, 1, () => { g.input.moveY = 1; });
+  check('rotor keeps off walls at full speed', heli.p.z - 4.7 > -5.05 && heli.p.z < 2, `middle at z ${heli.p.z.toFixed(2)}`);
+  check('and does not jitter against it', Math.abs(heli.p.z - z) < 0.05);
+  run(g, 60, 1.5, () => { g.input.moveY = -1; });
+  check('and can back away', heli.p.z > z + 3, `z ${heli.p.z.toFixed(2)}`);
+  g.input.moveY = 0;
 }
 {
   // kerbside parking: clear of both ends of the road and inside the kerbs

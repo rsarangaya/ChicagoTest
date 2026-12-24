@@ -30,7 +30,40 @@ const HULL = {
   boat: { c: [[2.65, 0, 0.6], [1.9, 0, 0.95], [0.95, 0, 1.2], [0.1, 0, 1.2], [-0.75, 0, 1.2], [-1.55, 0, 1.2], [-2.15, 0, 1.12]], y0: 0, y1: 2 },
   heli: { c: [[0.4, 0, 1.7], [-3.4, 0, 1.7]], y0: 0.25, y1: 2.9 },
 };
-const ROTOR = 4.75; // blades, clear of walls while they turn
+const ROTOR = 4.72; // blades, clear of walls while they turn
+
+// The drawn helicopter as line segments in its own frame (x right, y up, nose toward -z): [from, to] tested against
+// walls, roofs and decks. Sloped roofs are triangles with no wall to push off, so lines are what finds them.
+function heliSegments() {
+  const out = [];
+  const add = (a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], l = Math.hypot(dx, dy, dz);
+    out.push(a[0], a[1], a[2], dx / l, dy / l, dz / l, l);
+  };
+  const top = HELI.rotorY, rim = (i, r, n) => [Math.sin(i / n * Math.PI * 2) * r, top, Math.cos(i / n * Math.PI * 2) * r];
+  for (let i = 0; i < 12; i++) { add([0, top, 0], rim(i, ROTOR, 12)); add(rim(i, ROTOR, 12), rim(i + 1, ROTOR, 12)); }
+  for (let i = 0; i < 8; i++) add(rim(i, 2.4, 8), rim(i + 1, 2.4, 8));
+  // short upright ticks across the disk: a flat roof at blade height runs alongside every line above
+  for (const [r, n] of [[ROTOR, 12], [3.5, 8], [2.2, 8], [1, 4]]) {
+    for (let i = 0; i < n; i++) { const a = rim(i + 0.5, r, n); add([a[0], top - 0.25, a[2]], [a[0], top + 0.2, a[2]]); }
+  }
+  for (const x of [-1, 1]) {
+    add([x, 0.07, -1.7], [x, 0.07, 1.5]); add([x, 1.45, -1.2], [x, 1.45, 1]);
+    add([x, 0.07, -1.5], [x, top + 0.2, -1.5]); add([x, 0.07, 1.3], [x, top + 0.2, 1.3]);
+  }
+  for (const z of [-1.5, 0, 1.5]) add([-1, 0.2, z], [1, 0.2, z]);
+  add([0, 1.15, -2.3], [0, 1.8, 5.1]); add([0, 2.35, -1.2], [0, 2.6, 4.85]); add([0, 0.6, -1.9], [0, 0.6, 1.5]);
+  add([0, 0.6, -2.25], [0, top + 0.2, -2.25]); add([0, 0.6, 4.85], [0, top + 0.2, 4.85]);
+  const t = HELI.tailY;
+  add([HELI.tailX, t - 0.65, HELI.tailZ], [HELI.tailX, t + 0.65, HELI.tailZ]); add([HELI.tailX, t, HELI.tailZ - 0.65], [HELI.tailX, t, HELI.tailZ + 0.65]);
+  return Float32Array.from(out);
+}
+let SEG = null;
+// what the skids rest on: (right, back) places under the hull
+const SKIDS = [0, 0, -1, -1.5, 1, -1.5, -1, 1.4, 1, 1.4, -1, 0, 1, 0, 0, -2];
+// displacement turned by these angles when straight on is blocked, so it slides along a slanting wall
+const SLIDE = [0.6, -0.6, 1.2, -1.2];
+const euler = new THREE.Euler(0, 0, 0, 'YXZ'), quat = new THREE.Quaternion(), from = new THREE.Vector3(), along = new THREE.Vector3();
 
 // ---------------------------------------------------------------- trunks and posts the city draws but collision leaves out
 const tileKeys = new Map();
@@ -365,6 +398,7 @@ export class Vehicles {
       else { v.p.set(v.home.x, v.home.y, v.home.z); v.pyaw = v.home.yaw; }
     } else v.p.y += 6;
     v.vel.set(0, 0, 0); v.yawRate = 0; v.sink = 0; v.grounded = v.type !== 'heli';
+    v.crumbs = v.back = v.stall = 0;
     v.prev.copy(v.p); v.pos.copy(v.p); v.prevYaw = v.yaw = v.pyaw; v.visY = 0; v.awake = true;
   }
 
@@ -672,9 +706,12 @@ export class Vehicles {
     } else {
       const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
       const vf = v.vel.x * fx + v.vel.z * fz, vr = v.vel.x * -fz + v.vel.z * fx;
-      const air = v.grounded ? 0 : 1;
+      const air = v.grounded ? 0 : 1, pitch0 = v.pitch, roll0 = v.roll;
       v.pitch += (air * clamp(-vf * 0.004 - v.throttle * 0.17, -0.32, 0.3) - v.pitch) * damp(4, dt);
       v.roll += (air * clamp(-vr * 0.012 + v.yawRate * vf * 0.004, -0.35, 0.35) - v.roll) * damp(4, dt);
+      // no tilting a blade or the tail into something: keep the last tilt that was clear
+      const hits = v.occupied || v.awake ? this._heliHits(v.p.x, v.p.y, v.p.z, v.pyaw, v.pitch, v.roll, 99) : 0;
+      if (hits && hits > this._heliHits(v.p.x, v.p.y, v.p.z, v.pyaw, pitch0, roll0, 99)) { v.pitch = pitch0; v.roll = roll0; }
       pitch = v.pitch; roll = v.roll;
       v.rotorSpeed += ((v.occupied ? 26 : v.grounded ? 0 : 20) - v.rotorSpeed) * damp(0.9, dt);
       v.rotorA = (v.rotorA + v.rotorSpeed * dt) % (Math.PI * 2);
@@ -761,32 +798,84 @@ export class Vehicles {
     }
   }
 
-  // Blades and tail keep off walls, roofs and decks. Rays see pitched roofs, which the push circles do not;
-  // an overlap already there is eased out, not jumped out of.
-  _rotor(v, h) {
-    const col = this.game.col, p = v.p;
-    if (!col?.ray || (v.grounded && !v.occupied && v.rotorSpeed < 1)) return;
-    // pitched roofs have no wall to push off: rise over whatever stands under the nose, the belly or the tail
-    if (!v.grounded) {
-      let top = -Infinity;
-      for (let i = 0; i < 5; i++) {
-        const o = i === 0 ? 2.2 : i === 1 ? 0 : i === 2 ? -2.4 : -4.8, side = i === 4 ? 3 : 0, o2 = i === 4 ? 0 : o;
-        const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
-        top = Math.max(top, col.floor(p.x + fx * o2 - fz * side, p.z + fz * o2 + fx * side, p.y + 2.6),
-          side ? col.floor(p.x + fz * side, p.z - fx * side, p.y + 2.6) : -Infinity);
+  // Nothing drawn may enter a wall or roof: a step that would is cut down to the parts of it that are free.
+  // A helicopter already overlapping (left there, or pushed) may always leave: no more lines cut than before.
+  _heliBlock(v, ox, oy, oz, yaw0) {
+    const p = v.p, nx = p.x, ny = p.y, nz = p.z, yaw1 = v.pyaw, pitch = v.pitch, roll = v.roll;
+    if (nx === ox && ny === oy && nz === oz && yaw1 === yaw0) return;
+    if (!this._heliHits(nx, ny, nz, yaw1, pitch, roll)) return;
+    const was = this._heliHits(ox, oy, oz, yaw0, pitch, roll, 99);
+    const free = (x, y, z, yaw) => this._heliHits(x, y, z, yaw, pitch, roll, was) <= was;
+    if (was && (free(nx, ny, nz, yaw1) || (ny > oy && free(ox, ny, oz, yaw0)))) {
+      if (!free(nx, ny, nz, yaw1)) { p.x = ox; p.z = oz; v.pyaw = yaw0; }
+      return;
+    }
+    let yaw = yaw1;
+    if (yaw1 !== yaw0 && !free(ox, oy, oz, yaw1)) { yaw = v.pyaw = yaw0; v.yawRate = 0; }
+    p.x = ox; p.y = oy; p.z = oz;
+    if (ny !== oy) {
+      if (free(ox, ny, oz, yaw)) p.y = ny;
+      else v.vel.y = 0;
+    }
+    const dx = nx - ox, dz = nz - oz;
+    const xOk = dx !== 0 && free(ox + dx, p.y, oz, yaw);
+    if (xOk) p.x = ox + dx;
+    const zOk = dz !== 0 && free(p.x, p.y, oz + dz, yaw);
+    if (zOk) p.z = oz + dz;
+    if (!xOk && !zOk && (dx || dz)) {
+      for (let i = 0; i < SLIDE.length; i++) {
+        const c = Math.cos(SLIDE[i]), s = Math.sin(SLIDE[i]), sx = (dx * c - dz * s) * c, sz = (dx * s + dz * c) * c;
+        if (!free(ox + sx, p.y, oz + sz, yaw)) continue;
+        p.x = ox + sx; p.z = oz + sz;
+        break;
       }
-      if (top > p.y) { p.y = Math.min(top, p.y + 8 * h); v.vel.y = Math.max(v.vel.y, 0); }
+      const l = Math.hypot(dx, dz), mx = p.x - ox, mz = p.z - oz;
+      if (mx || mz) { v.vel.x *= Math.abs(mx) / l; v.vel.z *= Math.abs(mz) / l; }
+      else this._impact(v, -dx / l, -dz / l, 0, 0, 0.2);
+    } else {
+      if (!xOk && dx) this._impact(v, -Math.sign(dx), 0, 0, 0, 0.2);
+      if (!zOk && dz) this._impact(v, 0, -Math.sign(dz), 0, 0, 0.2);
     }
-    for (let i = 0; i < 18; i++) {
-      // twelve blade directions, then the tail boom and both sides of the tail rotor
-      const a = i < 12 ? v.pyaw + i * Math.PI / 6 : v.pyaw + Math.PI + (i % 3 - 1) * 0.14;
-      const reach = i < 12 ? ROTOR : 5.45, dx = -Math.sin(a), dz = -Math.cos(a);
-      const hit = col.ray(p.x, p.y + (i < 12 ? HELI.rotorY : i < 15 ? HELI.tailY : HELI.tailY - 0.6), p.z, dx, 0, dz, reach);
-      if (!(hit < reach)) continue;
-      const k = Math.min(reach - hit, 24 * h) /* more than the top speed covers, less than a visible jump */;
-      p.x -= dx * k; p.z -= dz * k;
-      this._impact(v, -dx, -dz, 0, 0, 0.2);
+  }
+
+  // Wedged under an eave or between a canopy and a wall with no free direction left: asking to climb or back out
+  // flies the helicopter back the way it came, which is known to be open.
+  _heliFree(v, ox, oy, oz, h, leaving) {
+    const p = v.p, T = v.trail ??= new Float32Array(48);
+    if (v.back > 0) {
+      const i = (v.crumb + 15) % 16 * 3, dx = T[i] - ox, dy = T[i + 1] - oy, dz = T[i + 2] - oz, d = Math.hypot(dx, dy, dz);
+      v.back--;
+      const k = d > 1e-3 ? Math.min(1, 4 * h / d) : 0;
+      p.x = ox + dx * k; p.y = oy + dy * k; p.z = oz + dz * k;
+      v.vel.set(0, 0, 0); v.grounded = false;
+      if (d < 0.1) { v.crumb = i / 3; if (--v.crumbs <= 0) v.back = 0; }
+      return;
     }
+    const moved = Math.hypot(p.x - ox, p.y - oy, p.z - oz);
+    v.stall = leaving && moved < 0.02 * h ? (v.stall ?? 0) + 1 : 0;
+    if (v.stall > 60 && v.crumbs > 0) { v.back = 180; v.stall = 0; }
+    // a breadcrumb every 60 cm flown
+    const j = ((v.crumb ?? 0) + 15) % 16 * 3;
+    if (!v.crumbs || Math.hypot(p.x - T[j], p.y - T[j + 1], p.z - T[j + 2]) > 0.6) {
+      const c = (v.crumb ?? 0) * 3;
+      T[c] = p.x; T[c + 1] = p.y; T[c + 2] = p.z;
+      v.crumb = (c / 3 + 1) % 16; v.crumbs = Math.min(16, (v.crumbs ?? 0) + 1);
+    }
+  }
+
+  // how many of the helicopter's lines cut something in this pose; stops counting past `limit`
+  _heliHits(x, y, z, yaw, pitch, roll, limit = 0) {
+    const col = this.game.col;
+    if (!col?.ray) return 0;
+    const S = SEG ??= heliSegments();
+    quat.setFromEuler(euler.set(pitch, yaw, roll));
+    let n = 0;
+    for (let i = 0; i < S.length && n <= limit; i += 7) {
+      from.set(S[i], S[i + 1], S[i + 2]).applyQuaternion(quat);
+      along.set(S[i + 3], S[i + 4], S[i + 5]).applyQuaternion(quat);
+      if (col.ray(x + from.x, y + from.y, z + from.z, along.x, along.y, along.z, S[i + 6]) < S[i + 6]) n++;
+    }
+    return n;
   }
 
   _car(v, h, input) {
@@ -943,6 +1032,7 @@ export class Vehicles {
     }
     v.throttle = fwd;
     v.yawRate += (-turn * 1.6 - v.yawRate) * damp(5, h);
+    const yaw0 = v.pyaw;
     if (!v.grounded) v.pyaw = wrap(v.pyaw + v.yawRate * h);
     const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
     let vf = vel.x * fx + vel.z * fz, vr = vel.x * -fz + vel.z * fx;
@@ -955,20 +1045,29 @@ export class Vehicles {
     const ty = input ? lift * (lift > 0 ? 11 : 10) : -4;
     vel.y += (ty - vel.y) * damp(2.6, h);
     if (p.y > 320 && vel.y > 0) vel.y = 0;
+    const ox = p.x, oy = p.y, oz = p.z;
     p.x += vel.x * h; p.z += vel.z * h;
-    this._hull(v, 0.35, p.y + HULL.heli.y0, p.y + HULL.heli.y1);
-    this._rotor(v, h);
+    this._hull(v, 0.35, p.y + HULL.heli.y0, p.y + HULL.heli.y1); // posts and trunks, too short for the lines
     this._others(v);
     let ny = p.y + vel.y * h;
-    let ground = col ? col.floor(p.x, p.z, p.y + 0.6) : 0;
+    let ground = -Infinity;
+    const cs = Math.cos(v.pyaw), sn = Math.sin(v.pyaw);
+    for (let i = 0; col && i < SKIDS.length; i += 2) {
+      const x = SKIDS[i], z = SKIDS[i + 1];
+      ground = Math.max(ground, col.floor(p.x + x * cs + z * sn, p.z - x * sn + z * cs, p.y + 0.6));
+    }
+    if (!col) ground = 0;
     // over water it hovers just above the surface
     if (!(ground >= WATER_Y)) ground = WATER_Y + 0.4;
-    if (ny <= ground && (vel.y <= 0 || v.grounded)) {
+    // (never pulled up while climbing: something a skid has found higher up may be under something else)
+    if (ny <= ground && vel.y <= 0) {
       if (!v.grounded && vel.y < -6) v.visY = -0.2;
       ny = ground; vel.y = Math.max(0, vel.y);
       v.grounded = true;
     } else v.grounded = false;
     p.y = ny;
+    this._heliBlock(v, ox, oy, oz, yaw0);
+    this._heliFree(v, ox, oy, oz, h, lift > 0 || fwd < 0);
   }
 
   _updateWake(dt) {
