@@ -1,35 +1,44 @@
-// CTA elevated trains on the real lines from cta.js: shared-track block reservation, stations, doors,
-// walk-in cars, rider collision (floorAt / velAt / carry / push), countdowns and announcements.
-import { Vector3 } from 'three/webgpu';
+// CTA trains on the eight real lines from cta.js: shared-track block reservation, ramps and tunnels, stations,
+// doors, turning back at the terminals, walk-in cars, rider collision (floorAt / velAt / carry / push),
+// countdowns and announcements. Every train is simulated; only the nearest get meshes (and can be touched).
+import { Vector3, BufferGeometry, BufferAttribute, Mesh, MeshBasicMaterial, DoubleSide } from 'three/webgpu';
 import * as cta from './cta.js';
 import { boxes, instanced, signBoards, glazing, addTriangles, wheel } from './bus.js';
-import { putMatrix, yawOf, addInteract } from './traffic.js';
+import { yawOf, addInteract } from './traffic.js';
 
 export const FLOOR = 7.6, ROOF = FLOOR + 2.55;
 export const CARS_PER = 4, CAR = 14.6, COUPLE = 0.5, LEN = CARS_PER * CAR + (CARS_PER - 1) * COUPLE;
 export const DOOR_V = 3.6, DOOR_W = 1.5, HALF_W = 1.42, HALF_L = CAR / 2;
-const DS = 3, NODE_R = 2.8, PINCH_R = 3.7, DWELL = 12, PER_LINE = 3, MAX_TRAINS = 16, HEADWAY = 100;
+const DS = 3, NODE_R = 2.8, PINCH_R = 3.7, DWELL = 12, LAYOVER = 20, SPACING = 3200, LEVEL = 4;
+const SLOTS = 16, NEAR = 800, KEEP = 950;   // trains with meshes, and how close to get or keep them
 const MARGIN = Math.ceil((LEN + 14) / DS);
 const ACC = 1.0, BRAKE = 1.0;
 
 // Destination signs. Loop lines read "Loop" on the way in and switch to their terminal half way round it.
 const OUTBOUND = { Brown: 'Kimball', Purple: 'Linden', Orange: 'Midway', Pink: '54th/Cermak' };
-const SOUTH = ['Ashland/63rd', 'Cottage Grove'];
 const LOOP = new Set(['Clark/Lake', 'State/Lake', 'Washington/Wabash', 'Adams/Wabash', 'Harold Washington Library', 'LaSalle/Van Buren', 'Quincy', 'Washington/Wells']);
 export const lineName = L => L.name === 'Purple' ? 'Purple Express' : `${L.name} Line`;
 
-/** What a train of line L shows at distance s; alt picks between Green's two south branches. */
-export function destination(L, s, alt) {
-  if (L.name === 'Green') return L.south ? SOUTH[alt & 1] : 'Harlem/Lake';
-  return s < L.switchS ? 'Loop' : OUTBOUND[L.name] ?? 'Loop';
+/** What a train of line L shows at distance s along it. */
+export function destination(L, s) {
+  return L.dest !== 'Loop' ? L.dest : s < L.switchS ? 'Loop' : OUTBOUND[L.name] ?? 'Loop';
 }
 
 const PANELS = 26; // lit panels and lettering per car
 
 // line colours brightened to read as LEDs on black
-const LED = { Brown: '#d9995a', Purple: '#b48cff', Orange: '#ff7a3c', Pink: '#ff9ec4', Green: '#35e06f' };
+const LED = { Red: '#ff4a4a', Blue: '#4ad0ff', Yellow: '#ffe94a', Brown: '#d9995a', Purple: '#b48cff', Orange: '#ff7a3c', Pink: '#ff9ec4', Green: '#35e06f' };
 
 const hex = c => typeof c === 'string' ? parseInt(c.replace('#', ''), 16) : c;
+
+/** putMatrix for a car that may stand on a ramp: its own heading, pitched by the grade. */
+function putCar(a, i, x, y, z, c, sc) {
+  const o = i * 16, n = Math.hypot(1, c.g), f = sc / n;
+  a[o] = c.hz * sc; a[o + 1] = 0; a[o + 2] = -c.hx * sc; a[o + 3] = 0;
+  a[o + 4] = -c.g * c.hx * f; a[o + 5] = f; a[o + 6] = -c.g * c.hz * f; a[o + 7] = 0;
+  a[o + 8] = c.hx * f; a[o + 9] = c.g * f; a[o + 10] = c.hz * f; a[o + 11] = 0;
+  a[o + 12] = x; a[o + 13] = y; a[o + 14] = z; a[o + 15] = 1;
+}
 
 /** Precomputes geometry, speed limits and conflict nodes for every line. */
 export function buildLines(LINES, STATIONS) {
@@ -37,11 +46,11 @@ export function buildLines(LINES, STATIONS) {
     const p = src.pts, n = p.length >> 1;
     const cum = new Float32Array(n);
     for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
-    const L = { name: src.name, color: hex(src.color), closed: !!src.closed, pts: p, cum, len: cum[n - 1], stops: [] };
+    const L = { name: src.name, color: hex(src.color), dest: src.dest ?? 'Loop', pts: p, rail: src.y ?? null, cum, len: cum[n - 1], stops: [], next: [] };
     L.m = Math.max(1, Math.floor(L.len / DS) + 1);
-    L.x = new Float32Array(L.m); L.z = new Float32Array(L.m);
-    const q = { x: 0, z: 0 };
-    for (let k = 0; k < L.m; k++) { pointAt(L, k * DS, q); L.x[k] = q.x; L.z[k] = q.z; }
+    L.x = new Float32Array(L.m); L.z = new Float32Array(L.m); L.y = new Float32Array(L.m);
+    const q = { x: 0, y: 0, z: 0 };
+    for (let k = 0; k < L.m; k++) { pointAt(L, k * DS, q); L.x[k] = q.x; L.z[k] = q.z; L.y[k] = q.y; }
     return L;
   });
   // speed limits from curvature, then a backwards braking pass
@@ -55,62 +64,74 @@ export function buildLines(LINES, STATIONS) {
     }
     for (let k = L.m - 2; k >= 0; k--) v[k] = Math.min(v[k], Math.sqrt(v[k + 1] ** 2 + 2 * BRAKE * DS));
   }
-  // conflict nodes shared by all lines
-  const grid = new Map(), nx = [], nz = [];
-  const around = (x, z, r, fn) => {
+  // conflict nodes shared by all lines; tracks on different levels never meet
+  const grid = new Map(), nx = [], nz = [], ny = [];
+  const cell = (i, j) => i * 100000 + j;
+  const around = (x, z, y, r, fn) => {
     for (let i = Math.floor((x - r) / 4); i <= Math.floor((x + r) / 4); i++)
       for (let j = Math.floor((z - r) / 4); j <= Math.floor((z + r) / 4); j++) {
-        const l = grid.get(i * 100000 + j);
-        if (l) for (const id of l) if ((nx[id] - x) ** 2 + (nz[id] - z) ** 2 < r * r) fn(id);
+        const l = grid.get(cell(i, j));
+        if (l) for (let n = 0; n < l.length; n++) { const id = l[n]; if ((nx[id] - x) ** 2 + (nz[id] - z) ** 2 < r * r && Math.abs(ny[id] - y) < LEVEL) fn(id); }
       }
   };
   for (const L of lines) for (let k = 0; k < L.m; k++) {
     let found = false;
-    around(L.x[k], L.z[k], 2, () => { found = true; });
+    around(L.x[k], L.z[k], L.y[k], 2, () => { found = true; });
     if (!found) {
-      const key = Math.floor(L.x[k] / 4) * 100000 + Math.floor(L.z[k] / 4);
+      const key = cell(Math.floor(L.x[k] / 4), Math.floor(L.z[k] / 4));
       if (!grid.has(key)) grid.set(key, []);
-      grid.get(key).push(nx.length); nx.push(L.x[k]); nz.push(L.z[k]);
+      grid.get(key).push(nx.length); nx.push(L.x[k]); nz.push(L.z[k]); ny.push(L.y[k]);
     }
   }
+  const users = nx.map(() => []);
   // Where opposite tracks curve closer than the overhanging car bodies need, the two directions exclude each other.
-  const fine = lines.map(L => {
-    const a = [], q = { x: 0, z: 0 }, q2 = { x: 0, z: 0 };
-    for (let k = 0; k < L.m; k++) {
-      pointAt(L, k * DS - 1.5, q); pointAt(L, k * DS + 1.5, q2);
-      const l = Math.hypot(q2.x - q.x, q2.z - q.z) || 1;
-      a.push((q2.x - q.x) / l, (q2.z - q.z) / l);
-    }
-    return a;
-  });
-  const pinch = lines.map((L, li) => {
-    const out = new Uint8Array(L.m);
+  const slow = new Map();   // the samples on curves, by 8 m cell
+  lines.forEach((L, li) => {
     for (let k = 0; k < L.m; k++) {
       if (L.vmax[k] > 12) continue;
-      for (let mi = 0; mi < lines.length && !out[k]; mi++) {
-        const M = lines[mi];
-        for (let j = 0; j < M.m; j++) {
-          if (Math.abs(M.x[j] - L.x[k]) > PINCH_R || Math.abs(M.z[j] - L.z[k]) > PINCH_R) continue;
-          if (Math.hypot(M.x[j] - L.x[k], M.z[j] - L.z[k]) < PINCH_R && fine[li][k * 2] * fine[mi][j * 2] + fine[li][k * 2 + 1] * fine[mi][j * 2 + 1] < -0.5) { out[k] = 1; break; }
+      const key = cell(Math.floor(L.x[k] / 8), Math.floor(L.z[k] / 8));
+      if (!slow.has(key)) slow.set(key, []);
+      slow.get(key).push(li, k);
+    }
+  });
+  const pinch = lines.map(L => new Uint8Array(L.m));
+  const dir = (L, k, out) => {
+    const a = Math.max(0, k - 1), b = Math.min(L.m - 1, k + 1), l = Math.hypot(L.x[b] - L.x[a], L.z[b] - L.z[a]) || 1;
+    out.x = (L.x[b] - L.x[a]) / l; out.z = (L.z[b] - L.z[a]) / l;
+    return out;
+  };
+  const d1 = { x: 0, z: 0 }, d2 = { x: 0, z: 0 };
+  lines.forEach((M, mi) => {
+    for (let j = 0; j < M.m; j++) {
+      dir(M, j, d2);
+      const ci = Math.floor(M.x[j] / 8), cj = Math.floor(M.z[j] / 8);
+      for (let i = ci - 1; i <= ci + 1; i++) for (let c = cj - 1; c <= cj + 1; c++) {
+        const l = slow.get(cell(i, c));
+        if (!l) continue;
+        for (let n = 0; n < l.length; n += 2) {
+          const L = lines[l[n]], k = l[n + 1];
+          if (pinch[l[n]][k] || Math.hypot(M.x[j] - L.x[k], M.z[j] - L.z[k]) >= PINCH_R || Math.abs(M.y[j] - L.y[k]) >= LEVEL) continue;
+          dir(L, k, d1);
+          if (d1.x * d2.x + d1.z * d2.z < -0.5) pinch[l[n]][k] = 1;
         }
       }
     }
-    return out;
   });
-  const users = nx.map(() => []);
   for (let li = 0; li < lines.length; li++) {
     const L = lines[li];
     L.start = new Int32Array(L.m + 1);
     const items = [];
-    for (let k = 0; k < L.m; k++) {
+    let k = 0;
+    const add = id => { items.push(id); users[id].push(li, k); };
+    for (; k < L.m; k++) {
       L.start[k] = items.length;
-      around(L.x[k], L.z[k], pinch[li][k] ? PINCH_R : NODE_R, id => { items.push(id); users[id].push(li, k); });
+      around(L.x[k], L.z[k], L.y[k], pinch[li][k] ? PINCH_R : NODE_R, add);
     }
     L.start[L.m] = items.length;
     L.items = Int32Array.from(items);
   }
   // junction samples: merges, splits and crossings
-  const q = { x: 0, z: 0 }, q2 = { x: 0, z: 0 };
+  const AHEAD = 7;   // samples, about 22 m
   for (let li = 0; li < lines.length; li++) {
     const L = lines[li];
     L.junc = pinch[li].slice();
@@ -120,14 +141,12 @@ export function buildLines(LINES, STATIONS) {
         for (let j = 0; j < u.length; j += 2) {
           const M = lines[u[j]], mk = u[j + 1];
           if (M === L && Math.abs(mk - k) < 12) continue;
-          const s = k * DS, t = mk * DS;
           if (Math.hypot(M.x[mk] - L.x[k], M.z[mk] - L.z[k]) > PINCH_R) continue;
           let differs = false;
-          for (const off of [-22, 22]) {
-            if (!L.closed && (s + off < 0 || s + off > L.len)) continue;
-            if (!M.closed && (t + off < 0 || t + off > M.len)) continue;
-            pointAt(L, s + off, q); pointAt(M, t + off, q2);
-            if (Math.hypot(q.x - q2.x, q.z - q2.z) > 5) differs = true;
+          for (let off = -AHEAD; off <= AHEAD; off += 2 * AHEAD) {
+            const a = k + off, b = mk + off;
+            if (a < 0 || a >= L.m || b < 0 || b >= M.m) continue;
+            if (Math.hypot(L.x[a] - M.x[b], L.z[a] - M.z[b]) > 5) differs = true;
           }
           if (differs) { L.junc[k] = 1; break; }
         }
@@ -135,6 +154,7 @@ export function buildLines(LINES, STATIONS) {
     }
   }
   // stations
+  const q = { x: 0, y: 0, z: 0 }, q2 = { x: 0, y: 0, z: 0 };
   for (let li = 0; li < lines.length; li++) {
     const L = lines[li];
     for (const st of LINES[li].stops) {
@@ -143,6 +163,7 @@ export function buildLines(LINES, STATIONS) {
       pointAt(L, st.s, q);
       let plat = null, best = 12;
       for (const p of station.platforms ?? []) {
+        if (Math.abs((p.floor ?? FLOOR) - q.y - 1) > 1.2) continue;
         // distance from the track point to the platform's centre line
         const dx = q.x - p.x, dz = q.z - p.z, t = Math.max(-p.len / 2, Math.min(p.len / 2, dx * p.dirx + dz * p.dirz));
         const d = Math.hypot(dx - p.dirx * t, dz - p.dirz * t);
@@ -166,20 +187,24 @@ export function buildLines(LINES, STATIONS) {
     L.stops.sort((a, b) => a.s - b.s);
     const loop = L.stops.filter(s => LOOP.has(s.name));
     L.switchS = loop.length ? (loop[0].s + loop[loop.length - 1].s) / 2 : L.len / 2;
-    L.south = L.pts[L.pts.length - 1] > L.pts[1];
+  }
+  // where a train goes on from the last stop: the lines of its colour that begin at that station
+  for (const L of lines) {
+    const end = L.stops[L.stops.length - 1];
+    if (end) lines.forEach((M, i) => { if (M.name === L.name && M.stops[0]?.station === end.station) L.next.push(i); });
   }
   return { lines, nodes: nx.length };
 }
 
 export function pointAt(L, s, out) {
-  const p = L.pts, cum = L.cum, n = cum.length;
-  if (L.closed) { s %= L.len; if (s < 0) s += L.len; }
+  const p = L.pts, cum = L.cum, n = cum.length, y = L.rail;
   let lo = 0;
   if (s >= L.len) lo = n - 2;
   else if (s > 0) { let hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m; } }
   const t = (s - cum[lo]) / (cum[lo + 1] - cum[lo] || 1); // outside the line this extrapolates the end segment
   out.x = p[lo * 2] + (p[lo * 2 + 2] - p[lo * 2]) * t;
   out.z = p[lo * 2 + 1] + (p[lo * 2 + 3] - p[lo * 2 + 1]) * t;
+  out.y = y ? y[lo] + (y[lo + 1] - y[lo]) * Math.max(0, Math.min(1, t)) : FLOOR - 1;
   return out;
 }
 
@@ -193,26 +218,53 @@ export class Train {
     this.owner = new Int16Array(built.nodes).fill(-1);
     this.refs = new Uint16Array(built.nodes);
     this.trains = [];
-    for (let id = 0; id < MAX_TRAINS; id++) {
-      const cars = [];
-      for (let i = 0; i < CARS_PER; i++) cars.push({ x: 0, z: 0, hx: 0, hz: 1, px: 0, pz: 0, phx: 0, phz: 1 });
-      this.trains.push({ id, active: false, line: null, li: 0, s: 0, v: 0, rel: 0, res: 0, next: 0, dwell: 0, atStop: null, open: 0, side: 1, stopped: 0, cars, said: 0, alt: 0, dest: '' });
-    }
-    this.timers = this.lines.map((L, i) => i * 11);
-    this.alt = 0; this._etaTrain = null;
-    this.stats = { removed: 0, spawned: 0, served: this.lines.map(L => new Uint16Array(L.stops.length)), maxStall: 0 };
+    this.slots = new Array(SLOTS).fill(null);
+    this.stats = { removed: 0, spawned: 0, turned: 0, served: this.lines.map(L => new Uint16Array(L.stops.length)), maxStall: 0 };
     this.lastDt = 1 / 60;
     this.nx = 0; this.nz = 0;
-    this.riding = null; this.nearDist = 1e9; this.nearSpeed = 0;
+    this.riding = null; this.under = false; this.nearDist = 1e9; this.nearSpeed = 0;
     this._vel = { x: 0, y: 0, z: 0, yawRate: 0 };
-    this._q = { x: 0, z: 0 }; this._q2 = { x: 0, z: 0 }; this._v = new Vector3();
-    this._hintT = 0; this._hintText = null;
+    this._q = { x: 0, y: 0, z: 0 }; this._q2 = { x: 0, y: 0, z: 0 }; this._v = new Vector3();
+    this._hintT = 0; this._hintText = null; this._slotT = 0; this._want = [];
+    this._populate();
     this._meshes();
+    this._tunnelMesh();
     this.warming = true;
-    for (let t = 0; t < 900; t += 0.5) this._simulate(0.5);
+    for (let t = 0; t < 120; t += 0.5) this._simulate(0.5);
     this.warming = false;
-    for (const t of this.trains) if (t.active) { this._pose(t); this._pose(t); }
     addInteract(game, p => this._board(p));
+  }
+
+  /** Trains spread along every line, each with its own block of track. */
+  _populate() {
+    this.lines.forEach((L, li) => {
+      if (!L.stops.length) return;
+      for (let s = L.stops[0].head, n = 0; s < L.len - 120; s += SPACING, n++) {
+        const t = this._train();
+        if (this._place(t, li, s)) t.dwell = t.atStop ? (n * 5) % DWELL : 0;
+      }
+    });
+  }
+  _train() {
+    const cars = [];
+    for (let i = 0; i < CARS_PER; i++) cars.push({ x: 1e9, z: 1e9, y: FLOOR, g: 0, hx: 0, hz: 1, px: 1e9, pz: 1e9, phx: 0, phz: 1, on: false });
+    const t = { id: this.trains.length, slot: -1, active: false, line: null, li: 0, s: 0, v: 0, rel: 0, res: 0, next: 0, dwell: 0, atStop: null, open: 0, side: 1, stopped: 0, cars, said: 0, turns: 0, dest: '' };
+    this.trains.push(t);
+    return t;
+  }
+  /** Puts an idle train at distance s of line li, if that track is free. */
+  _place(t, li, s) {
+    const L = this.lines[li];
+    t.line = L; t.li = li; t.s = s; t.v = 0;
+    t.rel = t.res = Math.floor((s - LEN) / DS) - 2;
+    if (!this._extend(t, s + 45)) { this._releaseTo(t, t.res * DS); return false; }
+    t.active = true; t.dwell = 0; t.open = 0; t.atStop = null; t.stopped = 0; t.next = 0; t.said = 0;
+    while (t.next < L.stops.length && L.stops[t.next].head < s - 0.5) t.next++;
+    const at = L.stops[t.next];
+    if (at && at.head - s < 0.5) { t.atStop = at; t.side = at.side; }
+    t.dest = destination(L, s - LEN / 2);
+    this.stats.spawned++;
+    return true;
   }
 
   // ---------- meshes ----------
@@ -318,7 +370,7 @@ export class Train {
       b.push([0, 1.13, z, 0.82, 0.4, 0.09, steel], [0, 1.94, z, 0.82, 0.1, 0.09, steel]);
       for (const x of [-0.3, 0.3]) b.push([x, 1.61, z, 0.22, 0.56, 0.09, steel]);
     }
-    const n = MAX_TRAINS * CARS_PER, scene = this.game.scene;
+    const n = SLOTS * CARS_PER, scene = this.game.scene;
     this.body = instanced(scene, addTriangles(boxes(b), tris), n);
     // one leaf of a double door: smooth steel with a rounded window
     const half = DOOR_W / 2, leaf = [[0, 0.47, 0, 0.06, 0.94, half, steel], [0, 2.21, 0, 0.06, 0.34, half, steel]], trim = [];
@@ -333,13 +385,17 @@ export class Train {
     glazing(scene, this.door, [[0, 1.42, 0, 0.02, 0.96, half - 0.24, 0xffffff]]);
     // lit signs, lamps and lettering: one draw call
     const labels = [], clear = 'rgba(0,0,0,0)', ink = '#0b0c0e';
+    const made = new Map();   // one pair of labels per line and destination
     this.labelOf = this.lines.map(L => {
       const out = {};
-      const dests = L.name === 'Green' ? (L.south ? SOUTH : ['Harlem/Lake']) : ['Loop', OUTBOUND[L.name] ?? 'Loop'];
+      const dests = L.dest !== 'Loop' ? [L.dest] : ['Loop', OUTBOUND[L.name] ?? 'Loop'];
       for (const d of dests) {
-        out[d] = labels.length;
-        const fg = LED[L.name] ?? '#ffffff';
-        labels.push({ text: `${lineName(L)} ${d}`.toUpperCase(), bg: ink, fg, w: 640, h: 96 }, { text: d.toUpperCase(), bg: ink, fg, w: 384, h: 96 });
+        const key = `${L.name} ${d}`, fg = LED[L.name] ?? '#ffffff';
+        if (!made.has(key)) {
+          made.set(key, labels.length);
+          labels.push({ text: `${lineName(L)} ${d}`.toUpperCase(), bg: ink, fg, w: 640, h: 96 }, { text: d.toUpperCase(), bg: ink, fg, w: 384, h: 96 });
+        }
+        out[d] = made.get(key);
       }
       return out;
     });
@@ -347,7 +403,7 @@ export class Train {
     for (const fg of ['#fff6da', '#ff2a1c', '#1b4a96', '#c41f30']) labels.push({ text: '\u25CF', fg, bg: clear, w: 96, h: 96 }); // head, tail, logo, ring
     labels.push({ text: 'cta', fg: '#ffffff', bg: clear, w: 96, h: 64 });
     for (let i = 0; i < n; i++) labels.push({ text: String(5001 + i), bg: clear, fg: '#111316', w: 128, h: 56 });
-    for (let i = 0; i < MAX_TRAINS; i++) labels.push({ text: String(601 + i), bg: ink, fg: '#f2f4f6', w: 96, h: 56 }); // run numbers
+    for (let i = 0; i < SLOTS; i++) labels.push({ text: String(601 + i), bg: ink, fg: '#f2f4f6', w: 96, h: 56 }); // run numbers
     this.boards = signBoards(scene, labels, n * PANELS);
   }
 
@@ -365,8 +421,8 @@ export class Train {
     const L = t.line;
     for (let i = L.start[k], e = L.start[k + 1]; i < e; i++) { const n = L.items[i]; if (--this.refs[n] === 0) this.owner[n] = -1; }
   }
-  /** Sample index -> index into the line's arrays, or -1 off the map. */
-  _k(L, k) { return L.closed ? ((k % L.m) + L.m) % L.m : k >= 0 && k < L.m ? k : -1; }
+  /** Sample index -> index into the line's arrays, or -1 off the ends. */
+  _k(L, k) { return k >= 0 && k < L.m ? k : -1; }
 
   /** Extends the reserved track [rel, res) past `want` metres; junctions are taken whole or not at all. */
   _extend(t, want) {
@@ -386,68 +442,38 @@ export class Train {
     for (; t.rel < upto; t.rel++) { const i = this._k(t.line, t.rel); if (i >= 0) this._drop(t, i); }
   }
 
-  _spawn(li) {
-    const t = this.trains.find(t => !t.active);
-    if (!t) return false;
-    const L = this.lines[li];
-    t.line = L; t.li = li; t.s = L.closed ? LEN : 0; t.v = L.closed ? 0 : 9;
-    t.rel = t.res = Math.floor((t.s - LEN) / DS) - 2;
-    if (!this._extend(t, t.s + 70)) { this._releaseTo(t, t.res * DS); return false; }
-    t.active = true; t.dwell = 0; t.open = 0; t.atStop = null; t.stopped = 0; t.next = 0; t.said = 0;
-    while (t.next < L.stops.length && L.stops[t.next].head < t.s) t.next++;
-    if (L.south && L.name === 'Green') t.alt = this.alt++ & 1;
-    if (!this.warming) { this._pose(t); this._pose(t); }
-    this.stats.spawned++;
-    return true;
-  }
-
   _remove(t) {
     this._releaseTo(t, t.res * DS);
     t.active = false;
-    const a = t.id * CARS_PER * 16;
-    this.body.instanceMatrix.array.fill(0, a, a + CARS_PER * 16);
-    this.door.instanceMatrix.array.fill(0, a * 8, (a + CARS_PER * 16) * 8);
-    this.boards.hide(t.id * CARS_PER * PANELS, CARS_PER * PANELS);
+    this._unslot(t);
     if (this.riding?.train === t) this.riding = null;
   }
 
   _simulate(dt) {
-    let live = 0;
-    for (const t of this.trains) if (t.active) live++;
-    for (let li = 0; li < this.lines.length; li++) {
-      this.timers[li] -= dt;
-      if (this.timers[li] > 0 || live >= MAX_TRAINS) continue;
-      let n = 0;
-      for (const t of this.trains) if (t.active && t.li === li) n++;
-      if (n < PER_LINE && this._spawn(li)) { this.timers[li] = HEADWAY; live++; }
-      else this.timers[li] = 5;
+    for (const t of this.trains) {
+      if (t.active) this._run(t, dt);
+      else if (t.line && (t.dwell -= dt) <= 0) {   // one that was stuck comes back at the start of its line
+        if (!this._place(t, t.li, t.line.stops[0].head)) t.dwell = 10;
+      }
     }
-    for (const t of this.trains) if (t.active) this._run(t, dt);
   }
 
   _run(t, dt) {
-    const L = t.line;
-    let stop = null;
-    if (L.stops.length) {
-      if (t.next >= L.stops.length && L.closed) t.next = 0;
-      stop = t.next < L.stops.length ? L.stops[t.next] : null;
-    }
-    // wait with doors open, then leave
+    const L = t.line, stop = t.next < L.stops.length ? L.stops[t.next] : null;
+    // wait at the station (doors open where there is a platform), then leave, or turn back at the terminal
     if (t.atStop) {
       t.dwell += dt;
-      t.open = t.dwell < DWELL - 1.5 ? Math.min(1, t.open + dt * 1.6) : Math.max(0, t.open - dt * 1.6);
+      const last = t.next === L.stops.length - 1 && L.next.length, wait = last ? LAYOVER : t.atStop.platform ? DWELL : 8;
+      t.open = t.atStop.platform && t.dwell < wait - 1.5 ? Math.min(1, t.open + dt * 1.6) : Math.max(0, t.open - dt * 1.6);
       t.stopped = 0;
-      if (t.dwell < DWELL) return;
+      if (t.dwell < wait) return;
+      if (last) { this._turnBack(t); return; }
       t.atStop = null; t.open = 0; t.said = 0; t.next++;
       return;
     }
-    let toStop = Infinity;
-    if (stop) {
-      toStop = stop.head - t.s;
-      if (L.closed && toStop < -40) toStop += L.len;
-    }
+    const toStop = stop ? stop.head - t.s : Infinity;
     this._extend(t, t.s + Math.min(t.v * t.v / (2 * BRAKE) + 45, 220));
-    const auth = (!L.closed && t.res * DS > L.len) ? Infinity : t.res * DS - 8 - t.s;
+    const auth = t.res * DS > L.len ? Infinity : t.res * DS - 8 - t.s;
     const k = this._k(L, Math.floor(t.s / DS));
     let vmax = k >= 0 ? L.vmax[k] : 13;
     for (let o = 4; o * DS < LEN; o += 4) { const j = this._k(L, Math.floor(t.s / DS) - o); if (j >= 0 && L.vmax[j] < vmax) vmax = L.vmax[j] + 1; }
@@ -467,12 +493,44 @@ export class Train {
     if (t.v < 0.05) {
       t.stopped += dt;
       if (t.stopped > this.stats.maxStall) this.stats.maxStall = t.stopped;
-      if (t.stopped > 150) { this.stats.removed++; this._remove(t); return; }
+      if (t.stopped > 240 && this.riding?.train !== t) { this.stats.removed++; this._remove(t); t.dwell = 30; return; }
     } else t.stopped = 0;
     this._releaseTo(t, t.s - LEN - 6);
-    if (L.closed) {
-      if (t.s - LEN > L.len) { t.s -= L.len; t.rel -= L.m; t.res -= L.m; }
-    } else if (t.s - LEN > L.len) this._remove(t);
+    if (t.s - LEN > L.len) { this._remove(t); t.dwell = 30; }
+  }
+
+  /** The train at the last stop takes over the line going back: it now leads with its other end. */
+  _turnBack(t) {
+    const from = t.line, li = from.next[(t.id + t.turns) % from.next.length], M = this.lines[li];
+    const old = { li: t.li, s: t.s };
+    this._releaseTo(t, t.res * DS);
+    t.line = M; t.li = li; t.s = M.stops[0].head;
+    t.rel = t.res = Math.floor((t.s - LEN) / DS) - 2;
+    if (!this._extend(t, t.s + 45)) {   // its platform is taken: stay and try again
+      this._releaseTo(t, t.res * DS);
+      t.line = from; t.li = old.li; t.s = old.s;
+      t.rel = t.res = Math.floor((t.s - LEN) / DS) - 2;
+      this._extend(t, t.s);
+      t.dwell -= 3;
+      return;
+    }
+    t.turns++; this.stats.turned++;
+    t.atStop = M.stops[0]; t.side = t.atStop.side; t.next = 0; t.dwell = 0; t.open = 0; t.v = 0; t.said = 0; t.stopped = 0;
+    t.dest = destination(M, t.s - LEN / 2);
+    this.stats.served[li][0]++;
+    // a rider stays where they stand in their car
+    const P = this.game.player;
+    let car = null, u = 0, v = 0;
+    if (this.riding?.train === t && P?.carry && this._find(P.pos.x, P.pos.z, HALF_W + 0.3, HALF_L + 0.3, false, P.pos.y) && this._t === t) { car = this._c; u = this._u; v = this._vl; }
+    t.cars.reverse();
+    if (t.slot >= 0) { this._pose(t); this._pose(t); }
+    if (car) {
+      const yaw = yawOf(car.hx, car.hz), d = this.local(car, -u, -v, FLOOR, this._v);
+      const turn = ((yaw - yawOf(-car.hx, -car.hz) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;   // the car itself has not turned
+      P.carry(d.x - P.pos.x, d.z - P.pos.z, turn * 0);
+      P.pos.y = d.y;
+      this.game.hud?.toast?.(`End of the line. This train now runs to ${t.dest}.`);
+    }
   }
 
   // ---------- pose and rendering ----------
@@ -485,25 +543,128 @@ export class Train {
       const hx = a.x - b.x, hz = a.z - b.z, l = Math.hypot(hx, hz) || 1;
       c.hx = hx / l; c.hz = hz / l;
       c.x = (a.x + b.x) / 2; c.z = (a.z + b.z) / 2;
-      c.on = L.closed || (mid > -HALF_L && mid < L.len + HALF_L);
+      c.y = (a.y + b.y) / 2 + 1; c.g = (a.y - b.y) / l;
+      c.on = mid > -HALF_L && mid < L.len + HALF_L;
     }
   }
 
-  /** World point of car-space (u right, v forward). */
-  local(c, u, v, y, out) { return out.set(c.x + c.hx * v - c.hz * u, y, c.z + c.hz * v + c.hx * u); }
+  /** World point of car-space (u right, v forward); y as if the car floor were at FLOOR. */
+  local(c, u, v, y, out) { return out.set(c.x + c.hx * v - c.hz * u, c.y + c.g * v + y - FLOOR, c.z + c.hz * v + c.hx * u); }
+
+  /** Gives meshes to the trains nearest (x, z), the ridden one first. */
+  _assign(x, z) {
+    const want = this._want, q = this._q;
+    want.length = 0;
+    for (const t of this.trains) {
+      if (!t.active) continue;
+      pointAt(t.line, t.s - LEN / 2, q);
+      const d = this.riding?.train === t ? 0 : Math.hypot(q.x - x, q.z - z);
+      if (d < (t.slot >= 0 ? KEEP : NEAR)) want.push({ t, d });
+    }
+    want.sort((a, b) => a.d - b.d);
+    if (want.length > SLOTS) want.length = SLOTS;
+    for (const t of this.slots) if (t && !want.some(w => w.t === t)) this._unslot(t);
+    for (const { t } of want) {
+      if (t.slot >= 0) continue;
+      const k = this.slots.indexOf(null);
+      this.slots[k] = t; t.slot = k;
+      this._pose(t); this._pose(t);
+    }
+  }
+  _unslot(t) {
+    const k = t.slot;
+    if (k < 0) return;
+    this.slots[k] = null; t.slot = -1;
+    for (const c of t.cars) { c.x = c.z = c.px = c.pz = 1e9; c.on = false; }
+    const a = k * CARS_PER * 16;
+    this.body.instanceMatrix.array.fill(0, a, a + CARS_PER * 16);
+    this.door.instanceMatrix.array.fill(0, a * 8, (a + CARS_PER * 16) * 8);
+    this.boards.hide(k * CARS_PER * PANELS, CARS_PER * PANELS);
+  }
+
+  // ---------- tunnel ----------
+  // Underground there is nothing to see but the tunnel: a dark tube that follows the track round the ridden
+  // train, with a lamp now and then. The rest of the world is not drawn meanwhile.
+  _tunnelMesh() {
+    const N = this.tunnelN = 44;
+    const ring = [[-3.4, -1.0], [3.4, -1.0], [3.4, 3.4], [2.2, 4.3], [-2.2, 4.3], [-3.4, 3.4]];
+    this.ring = ring;
+    const R = ring.length, tris = N * R * 6 + 2 * R * 3;
+    const geo = new BufferGeometry();
+    const pos = new BufferAttribute(new Float32Array(tris * 3), 3), col = new BufferAttribute(new Float32Array(tris * 3), 3);
+    geo.setAttribute('position', pos); geo.setAttribute('color', col);
+    const m = this.tunnel = new Mesh(geo, new MeshBasicMaterial({ vertexColors: true, side: DoubleSide, fog: false }));
+    m.frustumCulled = false; m.visible = false; m.userData.below = true;
+    this.game.scene?.add(m);
+    for (const o of [this.body, this.door, this.boards.mesh, ...this.panes]) o.userData.below = true;
+    this._hidden = [];
+  }
+  _drawTunnel(t) {
+    const N = this.tunnelN, ring = this.ring, R = ring.length, pos = this.tunnel.geometry.attributes.position, col = this.tunnel.geometry.attributes.color;
+    const P = pos.array, C = col.array, L = t.line, a = this._q, b = this._q2, STEP = 6;
+    // the rings stand at fixed distances along the line, so the lamps pass by
+    const first = Math.floor((t.s - LEN - 90) / STEP);
+    let o = 0;
+    const cur = [], nxt = [];
+    const make = (k, out) => {
+      const s = k * STEP;
+      pointAt(L, s - 1, a); pointAt(L, s + 1, b);
+      const l = Math.hypot(b.x - a.x, b.z - a.z) || 1, rx = -(b.z - a.z) / l, rz = (b.x - a.x) / l;
+      pointAt(L, s, a);
+      for (let i = 0; i < R; i++) out[i] = [a.x + rx * ring[i][0], a.y + ring[i][1], a.z + rz * ring[i][0]];
+    };
+    const tri = (p, q, r, c) => { for (const v of [p, q, r]) { P[o] = v[0]; P[o + 1] = v[1]; P[o + 2] = v[2]; C[o] = c[0]; C[o + 1] = c[1]; C[o + 2] = c[2]; o += 3; } };
+    make(first, cur);
+    for (let n = 0; n < N; n++) {
+      const k = first + n;
+      make(k + 1, nxt);
+      for (let i = 0; i < R; i++) {
+        const j = (i + 1) % R, lamp = (i === 1 || i === R - 1) && ((k % 3) + 3) % 3 === 0;
+        const shade = i === 0 ? 0.006 : ((k & 1) ? 0.012 : 0.017) * (i === 3 ? 0.6 : 1);
+        const c = [shade, shade, shade * 1.1];
+        tri(cur[i], cur[j], nxt[j], c); tri(cur[i], nxt[j], nxt[i], c);
+        if (lamp) {   // a small fitting on the wall
+          const at = (f, g) => [0, 1, 2].map(x => cur[i][x] + (cur[j][x] - cur[i][x]) * f + (nxt[i][x] - cur[i][x]) * g);
+          const e = (p) => [p[0] + (i === 1 ? -1 : 1) * 0.02, p[1], p[2] + (i === 1 ? -1 : 1) * 0.02];
+          const f0 = i === 1 ? 0.7 : 0.26, f1 = f0 + 0.04, light = [1, 0.82, 0.45];
+          tri(e(at(f0, 0.4)), e(at(f1, 0.4)), e(at(f1, 0.55)), light); tri(e(at(f0, 0.4)), e(at(f1, 0.55)), e(at(f0, 0.55)), light);
+        } else o += 18;
+      }
+      for (let i = 0; i < R; i++) cur[i] = nxt[i];
+    }
+    // black ends
+    for (const k of [first, first + N]) {
+      make(k, cur);
+      for (let i = 1; i < R - 1; i++) tri(cur[0], cur[i], cur[i + 1], [0, 0, 0]);
+    }
+    P.fill(0, o);
+    pos.needsUpdate = true; col.needsUpdate = true;
+  }
+  /** While the player rides below ground, only the train, the tunnel and the people are drawn. */
+  _below(on) {
+    this.under = on;
+    this.tunnel.visible = on;
+    const hidden = this._hidden;
+    if (!on) { for (const o of hidden) o.visible = true; hidden.length = 0; return; }
+    const P = this.game.player, people = this.game.people?.figures?.mesh;
+    for (const o of this.game.scene.children) {
+      if (!o.visible || o.userData.below || o.isLight || o === P?.root || o === people || o.userData.person) continue;
+      o.visible = false; hidden.push(o);
+    }
+  }
 
   _boards(t, c, i, o) {
     const b = this.boards, v = this._v;
     if (!c.on) return b.hide(o, PANELS);
-    const l = this.labelOf[t.li][t.dest], x = this.extra, num = x + 5 + t.id * CARS_PER + i;
+    const l = this.labelOf[t.li][t.dest], x = this.extra, num = x + 5 + t.slot * CARS_PER + i;
     let k = o;
     const side = (sd, along, y, w, h, label, lift = 0) => {
-      this.local(c, sd * (HALF_W + 0.022 + lift), along, 0, v);
-      b.label(k, label); b.place(k++, v.x, FLOOR + y, v.z, -c.hz * sd, c.hx * sd, w, h);
+      this.local(c, sd * (HALF_W + 0.022 + lift), along, FLOOR, v);
+      b.label(k, label); b.place(k++, v.x, v.y + y, v.z, -c.hz * sd, c.hx * sd, w, h);
     };
     const end = (way, across, y, w, h, label, lift = 0) => {
-      this.local(c, across, way * (HALF_L + 0.025 + lift), 0, v);
-      b.label(k, label); b.place(k++, v.x, FLOOR + y, v.z, c.hx * way, c.hz * way, w, h);
+      this.local(c, across, way * (HALF_L + 0.025 + lift), FLOOR, v);
+      b.label(k, label); b.place(k++, v.x, v.y + y, v.z, c.hx * way, c.hz * way, w, h);
     };
     for (const sd of [-1, 1]) {
       side(sd, 0, 1.73, 2.5, 0.34, l);                       // LED sign in the windows
@@ -518,7 +679,7 @@ export class Train {
       if (!shown) { b.hide(k, 4); k += 4; }
       else {
         end(way, 0, 2.27, 1.08, 0.28, l + 1);
-        end(way, -way * 0.905, 1.83, 0.32, 0.18, x + 5 + MAX_TRAINS * CARS_PER + t.id);
+        end(way, -way * 0.905, 1.83, 0.32, 0.18, x + 5 + SLOTS * CARS_PER + t.slot);
         for (const s of [-1, 1]) end(way, s * 0.88, 0.6, 0.36, 0.36, way > 0 ? x : x + 1, 0.012);
       }
       // the car number on each end door
@@ -527,16 +688,15 @@ export class Train {
   }
 
   _draw(t) {
-    t.dest = destination(t.line, t.atStop ? t.atStop.s : t.s - LEN / 2, t.alt);
     const bm = this.body.instanceMatrix.array, dm = this.door.instanceMatrix.array;
     for (let i = 0; i < CARS_PER; i++) {
-      const c = t.cars[i], id = t.id * CARS_PER + i, sc = c.on ? 1 : 0;
-      putMatrix(bm, id, c.x, FLOOR, c.z, c.hx, c.hz, sc);
+      const c = t.cars[i], id = t.slot * CARS_PER + i, sc = c.on ? 1 : 0;
+      putCar(bm, id, c.x, c.y, c.z, c, sc);
       for (let k = 0; k < 8; k++) {
         const side = k & 4 ? 1 : -1, door = k & 2 ? DOOR_V : -DOOR_V, leaf = k & 1 ? 1 : -1;
         const open = side === t.side ? t.open : 0;
         const v = this.local(c, side * (HALF_W + 0.005 + open * 0.03), door + leaf * (DOOR_W / 4 + open * DOOR_W * 0.48), FLOOR, this._v);
-        putMatrix(dm, id * 8 + k, v.x, v.y, v.z, c.hx, c.hz, sc);
+        putCar(dm, id * 8 + k, v.x, v.y, v.z, c, sc);
       }
       this._boards(t, c, i, id * PANELS);
     }
@@ -547,13 +707,18 @@ export class Train {
     this.lastDt = dt;
     this._simulate(dt);
     const P = this.game.player, pos = P?.pos;
+    for (const t of this.trains) if (t.active) t.dest = destination(t.line, t.atStop ? t.atStop.s : t.s - LEN / 2);
+    if (pos && ((this._slotT -= dt) <= 0 || Math.hypot(pos.x - this._ax, pos.z - this._az) > 60)) {
+      this._slotT = 0.3; this._ax = pos.x; this._az = pos.z;
+      this._assign(pos.x, pos.z);
+    }
     let near = 1e9, speed = 0;
-    for (const t of this.trains) {
-      if (!t.active) continue;
+    for (const t of this.slots) {
+      if (!t) continue;
       this._pose(t);
       this._draw(t);
       if (pos) for (const c of t.cars) {
-        const d = Math.hypot(c.x - pos.x, c.z - pos.z, FLOOR - pos.y);
+        const d = Math.hypot(c.x - pos.x, c.z - pos.z, c.y - pos.y);
         if (c.on && d < near) { near = d; speed = t.v; }
       }
     }
@@ -563,14 +728,17 @@ export class Train {
     this.door.instanceMatrix.needsUpdate = true;
     this.boards.dirty();
     if (pos) this._passenger(dt, P);
+    const t = this.riding?.train, below = !!t && t.cars[1].y < 0.5 && P.pos.y < 1.5;
+    if (below) this._drawTunnel(t);
+    if (below || this.under) this._below(below);
   }
 
   // ---------- rider queries ----------
-  /** Car under/around (x,z); previous=true tests last frame's pose. Sets this._u, this._vl. */
-  _find(x, z, maxU, maxV, previous) {
-    for (let j = 0; j < this.trains.length; j++) {
-      const t = this.trains[j];
-      if (!t.active) continue;
+  /** Car under/around (x,z), at height y if given; previous=true tests last frame's pose. Sets this._u, this._vl. */
+  _find(x, z, maxU, maxV, previous, y) {
+    for (let j = 0; j < SLOTS; j++) {
+      const t = this.slots[j];
+      if (!t) continue;
       for (let i = 0; i < CARS_PER; i++) {
         const c = t.cars[i];
         const dx = x - (previous ? c.px : c.x), dz = z - (previous ? c.pz : c.z);
@@ -578,6 +746,7 @@ export class Train {
         const hx = previous ? c.phx : c.hx, hz = previous ? c.phz : c.hz;
         const v = dx * hx + dz * hz, u = -dx * hz + dz * hx;
         if (v > maxV || v < -maxV || u > maxU || u < -maxU) continue;
+        if (y !== undefined && (y < c.y - 1.2 || y > c.y + 4.5)) continue;
         this._u = u; this._vl = v; this._t = t; this._c = c;
         return c;
       }
@@ -589,15 +758,29 @@ export class Train {
   }
 
   floorAt(x, z, yMax) {
-    if (yMax < FLOOR - 0.01 || !this._find(x, z, HALF_W + 0.6, HALF_L + 0.26, false)) return -Infinity;
-    const u = this._u;
-    if (Math.abs(u) > HALF_W) return this._inDoor(this._t, u, this._vl, 0) && yMax < ROOF ? FLOOR : -Infinity;
-    return ROOF <= yMax ? ROOF : FLOOR;
+    let best = -Infinity;
+    for (let j = 0; j < SLOTS; j++) {
+      const t = this.slots[j];
+      if (!t) continue;
+      for (let i = 0; i < CARS_PER; i++) {
+        const c = t.cars[i], dx = x - c.x, dz = z - c.z;
+        if (dx > 9 || dx < -9 || dz > 9 || dz < -9 || !c.on) continue;
+        const v = dx * c.hx + dz * c.hz, u = -dx * c.hz + dz * c.hx;
+        if (v > HALF_L + 0.26 || v < -HALF_L - 0.26 || u > HALF_W + 0.6 || u < -HALF_W - 0.6) continue;
+        const floor = c.y + c.g * v, roof = floor + ROOF - FLOOR;
+        if (yMax < floor - 0.01) continue;
+        let y = -Infinity;
+        if (Math.abs(u) > HALF_W) { if (this._inDoor(t, u, v, 0) && yMax < roof) y = floor; }
+        else y = roof <= yMax ? roof : floor;
+        if (y > best) best = y;
+      }
+    }
+    return best;
   }
 
   /** Where the point (x,z) of a car was one frame ago -> velocity. Returns null away from a train. */
   velAt(x, z, y) {
-    if ((y !== undefined && y < FLOOR - 0.6) || !this._find(x, z, HALF_W + 0.1, HALF_L + 0.3, false)) return null;
+    if (!this._find(x, z, HALF_W + 0.1, HALF_L + 0.3, false, y)) return null;
     const c = this._c, v = this._vl, u = this._u, o = this._vel;
     o.x = (x - (c.px + c.phx * v - c.phz * u)) / this.lastDt;
     o.z = (z - (c.pz + c.phz * v + c.phx * u)) / this.lastDt;
@@ -608,8 +791,8 @@ export class Train {
   /** Called right after the trains move: carries a riding player with the car it was standing on. */
   _carry(P) {
     const pos = P.pos;
-    if (!P.riding || !P.carry || pos.y < FLOOR - 0.6) return;
-    if (!this._find(pos.x, pos.z, HALF_W + 0.6, HALF_L + 0.5, true)) return;
+    if (!P.riding || !P.carry) return;
+    if (!this._find(pos.x, pos.z, HALF_W + 0.6, HALF_L + 0.5, true, pos.y)) return;
     const c = this._c, v = this._vl, u = this._u;
     const dyaw = ((yawOf(c.hx, c.hz) - yawOf(c.phx, c.phz) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     P.carry(c.x + c.hx * v - c.hz * u - pos.x, c.z + c.hz * v + c.hx * u - pos.z, dyaw);
@@ -617,8 +800,9 @@ export class Train {
 
   /** Keeps a body of radius r inside / outside the car walls, like col.push. */
   push(p, r, y0, y1) {
-    if (y1 <= FLOOR + 0.02 || y0 >= ROOF - 0.05 || !this._find(p.x, p.z, HALF_W + r, HALF_L + r, false)) return false;
-    const c = this._c, t = this._t;
+    if (!this._find(p.x, p.z, HALF_W + r, HALF_L + r, false)) return false;
+    const c = this._c, t = this._t, floor = c.y + c.g * this._vl;
+    if (y1 <= floor + 0.02 || y0 >= floor + ROOF - FLOOR - 0.05) return false;
     let u = this._u, v = this._vl;
     const inside = Math.abs(u) < HALF_W && Math.abs(v) < HALF_L;
     const door = this._inDoor(t, u, v, Math.min(r, 0.45) * 0.6);
@@ -644,7 +828,7 @@ export class Train {
 
   _passenger(dt, P) {
     const pos = P.pos, hud = this.game.hud, audio = this.game.audio;
-    const aboard = P.mode === 'foot' && pos.y > FLOOR - 0.5 && this._find(pos.x, pos.z, HALF_W, HALF_L, false);
+    const aboard = P.mode === 'foot' && this._find(pos.x, pos.z, HALF_W, HALF_L, false, pos.y) && pos.y > this._c.y - 0.7;
     if (aboard) {
       const t = this._t;
       if (!this.riding || this.riding.train !== t) {
@@ -654,16 +838,17 @@ export class Train {
       }
       const stop = t.atStop ?? t.line.stops[t.next];
       if (stop) {
-        const side = stop.side > 0 ? 'right' : 'left';
-        if (t.atStop && t.said < 3) { t.said = 3; hud?.toast?.(`This is ${stop.name}. ${lineName(t.line)} to ${t.dest}. Doors open on the ${side}.`); audio?.chime?.('door'); }
+        const side = stop.side > 0 ? 'right' : 'left', shut = !stop.platform;
+        const doors = shut ? `${stop.name} isn't open yet, the doors stay shut.` : `Doors open on the ${side}.`;
+        if (t.atStop && t.said < 3) { t.said = 3; hud?.toast?.(`This is ${stop.name}. ${lineName(t.line)} to ${t.dest}. ${doors}`); audio?.chime?.('door'); }
         else if (!t.atStop && t.said < 1 && t.v > 3) { t.said = 1; hud?.toast?.(`${lineName(t.line)} to ${t.dest}. Next stop: ${stop.name}`); audio?.chime?.('cta'); }
-        else if (!t.atStop && t.said === 1 && stop.head - t.s < 90) { t.said = 2; hud?.toast?.(`Arriving at ${stop.name}, doors on the ${side}`); audio?.chime?.('cta'); }
-        this._hint(`${lineName(t.line)} to ${t.dest},  ${t.atStop ? 'at ' : 'next: '}${stop.name}`);
+        else if (!t.atStop && t.said === 1 && stop.head - t.s < 90) { t.said = 2; hud?.toast?.(shut ? `Arriving at ${stop.name}, not open yet` : `Arriving at ${stop.name}, doors on the ${side}`); audio?.chime?.('cta'); }
+        this._hint(`${lineName(t.line)} to ${t.dest},  ${t.atStop ? 'at ' : 'next: '}${stop.name}${shut ? ' (not open yet)' : ''}`);
       }
       return;
     }
     this.riding = null;
-    if (P.mode !== 'foot' || Math.abs(pos.y - FLOOR) > 1.3) return;
+    if (P.mode !== 'foot') return;
     if (this._openDoor(pos)) { this._hint(`F  board ${lineName(this._t.line)} to ${this._t.dest}`); return; }
     this._hintT -= dt;
     if (this._hintT <= 0) { this._hintT = 0.5; this._hintText = this._countdown(pos); }
@@ -672,12 +857,11 @@ export class Train {
 
   /** An open door within reach of pos; sets this._t, this._c and this._vl (door offset). */
   _openDoor(pos) {
-    if (Math.abs(pos.y - FLOOR) > 1.3) return false;
-    for (const t of this.trains) {
-      if (!t.active || t.open < 0.8) continue;
+    for (const t of this.slots) {
+      if (!t || t.open < 0.8) continue;
       for (const c of t.cars) for (let k = -1; k <= 1; k += 2) {
         const d = this.local(c, t.side * (HALF_W + 0.8), k * DOOR_V, FLOOR, this._v);
-        if (Math.hypot(d.x - pos.x, d.z - pos.z) > 2.2) continue;
+        if (Math.abs(d.y - pos.y) > 1.3 || Math.hypot(d.x - pos.x, d.z - pos.z) > 2.2) continue;
         this._t = t; this._c = c; this._vl = k * DOOR_V;
         return true;
       }
@@ -689,7 +873,7 @@ export class Train {
     const pos = player.pos;
     if (this.riding || !this._openDoor(pos)) return false;
     this.local(this._c, this._t.side * 0.35, this._vl, FLOOR, this._v);
-    if (player.teleport) player.teleport(this._v.x, this._v.z, FLOOR); else pos.copy(this._v);
+    if (player.teleport) player.teleport(this._v.x, this._v.z, this._v.y); else pos.copy(this._v);
     this.game.audio?.chime?.('door');
     return true;
   }
@@ -702,12 +886,12 @@ export class Train {
     for (const t of this.trains) {
       if (!t.active || t.li !== li) continue;
       if (t.atStop === stop) { this._etaTrain = t; return 0; }
-      let d = stop.head - t.s, stops = si - t.next;
-      if (d < 0) { if (!L.closed) continue; d += L.len; stops += L.stops.length; }
-      const s = d / 10 + Math.max(0, stops) * (DWELL + 6) - (t.atStop ? t.dwell : 0);
+      const d = stop.head - t.s;
+      if (d < 0) continue;
+      const s = d / 12 + Math.max(0, si - t.next) * (DWELL + 6) - (t.atStop ? t.dwell : 0);
       if (s < best) { best = s; this._etaTrain = t; }
     }
-    if (best === Infinity) best = Math.max(0, this.timers[li]) + stop.head / 10 + si * (DWELL + 6);
+    if (best === Infinity) best = stop.head / 12 + si * (DWELL + 6);   // still on its way back
     return best;
   }
 
@@ -717,16 +901,20 @@ export class Train {
       const stops = this.lines[li].stops;
       for (let si = 0; si < stops.length; si++) {
         const p = stops[si].platform;
-        if (!p) continue;
+        if (!p || Math.abs(pos.y - (p.floor ?? FLOOR)) > 1.3) continue;
         const dx = pos.x - p.x, dz = pos.z - p.z;
         if (Math.abs(dx * p.dirx + dz * p.dirz) > p.len / 2 + 3 || Math.abs(-dx * p.dirz + dz * p.dirx) > 4.5) continue;
         const s = Math.max(0, this.eta(li, si));
         const when = s < 5 ? 'now' : s < 60 ? 'due' : `${Math.round(s / 60)} min`;
         station = stops[si].name;
-        const L = this.lines[li], to = destination(L, stops[si].s, this._etaTrain?.alt ?? this.alt);
+        const L = this.lines[li], to = destination(L, stops[si].s);
         out = `${out ? out + '\n' : ''}${lineName(L)} to ${to}, ${when}`;
       }
     }
-    return out && `${station}\n${out}`;
+    if (out) return `${station}\n${out}`;
+    for (const st of this.stations) {   // the street entrances of the stations still to come
+      if (st.underground && st.stairs?.some(e => Math.hypot(e.x - pos.x, e.z - pos.z) < 6)) return `${st.name}: this station isn't open yet`;
+    }
+    return null;
   }
 }

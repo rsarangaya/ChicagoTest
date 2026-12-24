@@ -3,7 +3,7 @@
 // visual, merged into four meshes by area so that off-screen ones are culled. Facts: docs/stations.md.
 import * as THREE from 'three/webgpu';
 import { vertexColor, normalWorld } from 'three/tsl';
-import { STATIONS } from './cta.js';
+import { STATIONS, LINES } from './cta.js';
 
 const FLOOR = 7.6, IN = 1.6, TAU = Math.PI * 2;
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
@@ -328,6 +328,7 @@ const HOUSE = {
   lift: { trim: 0xe4e8ea, dark: 0xaab4b8, roof: 0xe4e8ea, pane: 0xb4d2da },
   tower: { trim: 0x8c9498, dark: 0x6e3a26, roof: 0x8c9498, pane: 0xa8c4cc },
   pylon: { trim: 0xd4d8da, dark: 0x8a9094, roof: 0xd4d8da, pane: 0x2a5a94 },
+  gen: { trim: 0xd8d4c8, dark: 0x5c5650, roof: 0x8c9094, pane: 0x40525a, door: 0x3c5a74 },
 };
 function house(m, h) {
   const s = HOUSE[h.kind], u = [h.nz, 0, -h.nx], n = [h.nx, 0, h.nz];
@@ -496,7 +497,7 @@ export function addStations(scene) {
   material.emissiveNode = vertexColor().rgb.mul(normalWorld.y.negate().max(0).mul(0.32));   // bounce light under roofs
   for (const names of AREAS) {
     const m = new Soup();
-    for (const st of STATIONS.filter((s) => names.includes(s.name))) {
+    for (const st of STATIONS.filter((s) => !s.gen && names.includes(s.name))) {
       st.platforms.forEach((pl, i) => {
         const f = frameOf(pl), mz = MEZZANINE[st.name];
         CANOPY[st.name](m, f, pl, i);
@@ -510,4 +511,199 @@ export function addStations(scene) {
     mesh.castShadow = mesh.receiveShadow = true;
     scene.add(mesh);
   }
+  addOutlying(scene, material);
+}
+
+// ---------------------------------------------------------------- stations outside downtown (cta.js `gen`)
+// Everything is drawn as if the platform were at FLOOR, then moved to its real height.
+const HEX = (c) => parseInt(c.slice(1), 16);
+
+// Belmont and Fullerton (2009): pale steel posts, translucent roofs that rise toward the back of the platform
+function northside(m, f, pl) {
+  const steel = 0xd6dade, roof = 0xc4d4da, rib = 0xaebfc8;
+  const mid = pl.island ? f.oc : f.o1 - 0.6;
+  const sides = pl.island ? [[mid, IN + 0.3], [mid, f.o1 - 0.3]] : [[mid, IN + 0.3]];
+  for (const [o, edge] of sides) {
+    sheet(m, f, -f.c, f.c, [[o, 10.55], [edge, 11.5]], (i) => i % 2 ? roof : rib, 2.4);
+    bays(f, f.c, 7, (a) => {
+      stick(m, f, [a, o, 10.5], [a, edge, 11.45], 0.09, steel);
+      stick(m, f, [a, o, 9.6], [a, (o + edge) / 2, 10.95], 0.05, steel);
+    });
+    sheet(m, f, -f.c, f.c, [[edge, 11.52], [edge, 11.3]], steel);
+  }
+  bays(f, f.c, 7, (a) => stick(m, f, [a, mid, FLOOR], [a, mid, 10.6], 0.11, steel));
+}
+// Wilson (2017): wide white steel canopies that curve over the platform
+function wilson(m, f) {
+  const white = 0xeef0f0;
+  const profile = arc(IN + 0.3, f.o1 - 0.3, 10.4, 1.5, 8);
+  sheet(m, f, -f.c, f.c, profile, (i, k) => k === 3 || k === 4 ? 0xbcd4dc : white, 3);
+  bays(f, f.c, 6, (a) => {
+    for (let k = 0; k + 1 < profile.length; k++) stick(m, f, [a, profile[k][0], profile[k][1] - 0.08], [a, profile[k + 1][0], profile[k + 1][1] - 0.08], 0.09, white);
+    stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.8], 0.14, white);
+  });
+}
+// Ashland on Lake and Conservatory: gabled roofs with a little painted gable tower, after the 1893 Lake Street houses
+function victorian(m, f, pl, wall, trim, roof, tower) {
+  gable(m, f, { roof, rib: roof - 0x080808, trim, under: trim, rise: 0.95, lattice: true });
+  if (!tower) return;
+  const o = f.o1 - 0.9, d = 0.8;
+  for (const k of [-1, 1]) {
+    flip(m, f, [[-2.2, o + k * d, 10.5], [2.2, o + k * d, 10.5], [2.2, o + k * d, 12.0], [-2.2, o + k * d, 12.0]], wall);
+    flip(m, f, [[k * 2.2, o - d, 10.5], [k * 2.2, o + d, 10.5], [k * 2.2, o + d, 12.0], [k * 2.2, o - d, 12.0]], wall);
+    flip(m, f, [[-2.4, o + k * (d + 0.15), 12.0], [2.4, o + k * (d + 0.15), 12.0], [0, o, 14.2], [0, o, 14.2]], k > 0 ? trim : wall);
+    flip(m, f, [[k * 2.4, o - d, 12.0], [k * 2.4, o + d, 12.0], [0, o, 14.2], [0, o, 14.2]], roof);
+    for (const a of [-1.3, 0, 1.3]) flip(m, f, [[a - 0.4, o + k * (d + 0.02), 10.8], [a + 0.4, o + k * (d + 0.02), 10.8], [a + 0.4, o + k * (d + 0.02), 11.7], [a - 0.4, o + k * (d + 0.02), 11.7]], 0x31444c);
+  }
+  stick(m, f, [0, o, 14.1], [0, o, 15.3], 0.08, trim);
+}
+// 35th-Bronzeville-IIT and Garfield on the South Side: arched roofs on riveted steel, glazed back
+function southside(m, f, roof, frame) {
+  const profile = arc(IN + 0.25, f.o1 - 0.1, 10.35, 1.0);
+  sheet(m, f, -f.c, f.c, profile, (i) => i % 2 ? roof : roof - 0x0a0a0a, 3);
+  bays(f, f.c, 6, (a) => {
+    for (let k = 0; k + 1 < profile.length; k++) stick(m, f, [a, ...profile[k]], [a, ...profile[k + 1]], 0.07, frame);
+    stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.3], 0.1, frame);
+  });
+}
+// 95th/Dan Ryan: deep flat roof with a red edge, glazed wind walls
+function ryan95(m, f) {
+  const red = 0xb02a30, roof = 0xd4d8da;
+  sheet(m, f, -f.c, f.c, [[IN + 0.3, 11.2], [f.oc, 11.55], [f.o1 - 0.3, 11.2]], roof);
+  for (const o of [IN + 0.3, f.o1 - 0.3]) sheet(m, f, -f.c, f.c, [[o, 11.22], [o, 10.7]], red);
+  bays(f, f.c, 8, (a) => stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.5], 0.14, 0x8c949a));
+  for (const a of [-f.c, f.c]) flip(m, f, [[a, IN + 0.9, FLOOR], [a, f.o1 - 0.9, FLOOR], [a, f.o1 - 0.9, 10.2], [a, IN + 0.9, 10.2]], 0xb4d0d6);
+}
+// Midway: grey roof on green steel beams pierced with round holes
+function midway(m, f) {
+  const green = 0x3f7a66, roof = 0xb8bcbc;
+  sheet(m, f, -f.c, f.c, [[IN + 0.2, 11.25], [f.o1 - 0.2, 11.55]], (i) => i % 4 === 1 ? 0xbcd4dc : roof, 3);
+  for (const o of [IN + 0.8, f.o1 - 0.8]) {
+    for (const y of [10.55, 11.15]) sheet(m, f, -f.c, f.c, [[o, y], [o, y + 0.16]], green);
+    steps(-f.c, f.c, 1.6, (s) => stick(m, f, [s, o, 10.7], [s + 0.35, o, 11.15], 0.09, green));
+  }
+  bays(f, f.c, 9, (a) => { stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.3], 0.16, 0xe4e6e6); stick(m, f, [a, IN + 0.8, 10.6], [a, f.o1 - 0.8, 10.6], 0.08, green); });
+}
+
+const SPECIAL = {
+  'Belmont/Red': northside, 'Fullerton/Red': northside, 'Wilson/Red': wilson,
+  'Ashland/Green': (m, f, pl, i) => victorian(m, f, pl, 0x5e7a60, 0xeae6d8, 0x6a7468, i === 0),
+  'Conservatory-Central Park Drive/Green': (m, f, pl, i) => victorian(m, f, pl, 0xe8ece8, 0x4f9a94, 0xd8dcd8, i === 0),
+  '35th-Bronzeville-IIT/Green': (m, f) => southside(m, f, 0xc8ccc8, 0x3c4448),
+  'Garfield/Green': (m, f) => southside(m, f, 0xe2e4e2, 0x9aa2a8),
+  '95th/Dan Ryan/Red': ryan95, 'Midway/Orange': midway,
+};
+const BY_TYPE = {
+  elevated: (m, f, pl, i, line, n) => gable(m, f, { roof: n % 2 ? 0xd9dcda : 0xaeb2b4, rib: n % 2 ? 0xcacdcb : 0xa0a4a6, trim: line, under: 0x7d858c, rise: 0.8 }),
+  embankment: (m, f, pl, i, line) => {
+    sheet(m, f, -f.c, f.c, [[IN + 0.25, 11.15], [f.o1 - 0.1, 11.25]], 0xc6c9c6);
+    for (const o of [IN + 0.25, f.o1 - 0.1]) sheet(m, f, -f.c, f.c, [[o, 11.2], [o, 10.9]], line);
+    bays(f, f.c, 9, (a) => stick(m, f, [a, IN + 0.25, 11.05], [a, f.o1 - 0.1, 11.15], 0.08, 0x6a7278));
+  },
+  median: (m, f, pl, i, line) => {
+    southside(m, f, 0xbcc0c2, 0x6a7278);
+    for (const o of [IN + 0.25, f.o1 - 0.1]) sheet(m, f, -f.c, f.c, [[o, 10.37], [o, 10.15]], line);
+  },
+  street: (m, f, pl, i, line) => gable(m, f, { roof: 0x8a4a3a, rib: 0x7c4234, trim: line, under: 0x6a5448, rise: 0.7 }),
+};
+
+// a subway entrance: the flight painted down into the pavement, globe lamps and a sign; O'Hare has its glass-block walls
+function entrance(m, s) {
+  const { x, z } = s.entrance;
+  const flat = (x0, x1, z0, z1, y, c) => m.quad([x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0], c);
+  for (let i = 0; i < 10; i++) {
+    const shade = 0x60 - i * 8;
+    flat(x + 2.4 - (i + 1) * 0.47, x + 2.4 - i * 0.47, z - 1.05, z + 1.05, 0.135, shade * 0x010101);
+  }
+  for (const k of [-1, 1]) {
+    m.beam([x + 2.5, 0, z + k * 1.2], [x + 2.5, 2.3, z + k * 1.2], 0.05, 0x2f4438, 0.05, 4);
+    m.beam([x + 2.5, 2.3, z + k * 1.2], [x + 2.5, 2.6, z + k * 1.2], 0.14, 0xe8f0d8, 0.1, 6);
+  }
+  const line = HEX(LINES.find((l) => s.lines.includes(l.name))?.color ?? '#444444');
+  m.both([x + 2.62, 2.0, z - 1.1], [x + 2.62, 2.0, z + 1.1], [x + 2.62, 2.5, z + 1.1], [x + 2.62, 2.5, z - 1.1], line);
+  if (s.name === 'O\'Hare') {
+    for (let i = 0; i < 12; i++) for (let j = 0; j < 6; j++) {
+      const a = x - 2.4 + i * 0.4, y = 1.2 + j * 0.4;
+      for (const k of [-1.2, 1.2]) m.both([a, y, z + k], [a + 0.36, y, z + k], [a + 0.36, y + 0.36, z + k], [a, y + 0.36, z + k], (i + j) % 2 ? 0xbcd6dc : 0xa4c4cc);
+    }
+    for (const [dx, dz] of [[-2.6, -1.35], [-2.6, 1.35], [2.5, -1.35], [2.5, 1.35]]) m.beam([x + dx, 0, z + dz], [x + dx, 3.6, z + dz], 0.12, 0xb8302c, 0.12, 8);
+  }
+}
+
+// IIT's stainless tube around the Green Line beside the campus center (not a station, but it belongs to the line)
+function iitTube(m) {
+  const green = LINES.filter((l) => l.name === 'Green');
+  const xAt = (l, z) => {
+    for (let i = 0; i + 3 < l.pts.length; i += 2) {
+      const a = l.pts[i + 1], b = l.pts[i + 3];
+      if ((a - z) * (b - z) <= 0 && a !== b) return l.pts[i] + (l.pts[i + 2] - l.pts[i]) * (z - a) / (b - a);
+    }
+    return null;
+  };
+  const ring = (z) => {
+    const xs = green.slice(0, 2).map((l) => xAt(l, z)).filter((v) => v !== null);
+    if (!xs.length) return null;
+    const cx = xs.reduce((a, b) => a + b, 0) / xs.length, rx = (Math.max(...xs) - Math.min(...xs)) / 2 + 3.6;
+    return Array.from({ length: 17 }, (_, i) => {
+      const t = i / 16 * TAU;
+      return [cx + Math.cos(t) * rx, 9.2 + Math.sin(t) * 3.6, z];
+    });
+  };
+  for (let z = 5835; z < 5995; z += 4) {
+    const a = ring(z), b = ring(z + 3.8);
+    if (a && b) for (let i = 0; i < 16; i++) m.both(a[i], a[i + 1], b[i + 1], b[i], i % 2 ? 0xc4c8ca : 0xb2b8bc);
+  }
+}
+
+function outlying(m, st, n) {
+  if (st.underground) return entrance(m, st);
+  const line = HEX(LINES.find((l) => st.lines.includes(l.name))?.color ?? '#888888');
+  const special = st.lines.map((l) => SPECIAL[`${st.name}/${l}`]).find(Boolean);
+  RAIL[st.name] ??= st.type === 'elevated' ? 0x6a7278 : 0x9aa2a6;
+  if (/^(Ashland|Conservatory|35th|Kedzie|California|Cicero|Pulaski)/.test(st.name) && st.lines.includes('Green')) PLANKS.add(st.name);
+  st.platforms.forEach((pl, i) => {
+    const from = m.p.length, dy = pl.floor - FLOOR;
+    const local = { ...pl, signs: pl.signs.map((s) => ({ ...s, y: s.y - dy })), flights: pl.flights.map((q) => [...q.slice(0, 5), q[5] - dy, q[6] - dy]) };
+    const f = frameOf(local);
+    (special ?? BY_TYPE[st.type] ?? BY_TYPE.elevated)(m, f, local, i, line, n);
+    fittings(m, f, local, st.name);
+    if (pl.island) steps(-f.half, f.half, 3, (s, t) => {   // the second tactile edge
+      const q = [[s, f.o1 - 0.55], [s, f.o1], [t, f.o1], [t, f.o1 - 0.55]].map(([a, o]) => f.P(a, o, FLOOR + 0.03));
+      m.quad(...(pl.side > 0 ? q : q.reverse()), 0x2f7fd0);
+    });
+    for (let k = from + 1; k < m.p.length; k += 3) m.p[k] += dy;
+  });
+  for (const h of st.houses) house(m, h);
+}
+
+// one mesh per square kilometre or two, not drawn when far away
+function addOutlying(scene, material) {
+  const cells = new Map();
+  STATIONS.forEach((st, n) => {
+    if (!st.gen) return;
+    const key = `${Math.floor(st.x / 1536)}_${Math.floor(st.z / 1536)}`;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push([st, n]);
+  });
+  const add_ = (m) => {
+    const geo = m.geometry();
+    geo.computeBoundingSphere();
+    const center = geo.boundingSphere.center.clone();   // translate() recomputes the sphere
+    geo.translate(-center.x, -center.y, -center.z);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.castShadow = mesh.receiveShadow = true;
+    const lod = new THREE.LOD();
+    lod.position.copy(center);
+    lod.addLevel(mesh, 0);
+    lod.addLevel(new THREE.Object3D(), 2000);
+    scene.add(lod);
+  };
+  for (const list of cells.values()) {
+    const m = new Soup();
+    for (const [st, n] of list) outlying(m, st, n);
+    if (m.p.length) add_(m);
+  }
+  const tube = new Soup();
+  iitTube(tube);
+  if (tube.p.length) add_(tube);
 }
