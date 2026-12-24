@@ -8,6 +8,8 @@ import { LINES, STATIONS } from './cta.js';
 const MAP_S = 0.5, MAP_PX = REGION * MAP_S; // pixels per metre of a region's picture
 const KEPT = 20;                             // region pictures held at once
 const WATER = '#4f86a6';
+// line names as lit signs on black show them (the trains' own colours for it)
+const LED = { Red: '#ff4a4a', Blue: '#4ad0ff', Yellow: '#ffe94a', Brown: '#d9995a', Purple: '#b48cff', Orange: '#ff7a3c', Pink: '#ff9ec4', Green: '#35e06f' };
 
 // ---------------------------------------------------------------- map painting (worker)
 function paintRegion(region) {
@@ -155,6 +157,13 @@ body:has(#pause:not([hidden])) #hud{display:none}
 #hud-prompt{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);padding:8px 16px;white-space:pre;font-weight:600}
 #hud-toasts{position:absolute;left:50%;top:84px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;width:min(560px,80vw)}
 #hud-toasts div{padding:8px 16px;text-align:center}
+#hud-trains{position:absolute;right:20px;top:42%;min-width:250px;max-width:380px;padding:9px 0 4px;background:#0b0c0ef0;border:2px solid #c3c9cf;border-radius:5px;box-shadow:0 4px 18px #0007;text-shadow:none}
+#hud-trains h4{margin:0 14px 6px;font-size:14px;color:#f2f4f6}
+#hud-trains p{display:flex;align-items:center;gap:10px;margin:0;padding:4px 14px 4px 0;font:700 15px ui-monospace,monospace;text-transform:uppercase;border-top:1px solid #2a2d33}
+#hud-trains i{width:7px;align-self:stretch}
+#hud-trains span{flex:1;line-height:1.2}
+#hud-trains small{display:block;font-size:11px;opacity:.75}
+#hud-trains b{white-space:nowrap}
 #hud-mission{position:absolute;right:20px;top:20px;padding:12px 18px;text-align:right;max-width:440px}
 #hud-mission b{display:block;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#f2b661}
 #hud-mission em{display:block;font:800 34px/1.15 system-ui;font-style:normal;font-variant-numeric:tabular-nums}
@@ -192,6 +201,7 @@ export class Hud {
       <div id="hud-speed" class="p" hidden><b></b><span>mph</span><div></div></div>
       <div id="hud-nav" class="p" hidden><svg viewBox="-16 -16 32 32"><path d="M0-13 10 9 0 4-10 9Z" fill="#59d8ff" stroke="#0b1017" stroke-width="1.5"/></svg><span></span></div>
       <div id="hud-mission" class="p" hidden><b></b><em></em><small></small></div>
+      <div id="hud-trains" hidden></div>
       <div id="hud-toasts"></div>
       <div id="hud-talk" class="p" hidden><b></b><p></p><div></div></div>
       <div id="hud-prompt" class="p" hidden></div>`;
@@ -401,6 +411,22 @@ export class Hud {
 
   // ---------- interface ----------
   prompt(text) { this.text = text; }
+  /** The next trains at the player's platform edge ({ station, rows }), or null away from a platform. Stays until changed. */
+  trains(info) {
+    let html = '';
+    if (info) {
+      // brightened to read as lit signs on black, as on the trains themselves
+      html = `<h4>${info.station}</h4>` + info.rows.map(r => {
+        const lit = LED[r.line.split(' ')[0]] ?? '#ffffff', when = r.s < 0 ? '' : r.s < 60 ? 'Due' : `${Math.round(r.s / 60)} min`;
+        return `<p style="color:${lit}"><i style="background:#${r.color.toString(16).padStart(6, '0')}"></i><span><small>${r.line}</small>${r.dest}</span><b>${when}</b></p>`;
+      }).join('');
+    }
+    if (html === this._trains) return;
+    this._trains = html;
+    const el = this.root.querySelector('#hud-trains');
+    el.innerHTML = html;
+    el.hidden = !html;
+  }
   /** Like prompt(), but lasts for this frame only. */
   hint(text) { this.hintText = text; }
   toast(text) {

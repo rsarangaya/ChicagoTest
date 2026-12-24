@@ -1,6 +1,7 @@
 // Clipping checks for one tile: the source tile, what tileJob made of it, and the worker's extras (AUDIT.list).
 // Used by tools/audit_city.mjs (all regions) and tools/test_collision.mjs (a sample).
 import { Collision } from '../src/collision.js';
+import { STATIONS } from '../src/cta.js';
 
 export const TREE_R = 1.9; // canopy radius at scale 1
 
@@ -116,6 +117,79 @@ export function auditTile(t, out, extras, stats) {
     total('n sign boxes', s.length / 8);
     for (let o = 0; o < s.length; o += 8) if (inBuilding(s[o], s[o + 2], s[o + 1])) hit('street sign in building', 1, s[o], s[o + 2]);
   }
+  // ---- everything that stands on the ground: not in a roadway or water, not in a building, not on a crossing
+  const ground = [...t.layers.slice(0, 5), ...(t.lots ?? []).map((l) => [l[1]])].flat();
+  const mine = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
+  const onCrossing = (x, z) => (out.crossings || []).some((c) => {
+    const d = (x - c.x) * c.dx + (z - c.z) * c.dz, lat = (z - c.z) * c.dx - (x - c.x) * c.dz;
+    return d > c.D - 0.3 && d < c.D + 3.1 && lat > c.lo - 0.3 && lat < c.hi + 0.3;
+  });
+  // r: how far it reaches; wall: also test for a building there
+  const stand = (kind, x, z, r = 0.1, wall = true) => {
+    const around = [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].map(([a, b]) => [x + a, z + b]);
+    total(`n stand ${kind}`, 1);
+    if (around.some(([a, b]) => onRoad(a, b))) hit(`stand ${kind}: in roadway`, 1, x, z);
+    else if (mine(x, z) && !inPolys(ground, x, z) && !ground.some((p) => inPolys([p], x, z))) hit(`stand ${kind}: over water or no ground`, 1, x, z);
+    if (wall && around.some(([a, b]) => inBuilding(a, b, 1))) hit(`stand ${kind}: in building`, 1, x, z);
+    if (onCrossing(x, z)) hit(`stand ${kind}: on crossing`, 1, x, z);
+  };
+  for (let i = 0; i < trees.length; i += 4) stand('tree', trees[i], trees[i + 1], 0.2);
+  for (let i = 0; i < lamps.length; i += 3) stand('lamp', lamps[i], lamps[i + 1], 0.12);
+  for (let i = 0; i < posts.length; i += 4) stand('signal', posts[i], posts[i + 1], 0.12);
+  for (const e of extras) if (e.type === 'pole' || e.type === 'stoop') stand(e.type, e.x, e.z, 0.13, false);
+  if (out.signs) {
+    const s = out.signs.boxes;
+    // posts are the thin tall boxes that reach down to the pavement
+    for (let o = 0; o < s.length; o += 8) if (s[o + 4] < 0.2 && s[o + 1] - s[o + 5] / 2 < 0.3) stand('sign post', s[o], s[o + 2], 0.07);
+  }
+  // road sign faces: each on a post, clear of walls
+  const thin = out.signs ? out.signs.boxes : [];
+  for (let i = 0; i < (out.road?.length || 0); i += 7) {
+    const [x, y, z] = out.road.subarray(i, i + 3);
+    total(`n road sign face ${out.road[i + 6]}`, 1);
+    let held = false;
+    for (let o = 0; o < thin.length && !held; o += 8) held = thin[o + 4] < 0.1 && Math.hypot(thin[o] - x, thin[o + 2] - z) < 0.1 && thin[o + 5] >= y;
+    if (!held) hit('road sign floating', 1, x, z);
+    if (inBuilding(x, z, y)) hit('road sign in building', 1, x, z);
+  }
+  {
+    const things = [];
+    for (let i = 0; i < trees.length; i += 4) things.push([trees[i], trees[i + 1], 0.2, 'tree']);
+    for (let i = 0; i < lamps.length; i += 3) things.push([lamps[i], lamps[i + 1], 0.1, 'lamp']);
+    for (let i = 0; i < posts.length; i += 4) things.push([posts[i], posts[i + 1], 0.1, 'signal']);
+    for (let i = 0; i < (out.cans?.length || 0); i += 3) things.push([out.cans[i], out.cans[i + 1], 0.32, 'can']);
+    for (let i = 0; i < (out.benches?.length || 0); i += 3) {
+      const [x, z, a] = out.benches.subarray(i, i + 3);
+      for (const k of [-0.6, 0, 0.6]) things.push([x + Math.cos(a) * k, z - Math.sin(a) * k, 0.28, 'bench']);
+    }
+    // a stop sign is a road sign face 0; the other posts are sign posts too
+    const stops = [];
+    for (let i = 0; i < (out.road?.length || 0); i += 7) if (out.road[i + 6] === 0) stops.push(out.road[i], out.road[i + 2]);
+    const b = out.signs?.boxes ?? [];
+    for (let o = 0; o < b.length; o += 8) {
+      if (!(b[o + 4] < 0.2 && b[o + 1] - b[o + 5] / 2 < 0.3)) continue;
+      let stop = false;
+      for (let i = 0; i < stops.length && !stop; i += 2) stop = Math.hypot(stops[i] - b[o], stops[i + 1] - b[o + 2]) < 0.1;
+      if (stop) total('n stop sign posts', 1);
+      for (const [x, z, r, kind] of things) if (Math.hypot(x - b[o], z - b[o + 2]) < r + 0.04) hit(`overlap ${stop ? 'stop sign' : 'sign post'}/${kind}`, 1, x, z);
+    }
+  }
+  for (let i = 0; i < (out.cans?.length || 0); i += 3) stand('trash can', out.cans[i], out.cans[i + 1], 0.32);
+  for (let i = 0; i < (out.benches?.length || 0); i += 3) {
+    const [x, z, a] = out.benches.subarray(i, i + 3);
+    for (const k of [-0.8, 0.8]) stand('bench end', x + Math.cos(a) * k, z - Math.sin(a) * k, 0.25);
+  }
+  for (const st of STATIONS) {
+    for (const f of st.stairs) if (mine(f.x, f.z)) stand('station stair foot', f.x, f.z, 0.5, false);
+    if (st.entrance && mine(st.entrance.x, st.entrance.z)) stand('subway entrance', st.entrance.x, st.entrance.z, 0.8, false);
+    for (const h of st.houses || []) {
+      if (h.y0 > 1 || !mine(h.x, h.z)) continue;
+      for (const [a, o] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, 0]]) {
+        stand('station house corner', h.x + h.nz * a * h.w * 0.48 + h.nx * o * h.d * 0.48, h.z - h.nx * a * h.w * 0.48 + h.nz * o * h.d * 0.48, 0.05, false);
+      }
+    }
+  }
+
   for (const e of extras) {
     total(`n ${e.type}`, 1);
     const u = [e.ux, e.uz], v = [-e.uz, e.ux];

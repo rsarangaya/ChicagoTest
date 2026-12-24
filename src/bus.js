@@ -132,6 +132,10 @@ const ROUTES = [
     via: [at(-87.6255, 41.8820), at(-87.6335, 41.8821), at(-87.6335, 41.8832), at(-87.6255, 41.8833)] },
 ];
 const HALF = 6, DWELL = 9, BUS_PANELS = 24, SHELTERS = 96, ASLEEP = 6.5; // m/s a bus makes while its streets are unloaded
+// where a shelter may stand, tried from its own spot outwards: along the street, then across the pavement
+const ALONG = [0, 3, -3, 6, -6, 9, -9, 13, -13, 18, -18, 24, -24], OUT = [0, -0.6, 0.7, -1.2, 1.4, 2.2, 3.2, 4.4, 5.6, 7, 8.5];
+// the shelter's and sign's footprint in model space, and how far behind them no road may be
+const FOOT_X = [-0.62, 0, 0.62], FOOT_Z = [-1.7, -0.85, 0, 0.85, 1.7, 2.45], BEHIND = [-1.6, -2.6, -3.6];
 
 export class Buses {
   constructor(game, traffic) {
@@ -140,6 +144,7 @@ export class Buses {
     this.routes = ROUTES.map(r => ({ ...r, edges: null, stops: [], keys: null, cum: null, busy: false, token: 0, total: 0, turn: 0, live: false, prog: null, version: -1 }));
     this.count = this.routes.reduce((n, r) => n + r.per, 0);
     this.shown = 0;
+    this.pending = []; this.placed = []; this.placing = false; this.placeT = 0;   // shelters still to be stood
     this.riding = null;
     this.near = null;
     this.seat = { pos: new Vector3(), yaw: 0, interior: true };
@@ -358,14 +363,85 @@ export class Buses {
     }
   }
 
+  /** A shelter for every stop, stood where it belongs once the ground there is loaded. */
   _shelters(r) {
-    // shelter opens toward the street: model +x points to the curb side
     for (const s of r.stops) {
       if (this.shown >= SHELTERS) return;
-      const nx = s.hz, nz = -s.hx; // left of travel = toward the road
-      putMatrix(this.shelters.instanceMatrix.array, this.shown++, s.x, 0.12, s.z, -nz, nx);
+      s.shelter = this.shown++; s.placed = null;
+      this.pending.push(s);
     }
-    this.shelters.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Stands the waiting shelters near the player on the pavement, a little at a time. */
+  *_placeJob() {
+    const city = this.game.city, P = this.game.player?.pos;
+    for (let i = 0; i < this.pending.length; i++) {
+      const s = this.pending[i];
+      if (P && Math.hypot(s.x - P.x, s.z - P.z) > 420) continue;
+      if (city.ready && !(city.ready(s.x - 30, s.z - 30) && city.ready(s.x + 30, s.z + 30) && city.ready(s.x - 30, s.z + 30) && city.ready(s.x + 30, s.z - 30))) continue;
+      const props = this.propsNear(s.x, s.z, 34);
+      let found = null;
+      for (let a = 0; a < ALONG.length && !found; a++) {
+        for (const out of OUT) {
+          const x = s.x + s.hx * ALONG[a] - s.hz * out, z = s.z + s.hz * ALONG[a] + s.hx * out;
+          if (!this.stopFault(s, x, z, props)) { found = { x, z }; break; }
+        }
+        yield;
+      }
+      this.pending.splice(i--, 1);
+      // two routes calling at one place share its shelter
+      if (found && !this.placed.some(o => Math.hypot(o.x - found.x, o.z - found.z) < 5)) {
+        s.placed = found;
+        this.placed.push(found);
+        putMatrix(this.shelters.instanceMatrix.array, s.shelter, found.x, 0.12, found.z, s.hx, s.hz);
+        this.shelters.instanceMatrix.needsUpdate = true;
+      }
+    }
+    this.placing = false;
+  }
+
+  /** Trees, lamps and signal poles round (x, z), as [x, z, clearance, ...]. */
+  propsNear(x, z, r) {
+    const out = [];
+    for (const t of this.game.city.tiles?.values() ?? []) {
+      if (!t.props || x < t.x0 - r || x > t.x1 + r || z < t.z0 - r || z > t.z1 + r) continue;
+      for (const kind of ['trees', 'lamps', 'signals', 'cans', 'drums', 'benches']) {
+        const m = t.props[kind]?.m;
+        for (let i = 0; m && i < m.length; i += 16) {
+          const px = m[i + 12] + t.x0, pz = m[i + 14] + t.z0;
+          if (Math.abs(px - x) < r && Math.abs(pz - z) < r) out.push(px, pz, kind === 'trees' || kind === 'benches' ? 1.1 : kind === 'cans' || kind === 'drums' ? 0.45 : 0.3);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * What is wrong with standing stop s (its sign and shelter) at (x, z), or null. The shelter's curb side is model +x, the
+   * left of travel: it must be on raised pavement with the road beside it, clear of walls, trees and poles, and not on a
+   * strip with traffic behind it as well.
+   */
+  stopFault(s, x, z, props) {
+    const col = this.game.col;
+    if (!col) return null;
+    const at = (mx, mz) => { this._v.set(x + s.hz * mx + s.hx * mz, 0, z - s.hx * mx + s.hz * mz); return this._v; };
+    for (const mx of FOOT_X) for (const mz of FOOT_Z) {
+      const q = at(mx, mz), y = col.floor(q.x, q.z, 0.6);
+      if (!(y > 0.08 && y < 0.3)) return 'not on pavement';
+      const qx = q.x, qz = q.z;
+      q.y = 0.12;
+      if (col.push(q, 0.2, 0.55, 2.6) && Math.hypot(q.x - qx, q.z - qz) > 0.01) return 'in a building or wall';
+    }
+    for (const mz of [-1.7, 0, 1.7]) {   // nothing between the road and its back: not inside a building
+      const q = at(3.5, mz), ox = q.x, oz = q.z, b = at(-0.62, mz), dx = b.x - ox, dz = b.z - oz, l = Math.hypot(dx, dz);
+      if (col.ray(ox, 1.4, oz, dx / l, 0, dz / l, l) < l - 0.01) return 'in a building or wall';
+    }
+    for (const mx of BEHIND) for (const mz of [-1.5, 0, 1.5]) { const q = at(mx, mz); if (col.floor(q.x, q.z, 0.6) < 0.08) return 'road on both sides'; }
+    for (let i = 0; i < props.length; i += 3) {
+      const dx = props[i] - x, dz = props[i + 1] - z, mx = dx * s.hz - dz * s.hx, mz = dx * s.hx + dz * s.hz;
+      if (Math.hypot(Math.max(-0.6 - mx, 0, mx - 0.6), Math.max(-1.7 - mz, 0, mz - 2.55)) < props[i + 2]) return 'in a tree or pole';
+    }
+    return null;
   }
 
   _meshes() {
@@ -499,6 +575,10 @@ export class Buses {
     if (!this.mesh) return;
     const P = this.game.player, a = this.agents;
     this._routes(dt);
+    if (this.pending.length && !this.placing && (this.placeT -= dt) <= 0) {
+      this.placeT = 1; this.placing = true;
+      this.traffic.jobs.add(this._placeJob());
+    }
     for (let i = 0; i < a.length; i++) {
       const c = a[i];
       if (!c.line.live) continue;

@@ -113,6 +113,8 @@ export function capture(game, now = Date.now()) {
     ({ x, y, z } = driving.pos);
     yaw = driving.yaw;
     inVehicle = true;
+  } else if (!driving && P.sitting?.bench) {
+    ({ x, y, z } = P.standSpot()); // loads standing beside the seat
   } else if (!driving && !riding && P.grounded && !['swim', 'knocked', 'air'].includes(P.state)) {
     ({ x, y, z } = P.pos);
   } else {

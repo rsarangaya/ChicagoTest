@@ -94,6 +94,10 @@ export function limitToWorld(game, pos, vel, rate = 1.5) {
 }
 
 // bone and how far the drawn part reaches past it: feet, hands, head
+// places to get up to, tried in turn: [ahead of the seat, to its right]
+const STAND_AT = [[0.65, 0], [0.65, 0.5], [0.65, -0.5], [0.95, 0], [0, 0.95], [0, -0.95], [0.95, 0.8], [0.95, -0.8], [-0.8, 0]];
+const SIT = 'E  Sit';
+
 const LIMBS = [[P.footL, 0.24], [P.footR, 0.24], [P.foreArmL, 0.36], [P.foreArmR, 0.36], [P.head, 0.18], [P.shinL, 0.12], [P.shinR, 0.12]];
 
 export class Player {
@@ -108,6 +112,15 @@ export class Player {
     this.stamina = 3;
     this.state = 'air';
     this.sitting = null;
+    // things with seats register here: provider(pos, out) fills { x, y, z, yaw, car } for the nearest free seat
+    // within 1.4 m and returns true; y is the floor under the seat, car the train car it moves with, or null
+    const providers = [];
+    this.seats = { providers, add: (provider) => providers.push(provider) };
+    this.seatFound = null; this.seatLook = 0; this.seatArmed = false;
+    this.seatOut = { x: 0, y: 0, z: 0, yaw: 0, car: null };
+    this.ownSeat = { pos: new THREE.Vector3(), yaw: 0, interior: false, bench: false, car: null, own: true, u: 0, v: 0, turn: 0, from: null };
+    this.ease = new THREE.Vector3(); this.easeYaw = 0; // where the drawn body still is after sitting or standing
+    this.spot = new THREE.Vector3(); this.probe = new THREE.Vector3();
     this.riding = false;              // standing in a train's frame of reference
     this.speed = 0;                   // horizontal speed relative to what you stand on
     this.landSeq = 0; this.landImpact = 0;
@@ -341,6 +354,93 @@ export class Player {
     this.root.position.copy(this.p); this.root.rotation.y = this.yaw;
   }
 
+  // ---------- seats found through player.seats ----------
+
+  /** The free seat in reach, or null: fills this.seatOut. */
+  _findSeat() {
+    const list = this.seats.providers;
+    for (let i = 0; i < list.length; i++) if (list[i](this.pos, this.seatOut)) return this.seatOut;
+    return null;
+  }
+
+  /** E beside a seat. */
+  sitDown() {
+    const at = this.mode === 'foot' && !this.sitting && this.grounded && this.state === 'ground' ? this._findSeat() : null;
+    if (!at) return false;
+    const s = this.ownSeat, c = at.car;
+    const fx = this.pos.x, fy = this.pos.y, fz = this.pos.z, fyaw = this.yaw;
+    s.car = c; s.interior = !!c; s.bench = !c;
+    s.pos.set(at.x, at.y, at.z); s.yaw = at.yaw;
+    if (c) { // remembered in the car's own frame, to move with it
+      const dx = at.x - c.x, dz = at.z - c.z;
+      s.v = dx * c.hx + dz * c.hz; s.u = -dx * c.hz + dz * c.hx;
+      s.turn = wrap(at.yaw - Math.atan2(-c.hx, -c.hz));
+    }
+    this.sit(s);
+    this.ease.set(fx - at.x, fy - at.y, fz - at.z);
+    this.easeYaw = wrap(fyaw - at.yaw);
+    this.root.position.set(fx, fy, fz); this.root.rotation.y = fyaw;
+    this.seatFound = null; this.seatArmed = false;
+    return true;
+  }
+
+  /** Where getting up from the current seat would put you: beside it, on the same floor, inside nothing. */
+  standSpot(out = this.spot) {
+    const s = this.sitting;
+    if (!s) return out.copy(this.pos);
+    const col = this.game.col, train = s.car ? this.game.train : null, q = this.probe;
+    const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw), y = s.pos.y;
+    for (let i = 0; i < STAND_AT.length; i++) {
+      const f = STAND_AT[i][0], r = STAND_AT[i][1];
+      const x = s.pos.x + fx * f - fz * r, z = s.pos.z + fz * f + fx * r;
+      const g = train ? train.floorAt(x, z, y + 0.5) : col ? col.floor(x, z, y + 0.4) : y;
+      if (!(Math.abs(g - y) < 0.35)) continue;
+      q.set(x, g, z);
+      if (train ? train.push?.(q, R - 0.05, g + 0.45, g + TALL) : col?.push(q, R - 0.02, g + STEP, g + TALL)) continue;
+      return out.set(x, g, z);
+    }
+    return out.set(s.pos.x + fx * 0.6, y, s.pos.z + fz * 0.6);
+  }
+
+  /** E, or a fresh movement, gets up from a seat you chose to sit in. */
+  getUp() {
+    const s = this.sitting;
+    if (!s?.own) return false;
+    const to = this.standSpot(), x = s.pos.x, y = s.pos.y, z = s.pos.z, yaw = s.yaw;
+    this.sitting = null;
+    this.teleport(to.x, to.z, to.y);
+    this.yaw = yaw; this.state = 'ground'; this.grounded = true;
+    this.ease.set(x - to.x, y - to.y, z - to.z);
+    this.easeYaw = 0;
+    this.root.position.set(x, y, z);
+    return true;
+  }
+
+  // the body glides between where it was and where it now stands or sits
+  _ease(dt) {
+    const e = this.ease;
+    if (e.x === 0 && e.y === 0 && e.z === 0 && this.easeYaw === 0) return;
+    const k = Math.exp(-11 * dt);
+    e.multiplyScalar(k); this.easeYaw *= k;
+    if (e.lengthSq() < 1e-5 && Math.abs(this.easeYaw) < 0.01) { e.set(0, 0, 0); this.easeYaw = 0; }
+  }
+
+  _seatInput() {
+    const input = this.game.input;
+    if (!input) return;
+    const moving = input.moveX !== 0 || input.moveY !== 0 || input.down('Space') || input.down('KeyC') || input.down('ShiftLeft');
+    if (!moving) this.seatArmed = true; // a key still held from walking up does not get you straight up again
+    if (input.hit('KeyE') || (moving && this.seatArmed)) this.getUp();
+  }
+
+  /** The "E  Sit" line, added under whatever else is being offered. Called after the other owners have spoken. */
+  seatPrompt() {
+    const hud = this.game.hud;
+    if (!this.seatFound || this.sitting || this.mode !== 'foot' || !hud?.hint) return;
+    const other = hud.hintText || hud.text;
+    hud.hint(other ? `${other}\n${SIT}` : SIT);
+  }
+
   stand(x, y, z) {
     if (!this.sitting) return;
     const s = this.sitting;
@@ -353,11 +453,19 @@ export class Player {
   syncSeat() {
     const s = this.sitting;
     if (!s) return;
-    const dx = s.pos.x - this.p.x, dz = s.pos.z - this.p.z, dyaw = wrap(s.yaw - this.yaw);
+    const c = s.car;
+    if (c) {
+      const x = c.x + c.hx * s.v - c.hz * s.u, z = c.z + c.hz * s.v + c.hx * s.u;
+      // the car was taken off the line from under us: get up where we are
+      if (Math.abs(x - s.pos.x) + Math.abs(z - s.pos.z) > 12) { s.car = null; this.getUp(); return; }
+      s.pos.set(x, c.y + c.g * s.v, z);
+      s.yaw = wrap(Math.atan2(-c.hx, -c.hz) + s.turn);
+    }
+    const dx = s.pos.x - this.p.x, dy = s.pos.y - this.p.y, dz = s.pos.z - this.p.z, dyaw = wrap(s.yaw - this.yaw);
     this.p.copy(s.pos); this.prev.copy(this.p); this.pos.copy(this.p); this.last.copy(this.p); this.focus.copy(this.p);
     this.yaw = s.yaw;
-    this.root.position.copy(this.p); this.root.rotation.y = this.yaw;
-    if (dx || dz || dyaw) this.game.cam?.carry(dx, dz, dyaw);
+    this.root.position.copy(this.p).add(this.ease); this.root.rotation.y = this.yaw + this.easeYaw;
+    if (dx || dz || dyaw || (c && dy)) this.game.cam?.carry(dx, dz, dyaw);
   }
 
   enterVehicle(v) {
@@ -394,10 +502,19 @@ export class Player {
     if (this.sitting) {
       this.stamina = Math.min(3, this.stamina + dt / 2.2);
       this.syncSeat();
+      this._seatInput();
+      this._ease(dt);
       this._animate(dt);
       this._updatePuffs(dt);
       return;
     }
+    this._ease(dt);
+    if ((this.seatLook -= dt) <= 0) {
+      this.seatLook = 0.1;
+      this.seatFound = this.grounded && this.state === 'ground' ? this._findSeat() : null;
+    }
+    if (this.game.input?.hit('KeyE') && this.sitDown()) { this._animate(dt); return; }
+
     // somebody wrote pos directly
     if (this.pos.distanceToSquared(this.last) > 1e-8) { this.p.copy(this.pos); this.prev.copy(this.pos); }
 
@@ -966,7 +1083,7 @@ export class Player {
     if (id !== this.poseId) {
       this.from.set(this.cur);
       this.fade = this.poseId ? 0 : 1;
-      this.fadeDur = id === 'dash' || id === 'jump' ? 0.07 : id === 'ground' || id === 'sit' ? 0.11 : 0.15;
+      this.fadeDur = this.sitting || this.poseId === 'sit' ? 0.35 : id === 'dash' || id === 'jump' ? 0.07 : id === 'ground' || id === 'sit' ? 0.11 : 0.15;
       this.poseId = id;
     }
     this.fade = Math.min(1, this.fade + dt / this.fadeDur);
@@ -1013,8 +1130,8 @@ export class Player {
 
     if (onFoot || this.sitting) {
       this.root.visible = true;
-      this.root.position.set(this.pos.x, this.pos.y + this.stepOff, this.pos.z);
-      this.root.rotation.set(0, this.yaw, this.roll, 'YXZ');
+      this.root.position.set(this.pos.x + this.ease.x, this.pos.y + this.stepOff + this.ease.y, this.pos.z + this.ease.z);
+      this.root.rotation.set(0, this.yaw + this.easeYaw, this.roll, 'YXZ');
       if (onFoot && this.state !== 'mantle') this._keepLimbsOut(dt);
     }
   }

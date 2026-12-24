@@ -18,7 +18,8 @@ const SHIRTS = [0xd9534a, 0x3f6fb5, 0xe8e2d4, 0x2f8f6b, 0xe0a33a, 0x8a5aa8, 0x33
 const PANTS = [0x2b3650, 0x23262b, 0x6b5a45, 0x3d4a5c, 0x8d8a82, 0x4a3326];
 const SKIN = [0xf0c4a0, 0xd9a07a, 0xb97a52, 0x8d5634, 0x66402a, 0xe8b490];
 const HAIR = [0x1d1512, 0x3a2617, 0x6b4423, 0xb58a4a, 0x8c8c8c, 0x7a2e1c, 0x111111];
-const HIP = 0.95, FLOOR = 7.6;
+import { SEATS, STAND, DOOR_V } from './train.js';
+const HIP = 0.95, FLOOR = 7.6, SPOTS = [...SEATS, ...STAND];
 const STREET = 135;                                   // most people on the pavements around the player
 const FOOT = [0, 0, 1, 1, 0.75, 0.28, 0.16, 0.3];     // how busy a metre of pavement is, by road class
 const PER_METRE = 0.093;                              // people per weighted metre of street within 130 m
@@ -179,7 +180,7 @@ export class People {
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
-        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false });
+        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false });
       this.figures.hide(i);
     }
     const bench = boxes([
@@ -291,14 +292,17 @@ export class People {
   *_poleJob(key, t, props) {
     const mine = [];
     this.tilePoles.set(key, mine);
-    for (const kind of ['trees', 'lamps', 'signals']) {
+    for (const kind of ['trees', 'lamps', 'signals', 'cans', 'drums', 'benches']) {
       const m = props[kind]?.m;
       for (let i = 0; m && i < m.length; i += 16) {
         if ((i & 2047) === 0 && i) { yield; if (this.tilePoles.get(key) !== mine) return; }
-        const x = m[i + 12] + t.x0, z = m[i + 14] + t.z0, k = poleKey(x, z);
-        let list = this.poles.get(k);
-        if (!list) this.poles.set(k, list = []);
-        list.push(x, z, kind === 'trees' ? 0.2 : 0.12); mine.push([k, x]);
+        const cx = m[i + 12] + t.x0, cz = m[i + 14] + t.z0, r = kind === 'trees' ? 0.2 : kind === 'cans' || kind === 'drums' ? 0.33 : kind === 'benches' ? 0.35 : 0.12;
+        for (let end = kind === 'benches' ? -1 : 0; end <= (kind === 'benches' ? 1 : 0); end += 2) {   // a bench is long: one at each end
+          const x = cx + m[i] * 0.55 * end, z = cz + m[i + 2] * 0.55 * end, k = poleKey(x, z);
+          let list = this.poles.get(k);
+          if (!list) this.poles.set(k, list = []);
+          list.push(x, z, r); mine.push([k, x]);
+        }
       }
     }
   }
@@ -363,7 +367,7 @@ export class People {
 
   /** Whoever would be inside someone or something is drawn (and stays) a step aside until the way is clear. */
   _avoid(dt, p) {
-    if (p.state === 'ride' || p.state === 'knocked' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
+    if (p.state === 'ride' || p.state === 'alight' || p.state === 'knocked' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
     if (p.ox || p.oz) {
       const ease = Math.exp(-0.9 * dt);
       p.ox *= ease; p.oz *= ease;
@@ -570,7 +574,7 @@ export class People {
 
   _reset(p, state) {
     p.ox = p.oz = 0; p.walled = false;
-    p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null;
+    p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null; p.seat = p.door = 0;
     p.phase = this.rand() * 6.28;
     this._dress(p);
   }
@@ -624,7 +628,7 @@ export class People {
   /** Up to `tries` attempts at filling the pavements; returns how many are still wanted. */
   _spawn(tries, anywhere) {
     let street = 0;
-    for (const p of this.list) if (p.state && !p.plat && p.state !== 'ride') street++;
+    for (const p of this.list) if (p.state && !p.plat && p.state !== 'ride' && p.state !== 'alight') street++;
     const stop = clock.now() + 0.7;
     for (; tries > 0 && street < this.target && clock.now() < stop; tries--) {
       const before = this._free();
@@ -859,18 +863,29 @@ export class People {
         const d = this.game.train.local(p.car, p.leg ? p.u : t.side * 2.1, p.v, FLOOR, this._v);
         if (this._walkTo(p, d.x, d.z, p.leg ? 1.8 : 2.2, dt) < 0.15) {
           if (p.leg === 0) { p.leg = 1; p.u = t.side * 0.75; }
-          else { p.state = 'ride'; p.u = (this.rand() < 0.5 ? -1 : 1) * (this.rand() < 0.6 ? 0.95 : 0.3); p.v += (this.rand() - 0.5) * 2.4; }
+          else { p.seat = this._spot(p, p.car); p.state = 'ride'; }
         }
         break;
       }
       case 'ride': {
         if (!p.train.active) { this.remove(p); break; }
-        const c = p.car, d = this.game.train.local(c, p.u, p.v, FLOOR, this._v);
-        const sit = Math.abs(p.u) > 0.6 && (Math.abs(p.v) < 2.2 || Math.abs(p.v) > 4.8);
-        p.x = d.x; p.z = d.z; p.y = d.y; p.amp = 0;
+        const spot = SPOTS[p.seat], arrived = this._inCar(p, spot[0], spot[1], dt);
+        const sit = arrived && p.seat < SEATS.length;
         p.pose = sit ? POSE.sit : 0;
         // seated riders face across the car, standing ones along it
-        p.yaw = Math.atan2(-c.hx, -c.hz) + (sit ? Math.sign(p.u) * Math.PI / 2 : 0);
+        if (arrived) p.yaw = Math.atan2(-p.car.hx, -p.car.hz) + (sit ? Math.sign(p.u) * Math.PI / 2 : 0);
+        break;
+      }
+      case 'alight': {   // up from the seat and along the aisle to the door
+        const t = p.train;
+        if (!t.active) { this.remove(p); break; }
+        if (!t.atStop || t.open < 0.5) { p.state = 'ride'; break; }
+        p.pose = 0;
+        if (!this._inCar(p, t.side * 0.75, p.door, dt)) break;
+        const plat = t.atStop.platform, d = this.game.train.local(p.car, t.side * 2.6, p.door, FLOOR, this._v), way = this.rand() < 0.5 ? -1 : 1;
+        p.state = 'leave'; p.tx = d.x; p.tz = d.z; p.leg = 0; p.t = 9;
+        p.vx = plat.dirx * way * 9; p.vz = plat.dirz * way * 9;
+        p.plat = plat;
         break;
       }
       case 'leave':
@@ -879,6 +894,53 @@ export class People {
         else if (this._walkTo(p, p.tx, p.tz, 1.5, dt) < 0.15) p.t = Math.min(p.t, 0);
         if (p.t <= 0) this.remove(p);
         break;
+    }
+  }
+
+  /** Moves a passenger about inside its car, by the aisle; true once at (u, v). */
+  _inCar(p, u, v, dt) {
+    const step = 1.2 * dt, du0 = p.u, dv0 = p.v;
+    if (Math.abs(v - p.v) > 0.01) {
+      const aisle = u < 0 ? -0.25 : 0.25;
+      if (Math.abs(p.u) > 0.4) p.u += Math.max(-step, Math.min(step, aisle - p.u));
+      else p.v += Math.max(-step, Math.min(step, v - p.v));
+    } else p.u += Math.max(-step, Math.min(step, u - p.u));
+    const c = p.car, d = this.game.train.local(c, p.u, p.v, FLOOR, this._v), du = p.u - du0, dv = p.v - dv0;
+    p.x = d.x; p.z = d.z; p.y = d.y;
+    if (du === 0 && dv === 0) { p.amp = 0; return true; }
+    p.amp = 0.6; p.phase += dt * 7;
+    p.yaw = Math.atan2(-(c.hx * dv - c.hz * du), -(c.hz * dv + c.hx * du));
+    return false;
+  }
+
+  /** A free place in a car: a seat for most, else standing room; never where the player is. */
+  _spot(p, car) {
+    let taken = 0;
+    for (const o of this.list) if (o !== p && o.car === car && (o.state === 'ride' || o.state === 'alight')) taken |= 1 << o.seat;
+    const sit = this.rand() < 0.7, n = SPOTS.length, start = (this.rand() * n) | 0, P = this.game.player?.pos;
+    for (let pass = 0; pass < 2; pass++) for (let j = 0; j < n; j++) {
+      const k = (start + j) % n;
+      if (taken & (1 << k) || (!pass && (k < SEATS.length) !== sit)) continue;
+      const d = P && this.game.train.local(car, SPOTS[k][0], SPOTS[k][1], FLOOR, this._v);
+      if (d && Math.hypot(d.x - P.x, d.z - P.z) < 0.6 && Math.abs(d.y - P.y) < 1.5) continue;
+      return k;
+    }
+    return SEATS.length;
+  }
+
+  /** Whether a passenger has seat k of this car (the player is not offered it). */
+  seatTaken(car, k) {
+    for (const o of this.list) if (o.seat === k && o.car === car && (o.state === 'ride' || o.state === 'alight')) return true;
+    return false;
+  }
+
+  /** The train turned back: a car's right and forward swapped ends, its passengers stay where they are. */
+  turned(cars) {
+    for (const p of this.list) {
+      if (!p.state || !cars.includes(p.car)) continue;
+      p.u = -p.u; p.v = -p.v;
+      if (p.door) p.door = -p.door;
+      if (p.state === 'ride' || p.state === 'alight') p.seat = p.seat < SEATS.length ? SEATS.length - 1 - p.seat : 2 * SEATS.length + STAND.length - 1 - p.seat;
     }
   }
 
@@ -908,14 +970,13 @@ export class People {
       for (const t of train.trains) {
         if (!t.active || Math.hypot(t.cars[1].x - fx, t.cars[1].z - fz) > 160) continue;
         let n = 0, total = 0;
-        for (const p of this.list) if (p.state === 'ride') { total++; if (p.train === t) n++; }
+        for (const p of this.list) if (p.state === 'ride' || p.state === 'alight') { total++; if (p.train === t) n++; }
         if (n >= 8 || total >= 30) continue;
         const p = this._free();
         if (!p) break;
         this._reset(p, 'ride');
         p.train = t; p.car = t.cars[(this.rand() * t.cars.length) | 0]; p.e = -1;
-        p.u = (this.rand() < 0.5 ? -1 : 1) * 0.95; p.v = (this.rand() - 0.5) * 12;
-        if (Math.abs(Math.abs(p.v) - 3.6) < 1) p.v *= 0.5;
+        p.seat = this._spot(p, p.car); p.u = SPOTS[p.seat][0]; p.v = SPOTS[p.seat][1];
       }
     }
     for (const t of train.trains) {
@@ -926,12 +987,7 @@ export class People {
       // some get off ...
       for (const p of this.list) {
         if (p.state !== 'ride' || p.train !== t || this.rand() > 0.35) continue;
-        const v = (this.rand() < 0.5 ? -1 : 1) * 3.6, d = train.local(p.car, t.side * 2.6, v, FLOOR, this._v);
-        p.state = 'leave'; p.tx = d.x; p.tz = d.z; p.leg = 0; p.t = 9;
-        const way = this.rand() < 0.5 ? -1 : 1;
-        p.vx = plat.dirx * way * 9; p.vz = plat.dirz * way * 9;
-        const at = train.local(p.car, t.side * 0.5, v, FLOOR, this._v);
-        p.x = at.x; p.z = at.z; p.pose = 0; p.plat = plat;
+        p.state = 'alight'; p.door = (p.v < 0 ? -1 : 1) * DOOR_V;
       }
       // ... and those waiting here get on
       for (const p of this.list) {
@@ -973,15 +1029,15 @@ export class People {
     for (let i = 0; i < CROWD; i++) {
       const p = this.list[i];
       if (!p.state) continue;
-      if (((this.frame + i) & 31) === 0 && Math.hypot(p.x - fx, p.z - fz) > (p.state === 'ride' ? 220 : 160)) { this.remove(p); continue; }
-      if (p.state !== 'ride' && ((this.frame + i) & 1) === 0) this._danger(p);
+      if (((this.frame + i) & 31) === 0 && Math.hypot(p.x - fx, p.z - fz) > (p.state === 'ride' || p.state === 'alight' ? 220 : 160)) { this.remove(p); continue; }
+      if (p.state !== 'ride' && p.state !== 'alight' && ((this.frame + i) & 1) === 0) this._danger(p);
       this._step(p, dt);
     }
     const head = this.head, next = this.next;
     head.fill(-1);
     for (let i = 0; i < CROWD; i++) {
       const p = this.list[i];
-      if (!p.state || p.state === 'ride') continue;
+      if (!p.state || p.state === 'ride' || p.state === 'alight') continue;
       const b = bucket(Math.floor((p.x + p.ox) / 2), Math.floor((p.z + p.oz) / 2));
       next[i] = head[b]; head[b] = i;
     }

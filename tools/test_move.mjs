@@ -623,5 +623,68 @@ for (const fps of [30, 60, 144]) {
   check('cars park mid-block at the kerb, and not where they would block a lane', cars.length === 1 && ok, cars.map((v) => `${v.pos.x.toFixed(1)},${v.pos.z.toFixed(1)}`).join(' '));
 }
 
+/* ---- the camera turns both ways, however you are travelling */
+{
+  const g = world([]), P = g.player, cam = g.cam;
+  const turns = () => {
+    let ok = true;
+    for (const [mx, my] of [[50, 0], [-50, 0], [0, 50], [0, -50]]) {
+      cam.pitch = -0.1;
+      for (let i = 0; i < 40; i++) {
+        const y0 = cam.yaw, p0 = cam.pitch;
+        g.input.mx = mx; g.input.my = my; cam.update(1 / 60);
+        const dy = Math.atan2(Math.sin(cam.yaw - y0), Math.cos(cam.yaw - y0));
+        if (mx && !(dy * mx < 0)) ok = false;            // every step, all the way round: no yaw limit
+        if (my && i < 5 && !((cam.pitch - p0) * my < 0)) ok = false;
+      }
+    }
+    g.input.mx = g.input.my = 0;
+    return ok;
+  };
+  check('camera: both ways on foot', turns());
+  for (const type of ['car', 'heli', 'boat']) {
+    const v = g.vehicles.spawn(type, 30, 30, 0);
+    P.mode = type; P.vehicle = v;
+    check(`camera: both ways in the ${type}`, turns());
+    P.mode = 'foot'; P.vehicle = null;
+  }
+  P.sit({ pos: new THREE.Vector3(0, 0, 0), yaw: 1, interior: true });
+  check('camera: both ways seated', turns());
+}
+/* ---- sitting down and getting up (player.seats) */
+for (const fps of [30, 144]) {
+  const g = world([{ x0: -2, x1: 2, z0: -0.6, z1: -0.4, y0: 0, y1: 0.9 }]), P = g.player, inp = g.input; // a bench back at z -0.5
+  let said = null;
+  g.hud = { text: null, hintText: null, hint(t) { this.hintText = t; }, prompt(t) { this.text = t; } };
+  P.seats.add((pos, out) => Math.hypot(pos.x, pos.z) < 1.4 && (Object.assign(out, { x: 0, y: 0, z: 0, yaw: Math.PI, car: null }), true));
+  const step = (n, fn) => run(g, fps, n / fps, fn, () => { g.hud.hintText = null; g.cam.update(1 / fps); said = g.hud.hintText ?? said; });
+  P.teleport(0, 0.9);
+  step(fps);
+  check('seat offered', said === 'E  Sit', `${said}`);
+  g.hud.text = 'F  drive'; step(2);
+  check('under what else is on offer', said === 'F  drive\nE  Sit');
+  g.hud.text = null;
+  inp.press('KeyE');
+  const from = P.pos.clone();
+  step(1);
+  check('E sits', P.sitting === P.ownSeat && P.state === 'sit' && P.pos.z === 0);
+  check('the body glides there', P.root.position.distanceTo(from) < 0.5, `${P.root.position.z.toFixed(2)}`);
+  step(fps);
+  check('and arrives, facing out of the seat', P.root.position.length() < 0.02 && Math.abs(Math.abs(P.yaw) - Math.PI) < 0.01);
+  g.input.mx = 40; const y0 = g.cam.yaw; step(5); g.input.mx = 0;
+  check('free to look round', g.cam.yaw !== y0 && P.sitting);
+  inp.press('KeyE'); step(1);
+  check('E gets up, beside the seat and clear of its back', !P.sitting && P.pos.z > 0.4 && P.state === 'ground', `z ${P.pos.z.toFixed(2)}`);
+  step(fps);
+  inp.press('KeyE'); step(3);
+  inp.moveY = 1; step(2);
+  check('moving gets up', !P.sitting);
+  inp.moveY = 0;
+  P.teleport(0, 0.9); step(fps);
+  inp.moveY = 1; inp.press('KeyE'); step(10);
+  check('a key still held from walking up does not undo it', !!P.sitting);
+  inp.moveY = 0; step(2); inp.moveY = -1; step(2); inp.moveY = 0;
+  check('pressed afresh it does', !P.sitting);
+}
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

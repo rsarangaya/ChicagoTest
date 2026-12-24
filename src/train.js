@@ -15,6 +15,19 @@ const SLOTS = 16, NEAR = 800, KEEP = 950;   // trains with meshes, and how close
 const MARGIN = Math.ceil((LEN + 14) / DS);
 const ACC = 1.0, BRAKE = 1.0;
 
+// Inside a car, in car space (u right, v forward). Benches run along both walls, a driver's cab closes the outer
+// end of the first and last car, and the other ends are open doorways into the next car.
+export const BENCHES = [[-2.2, 2.2], [-5.8, -4.8], [4.8, 5.8]];   // from, to (v)
+export const BENCH_U = 0.81, BENCH_TOP = 1.05;                    // the bench's front edge and the top of its back
+export const POLES = [-4.6, -2.55, 2.55, 4.6].flatMap(v => [[-0.74, v], [0.74, v]]);
+const POLE_R = 0.035;
+export const CAB_V = 5.87;                                        // the cab's bulkhead, this far from the car's middle
+export const GANG_U = 0.5, GAP = 1.0;                             // half width of the end doorway; how far past a car's end it reaches
+export const SEATS = [-1, 1].flatMap(u => [-5.3, -1.65, -0.55, 0.55, 1.65, 5.3].map(v => [u, v]));
+export const STAND = [[-0.22, -2.9], [-0.22, -1], [0.22, 1], [0.22, 2.9]];
+/** Whether the end of car i on the side of v opens into another car (the other two ends are cabs). */
+export const innerEnd = (i, v) => v > 0 ? i > 0 : i < CARS_PER - 1;
+
 // Destination signs. Loop lines read "Loop" on the way in and switch to their terminal half way round it.
 const OUTBOUND = { Brown: 'Kimball', Purple: 'Howard', Orange: 'Midway', Pink: '54th/Cermak' };
 const LOOP = new Set(['Clark/Lake', 'State/Lake', 'Washington/Wabash', 'Adams/Wabash', 'Harold Washington Library', 'LaSalle/Van Buren', 'Quincy', 'Washington/Wells']);
@@ -373,7 +386,7 @@ export class Train {
   }
   _train() {
     const cars = [];
-    for (let i = 0; i < CARS_PER; i++) cars.push({ x: 1e9, z: 1e9, y: FLOOR, g: 0, hx: 0, hz: 1, px: 1e9, pz: 1e9, phx: 0, phz: 1, on: false });
+    for (let i = 0; i < CARS_PER; i++) cars.push({ x: 1e9, z: 1e9, y: FLOOR, g: 0, hx: 0, hz: 1, px: 1e9, pz: 1e9, phx: 0, phz: 1, on: false, turned: 0 });
     const t = { id: this.trains.length, slot: -1, active: false, line: null, li: 0, s: 0, v: 0, rel: 0, res: 0, next: 0, dwell: 0, atStop: null, open: 0, side: 1, stopped: 0, cars, said: 0, turns: 0, waits: 0, by: -1, check: 0, dest: '' };
     this.trains.push(t);
     return t;
@@ -454,18 +467,22 @@ export class Train {
         }
       }
       // benches along the walls, in the middle and at the ends
-      for (const [z, l] of [[0, 4.4], [-5.9, 2.2], [5.9, 2.2]]) b.push([s * 1.06, 0.42, z, 0.5, 0.1, l, seat], [s * 1.28, 0.75, z, 0.08, 0.56, l, seat], [s * 1.1, 0.19, z, 0.3, 0.36, l - 0.2, dark]);
-      for (const z of [-2.55, 2.55, -4.65, 4.65]) b.push([s * 0.74, 1.2, z, 0.06, 2.4, 0.06, pole]);
+      for (const [from, to] of BENCHES) { const z = (from + to) / 2, l = to - from; b.push([s * 1.06, 0.42, z, 0.5, 0.1, l, seat], [s * 1.28, 0.75, z, 0.08, 0.56, l, seat], [s * 1.1, 0.19, z, 0.3, 0.36, l - 0.2, dark]); }
+      b.push([s * 0.74, 2.06, 0, 0.035, 0.035, 9.2, pole]);   // overhead rail from pole to pole
     }
+    for (const [u, v] of POLES) b.push([u, 1.185, v, 2 * POLE_R, 2.37, 2 * POLE_R, pole]);
     b.push([0, 2.4, 0, 2.76, 0.06, CAR - 0.1, 0xd9dcd8]);                        // ceiling
     for (const [z, l] of [[-3.6, 3.6], [3.9, 2.8]]) b.push([0, 2.67, z, 1.7, 0.13, l, 0x9aa0a6]); // AC units
-    b.push([0, 1.2, 0, 0.07, 2.4, 0.07, pole]);
-    // cab ends, stainless: black only around the windows, sign box, marker lamps, round lamps, chained end door
+    // car ends, stainless: black only around the windows, sign box, marker lamps, round lamps; the doorway is open
+    // (the outer ends of a train get their door, chains and cab from the cab mesh below)
     const panes = [];
     for (const end of [-1, 1]) {
       const z = end * (HALF_L - 0.05), front = z + end * 0.056, over = z + end * 0.062, at = x => x * end;
-      b.push([0, 0.47, z, 2.84, 0.94, 0.1, steel], [0, 2.22, z, 2.84, 0.5, 0.1, steel]);
-      for (const [x, w] of [[-1.32, 0.2], [-0.5, 0.18], [0.5, 0.18], [1.32, 0.2]]) b.push([x, 1.45, z, w, 1.04, 0.1, steel]);
+      b.push([-0.96, 0.47, z, 0.92, 0.94, 0.1, steel], [0.96, 0.47, z, 0.92, 0.94, 0.1, steel], [0, 2.22, z, 2.84, 0.5, 0.1, steel]);
+      for (const [x, w] of [[-1.32, 0.2], [-0.53, 0.06], [0.53, 0.06], [1.32, 0.2]]) b.push([x, x * x < 1 ? 0.985 : 1.45, z, w, x * x < 1 ? 1.97 : 1.04, 0.1, steel]);
+      // the gangway to the next car: a tread plate and a rail either side
+      b.push([0, -0.045, end * (HALF_L + 0.13), 1.1, 0.06, 0.27, 0x3d4046]);
+      for (const x of [-0.56, 0.56]) for (const y of [0.6, 0.98]) b.push([x, y, end * (HALF_L + 0.13), 0.025, 0.025, 0.26, 0x3a3d42]);
       for (const x of [-0.905, 0.905]) { // the two cab windows, corners rounded off
         const x0 = x - 0.355, x1 = x + 0.355, y0 = 0.94, y1 = 1.97, t = 0.055, r = 0.13;
         face(end, front, x0, x1, y0, y0 + t, black); face(end, front, x0, x1, y1 - t, y1, black);
@@ -475,26 +492,13 @@ export class Train {
           tris.push((dx * dy > 0) === (end > 0) ? [p, q, u, black] : [p, u, q, black]);
         }
       }
-      // end door: frame lines, a small window in black, chains across
-      for (const x of [-0.41, 0.41]) face(end, front, x - 0.012, x + 0.012, 0.02, 2.02, groove);
-      face(end, front, -0.41, 0.41, 2.0, 2.025, groove);
-      face(end, front, -0.21, 0.21, 1.3, 1.36, black); face(end, front, -0.21, 0.21, 1.86, 1.92, black);
-      for (const x of [-0.18, 0.18]) face(end, front, x - 0.03, x + 0.03, 1.36, 1.86, black);
-      b.push([0, 0.62, over - end * 0.02, 0.82, 0.02, 0.01, 0x44474c]);
-      for (const [y, sag] of [[1.16, 0.2], [0.92, 0.2]]) for (const [x0, x1, y0, y1] of [[-0.5, 0, y, y - sag], [0, 0.5, y - sag, y]]) quad(tris, [x0, y0, over], [x1, y1, over], [x1, y1 + 0.028, over], [x0, y0 + 0.028, over], 0x3a3d42, end < 0);
       face(end, front, -0.56, 0.56, 2.11, 2.43, black);                                          // destination box
       for (const s of [-1, 1]) {
         for (const [dx, hex] of [[0.78, 0x2f62c8], [0.96, 0xf0a020], [1.14, 0xc62b22]]) disc(end, front, s * dx, 2.24, 0.065, hex); // marker lamps
         for (const dx of [0.88, 1.14]) { disc(end, front, s * dx, 0.6, 0.12, groove); disc(end, over, s * dx, 0.6, 0.09, dx > 1 ? 0xb4251d : 0xd9dde0); }
       }
       b.push([0, -0.18, end * (HALF_L + 0.02), 2.5, 0.2, 0.12, dark], [0, -0.36, end * (HALF_L + 0.12), 0.34, 0.16, 0.26, 0x4b4f55]); // anticlimber, coupler
-      panes.push([at(0.905), 1.45, z, 0.62, 0.95, 0.015, 0xffffff], [at(-0.905), 1.45, z, 0.62, 0.95, 0.015, 0xffffff], [0, 1.61, z, 0.34, 0.5, 0.015, 0xffffff]);
-    }
-    // the end door below its window
-    for (const end of [-1, 1]) {
-      const z = end * (HALF_L - 0.05);
-      b.push([0, 1.13, z, 0.82, 0.4, 0.09, steel], [0, 1.94, z, 0.82, 0.1, 0.09, steel]);
-      for (const x of [-0.3, 0.3]) b.push([x, 1.61, z, 0.22, 0.56, 0.09, steel]);
+      panes.push([at(0.905), 1.45, z, 0.62, 0.95, 0.015, 0xffffff], [at(-0.905), 1.45, z, 0.62, 0.95, 0.015, 0xffffff]);
     }
     const n = SLOTS * CARS_PER, scene = this.game.scene;
     this.body = instanced(scene, addTriangles(boxes(b), tris), n);
@@ -508,6 +512,7 @@ export class Train {
       ...[-HALF_W + 0.04, HALF_W - 0.04].flatMap(x => walls.map(([a, c]) => [x, 1.42, (a + c) / 2, 0.015, 1.0, c - a, 0xffffff])),
       ...panes,
     ]), glazing(scene, this.door, [[0, 1.42, 0, 0.02, 0.96, half - 0.24, 0xffffff]])];
+    this._cabMeshes(scene);
     // lit signs, lamps and lettering: one draw call
     const labels = [], clear = 'rgba(0,0,0,0)', ink = '#0b0c0e';
     const made = new Map();   // one pair of labels per line and destination
@@ -530,6 +535,41 @@ export class Train {
     for (let i = 0; i < n; i++) labels.push({ text: String(5001 + i), bg: clear, fg: '#111316', w: 128, h: 56 });
     for (let i = 0; i < SLOTS; i++) labels.push({ text: String(601 + i), bg: ink, fg: '#f2f4f6', w: 96, h: 56 }); // run numbers
     this.boards = signBoards(scene, labels, n * PANELS);
+  }
+
+  /** The outer end of a train: a shut end door with its chains, and behind a bulkhead the cab; the operator apart. */
+  _cabMeshes(scene) {
+    const steel = 0xc3c9cf, wall = 0xb4bac1, door = 0x8f969d, black = 0x121316, dark = 0x26282c, seat = 0x2f5b8f, groove = 0x8b9299, glass = 0x25333f, navy = 0x1b2744, skin = 0xa8744f;
+    const b = [], tris = [], z = HALF_L - 0.05, front = z + 0.056, over = z + 0.062;
+    const face = (x0, x1, y0, y1, hex, at = front) => tris.push([[x0, y0, at], [x1, y0, at], [x1, y1, at], hex], [[x0, y0, at], [x1, y1, at], [x0, y1, at], hex]);
+    // the end door, with its window and chains
+    b.push([0, 0.665, z, 1.0, 1.33, 0.09, steel], [0, 1.93, z, 1.0, 0.08, 0.09, steel], [-0.355, 1.61, z, 0.29, 0.56, 0.09, steel], [0.355, 1.61, z, 0.29, 0.56, 0.09, steel]);
+    b.push([0, 1.61, z - 0.02, 0.42, 0.56, 0.015, glass], [0, 0.62, over - 0.02, 0.82, 0.02, 0.01, 0x44474c]);
+    for (const x of [-0.41, 0.41]) face(x - 0.012, x + 0.012, 0.02, 1.93, groove);
+    face(-0.21, 0.21, 1.3, 1.36, black); face(-0.21, 0.21, 1.86, 1.92, black);
+    for (const x of [-0.18, 0.18]) face(x - 0.03, x + 0.03, 1.36, 1.86, black);
+    for (const y of [1.16, 0.92]) for (const [x0, x1, y0, y1] of [[-0.5, 0, y, y - 0.2], [0, 0.5, y - 0.2, y]]) {
+      tris.push([[x0, y0, over], [x1, y1, over], [x1, y1 + 0.028, over], 0x3a3d42], [[x0, y0, over], [x1, y1 + 0.028, over], [x0, y0 + 0.028, over], 0x3a3d42]);
+    }
+    // the bulkhead across the car: a door in the middle, windows either side of it and in it
+    const bz = CAB_V + 0.03;
+    for (const x of [-0.895, 0.895]) b.push([x, 0.6, bz, 0.87, 1.2, 0.06, wall]);
+    b.push([0, 0.62, bz, 0.86, 1.24, 0.05, door], [0, 1.96, bz, 0.86, 0.14, 0.05, door], [0, 2.2, bz, 2.66, 0.34, 0.06, wall]);
+    for (const x of [-1.3, -0.45, 0.45, 1.3]) b.push([x, 1.615, bz, 0.07, 0.83, 0.07, wall]);
+    b.push([0.3, 1.05, CAB_V - 0.015, 0.04, 0.16, 0.05, dark]);
+    // console, the operator's seat (right-hand side, which is -x here)
+    b.push([-0.7, 0.4, 7.08, 0.9, 0.78, 0.16, 0x34373c], [-0.7, 0.85, 7.0, 1.1, 0.14, 0.3, dark], [-0.45, 0.98, 6.9, 0.05, 0.12, 0.05, 0xb4251d]);
+    for (const [x, hex] of [[-0.95, 0x1d5c46], [-0.68, 0x8a5a12]]) b.push([x, 0.93, 6.98, 0.2, 0.02, 0.16, hex]);
+    b.push([-0.85, 0.45, 6.35, 0.5, 0.1, 0.46, seat], [-0.85, 0.82, 6.09, 0.5, 0.66, 0.08, seat], [-0.85, 0.2, 6.35, 0.12, 0.4, 0.12, dark]);
+    this.cab = instanced(scene, addTriangles(boxes(b), tris), SLOTS * 2);
+    const o = [], X = -0.85;
+    for (const x of [-0.11, 0.11]) o.push([X + x, 0.58, 6.5, 0.16, 0.15, 0.4, navy], [X + x, 0.3, 6.68, 0.13, 0.48, 0.13, navy], [X + x, 0.04, 6.73, 0.14, 0.08, 0.23, black]);
+    o.push([X, 0.9, 6.3, 0.44, 0.6, 0.25, navy], [X, 0.93, 6.43, 0.34, 0.44, 0.02, 0xd8e23a], [X, 1.24, 6.31, 0.1, 0.1, 0.1, skin],
+      [X, 1.4, 6.32, 0.23, 0.25, 0.24, skin], [X, 1.55, 6.32, 0.26, 0.08, 0.27, navy], [X, 1.52, 6.47, 0.24, 0.025, 0.1, black]);
+    for (const x of [-0.27, 0.27]) o.push([X + x, 1.0, 6.34, 0.11, 0.38, 0.13, navy], [X + x, 0.94, 6.55, 0.1, 0.11, 0.36, navy], [X + x, 0.95, 6.77, 0.09, 0.08, 0.1, skin]);
+    this.operator = instanced(scene, boxes(o), SLOTS);
+    this.cab.castShadow = this.operator.castShadow = false;
+    this._back = { hx: 0, hz: 0, g: 0 };
   }
 
   // ---------- reservations ----------
@@ -669,7 +709,14 @@ export class Train {
     let car = null, u = 0, v = 0;
     if (this.riding?.train === t && P?.carry && this._find(P.pos.x, P.pos.z, HALF_W + 0.3, HALF_L + 0.3, false, P.pos.y) && this._t === t) { car = this._c; u = this._u; v = this._vl; }
     t.cars.reverse();
+    for (const c of t.cars) c.turned++;   // its own forward and right are now the other way round
+    this.game.people?.turned?.(t.cars);
     if (t.slot >= 0) { this._pose(t); this._pose(t); }
+    const sat = this.game.player?.sitting, sc = sat?.car;
+    if (sc && t.cars.includes(sc)) {   // a player in a seat keeps it, wherever the other track puts the car
+      sat.u = -sat.u; sat.v = -sat.v; sat.turn += Math.PI;
+      sat.pos.set(sc.x + sc.hx * sat.v - sc.hz * sat.u, sc.y + sc.g * sat.v, sc.z + sc.hz * sat.v + sc.hx * sat.u);
+    }
     if (car) {
       const d = this.local(car, -u, -v, FLOOR, this._v);   // the car itself has not turned, only its heading
       P.carry(d.x - P.pos.x, d.z - P.pos.z);
@@ -721,6 +768,8 @@ export class Train {
     this.body.instanceMatrix.array.fill(0, a, a + CARS_PER * 16);
     this.door.instanceMatrix.array.fill(0, a * 8, (a + CARS_PER * 16) * 8);
     this.boards.hide(k * CARS_PER * PANELS, CARS_PER * PANELS);
+    this.cab.instanceMatrix.array.fill(0, k * 32, k * 32 + 32);
+    this.operator.instanceMatrix.array.fill(0, k * 16, k * 16 + 16);
   }
 
   // ---------- tunnel ----------
@@ -737,7 +786,7 @@ export class Train {
     const m = this.tunnel = new Mesh(geo, new MeshBasicMaterial({ vertexColors: true, side: DoubleSide, fog: false }));
     m.frustumCulled = false; m.visible = false; m.userData.below = true;
     if (this.game.scene) setTimeout(() => this.game.scene.add(m), 1500);   // its shader is not worth holding the first frame for
-    for (const o of [this.body, this.door, this.boards.mesh, ...this.panes]) o.userData.below = true;
+    for (const o of [this.body, this.door, this.cab, this.operator, this.boards.mesh, ...this.panes]) o.userData.below = true;
     this._hidden = [];
   }
   _drawTunnel(t) {
@@ -841,9 +890,17 @@ export class Train {
       }
       this._boards(t, c, i, id * PANELS);
     }
+    // a cab at each outer end, the operator in the leading one; after turning back that is the other end of the train
+    const head = t.cars[0], tail = t.cars[CARS_PER - 1], cm = this.cab.instanceMatrix.array, back = this._back;
+    putCar(cm, t.slot * 2, head.x, head.y, head.z, head, head.on ? 1 : 0);
+    putCar(this.operator.instanceMatrix.array, t.slot, head.x, head.y, head.z, head, head.on ? 1 : 0);
+    back.hx = -tail.hx; back.hz = -tail.hz; back.g = -tail.g;
+    putCar(cm, t.slot * 2 + 1, tail.x, tail.y, tail.z, back, tail.on ? 1 : 0);
   }
 
   update(dt) {
+    const seats = this.game.player?.seats;
+    if (seats && !this._seats) { this._seats = (pos, out) => this.seatAt(pos, out); seats.add(this._seats); }
     if (!this.ready) return this.begin();
     if (!(dt > 0)) return;
     this.lastDt = dt;
@@ -868,6 +925,8 @@ export class Train {
     this.nearDist = near; this.nearSpeed = speed;
     this.body.instanceMatrix.needsUpdate = true;
     this.door.instanceMatrix.needsUpdate = true;
+    this.cab.instanceMatrix.needsUpdate = true;
+    this.operator.instanceMatrix.needsUpdate = true;
     this.boards.dirty();
     if (pos) this._passenger(dt, P);
     const t = this.riding?.train, below = !!t && t.cars[1].y < 0.5 && P.pos.y < 1.5;
@@ -878,6 +937,7 @@ export class Train {
   // ---------- rider queries ----------
   /** Car under/around (x,z), at height y if given; previous=true tests last frame's pose. Sets this._u, this._vl. */
   _find(x, z, maxU, maxV, previous, y) {
+    let found = null;
     for (let j = 0; j < SLOTS; j++) {
       const t = this.slots[j];
       if (!t) continue;
@@ -889,18 +949,53 @@ export class Train {
         const v = dx * hx + dz * hz, u = -dx * hz + dz * hx;
         if (v > maxV || v < -maxV || u > maxU || u < -maxU) continue;
         if (y !== undefined && (y < c.y - 1.2 || y > c.y + 4.5)) continue;
-        this._u = u; this._vl = v; this._t = t; this._c = c;
-        return c;
+        const inside = v <= HALF_L && v >= -HALF_L;
+        if (found && !inside) continue;   // between two cars, the one the point is in counts
+        this._u = u; this._vl = v; this._t = t; this._c = c; this._i = i; found = c;
+        if (inside) return c;
       }
     }
-    return null;
+    return found;
   }
   _inDoor(t, u, v, shrink) {
     return t.open > 0.6 && u * t.side > 0 && Math.abs(Math.abs(v) - DOOR_V) < DOOR_W / 2 - shrink;
   }
 
+  /**
+   * The way through from car to car: the line from one car's end wall through both doorways to the other's, which holds
+   * however sharply the cars stand to one another. Returns the distance of (x, z) from it where it lies alongside (else
+   * Infinity), leaving the nearest point in _gx, _gz and the floor there in _gy. `reach` is how far into a car it runs.
+   */
+  _gang(x, z, reach) {
+    let best = Infinity;
+    const at = HALF_L - reach;
+    for (let j = 0; j < SLOTS; j++) {
+      const t = this.slots[j];
+      if (!t) continue;
+      for (let i = 1; i < CARS_PER; i++) {
+        const a = t.cars[i - 1], b = t.cars[i];
+        if (Math.abs(x - b.x) > 16 || Math.abs(z - b.z) > 16 || !a.on || !b.on) continue;
+        let x0 = a.x - a.hx * at, z0 = a.z - a.hz * at, d = Infinity, px = 0, pz = 0, py = 0, open = false;
+        for (let k = 1; k < 4; k++) {   // to a's end, across to b's, and in
+          const x1 = k === 1 ? a.x - a.hx * HALF_L : k === 2 ? b.x + b.hx * HALF_L : b.x + b.hx * at;
+          const z1 = k === 1 ? a.z - a.hz * HALF_L : k === 2 ? b.z + b.hz * HALF_L : b.z + b.hz * at;
+          const dx = x1 - x0, dz = z1 - z0, s = ((x - x0) * dx + (z - z0) * dz) / (dx * dx + dz * dz || 1);
+          const q = s < 0 ? 0 : s > 1 ? 1 : s, far = Math.hypot(x - x0 - dx * q, z - z0 - dz * q);
+          if (far < d) {
+            d = far; px = x0 + dx * q; pz = z0 + dz * q; py = k === 1 ? a.y : k === 3 ? b.y : (a.y + b.y) / 2;
+            open = (k === 1 && s < 0) || (k === 3 && s > 1);   // past an end of the way: the car's own business
+          }
+          x0 = x1; z0 = z1;
+        }
+        if (!open && d < best) { best = d; this._gx = px; this._gz = pz; this._gy = py; }
+      }
+    }
+    return best;
+  }
+
   floorAt(x, z, yMax) {
     let best = -Infinity;
+    if (this._gang(x, z, 0.4) < 0.65 && yMax >= this._gy - 0.01) best = this._gy;
     for (let j = 0; j < SLOTS; j++) {
       const t = this.slots[j];
       if (!t) continue;
@@ -908,7 +1003,8 @@ export class Train {
         const c = t.cars[i], dx = x - c.x, dz = z - c.z;
         if (dx > 9 || dx < -9 || dz > 9 || dz < -9 || !c.on) continue;
         const v = dx * c.hx + dz * c.hz, u = -dx * c.hz + dz * c.hx;
-        if (v > HALF_L + 0.26 || v < -HALF_L - 0.26 || u > HALF_W + 0.6 || u < -HALF_W - 0.6) continue;
+        const reach = u < 0.65 && u > -0.65 && innerEnd(i, v) ? HALF_L + GAP : HALF_L + 0.26;   // the gangway
+        if (v > reach || v < -reach || u > HALF_W + 0.6 || u < -HALF_W - 0.6) continue;
         const floor = c.y + c.g * v, roof = floor + ROOF - FLOOR;
         if (yMax < floor - 0.01) continue;
         let y = -Infinity;
@@ -922,7 +1018,7 @@ export class Train {
 
   /** Where the point (x,z) of a car was one frame ago -> velocity. Returns null away from a train. */
   velAt(x, z, y) {
-    if (!this._find(x, z, HALF_W + 0.1, HALF_L + 0.3, false, y)) return null;
+    if (!this._find(x, z, HALF_W + 0.1, HALF_L + GAP, false, y)) return null;
     const c = this._c, v = this._vl, u = this._u, o = this._vel;
     o.x = (x - (c.px + c.phx * v - c.phz * u)) / this.lastDt;
     o.z = (z - (c.pz + c.phz * v + c.phx * u)) / this.lastDt;
@@ -934,27 +1030,49 @@ export class Train {
   _carry(P) {
     const pos = P.pos;
     if (!P.riding || !P.carry) return;
-    if (!this._find(pos.x, pos.z, HALF_W + 0.6, HALF_L + 0.5, true, pos.y)) return;
+    if (!this._find(pos.x, pos.z, HALF_W + 0.6, HALF_L + GAP, true, pos.y)) return;
     const c = this._c, v = this._vl, u = this._u;
     const dyaw = ((yawOf(c.hx, c.hz) - yawOf(c.phx, c.phz) + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     P.carry(c.x + c.hx * v - c.hz * u - pos.x, c.z + c.hz * v + c.hx * u - pos.z, dyaw);
   }
 
-  /** Keeps a body of radius r inside / outside the car walls, like col.push. */
+  /** Keeps a body of radius r inside / outside the car walls (and off the benches and poles), like col.push. */
   push(p, r, y0, y1) {
+    const d = this._gang(p.x, p.z, 0.1 + r);
+    if (d < 0.62 && y1 > this._gy + 0.02 && y0 < this._gy + ROOF - FLOOR - 0.05) {   // the end doorway: guided through
+      const m = Math.max(0.08, GANG_U - r);
+      if (d <= m) return false;
+      const x = this._gx + (p.x - this._gx) * m / d, z = this._gz + (p.z - this._gz) * m / d;
+      this.nx = (x - p.x) / (d - m); this.nz = (z - p.z) / (d - m);
+      p.x = x; p.z = z;
+      return true;
+    }
     if (!this._find(p.x, p.z, HALF_W + r, HALF_L + r, false)) return false;
-    const c = this._c, t = this._t, floor = c.y + c.g * this._vl;
+    const c = this._c, t = this._t, i = this._i, floor = c.y + c.g * this._vl;
     if (y1 <= floor + 0.02 || y0 >= floor + ROOF - FLOOR - 0.05) return false;
     let u = this._u, v = this._vl;
-    const inside = Math.abs(u) < HALF_W && Math.abs(v) < HALF_L;
-    const door = this._inDoor(t, u, v, Math.min(r, 0.45) * 0.6);
-    if (inside) {
-      const mu = HALF_W - 0.1 - r, mv = HALF_L - 0.1 - r;
+    const au = Math.abs(u), av = Math.abs(v), inner = innerEnd(i, v);
+    if (au < HALF_W && av < HALF_L) {
+      const door = this._inDoor(t, u, v, Math.min(r, 0.45) * 0.6);
+      const mu = HALF_W - 0.1 - r, mv = (inner ? HALF_L - 0.1 : CAB_V) - r;
       if (!door) u = Math.max(-mu, Math.min(mu, u));
       v = Math.max(-mv, Math.min(mv, v));
+      if (y0 < floor + BENCH_TOP) {   // benches: out the shorter way, into the aisle or past the end
+        const edge = BENCH_U - r;
+        for (const [from, to] of BENCHES) {
+          const into = Math.abs(u) - edge, a = from - r, b = to + r;
+          if (into <= 0 || v <= a || v >= b) continue;
+          const end = v - a < b - v ? a : b;
+          if (into <= Math.abs(v - end) || Math.abs(end) > (inner ? HALF_L - 0.1 : CAB_V) - r) u = Math.sign(u) * edge; else v = end;
+        }
+      }
+      if (r >= 0.25) for (const [pu, pv] of POLES) {   // poles (the camera's thin probe passes them)
+        const du = u - pu, dv = v - pv, d = Math.hypot(du, dv), min = POLE_R + r;
+        if (d < min && d > 1e-6) { u = pu + du / d * min; v = pv + dv / d * min; }
+      }
     } else {
-      if (door) return false;
-      const pu = HALF_W + r - Math.abs(u), pv = HALF_L + r - Math.abs(v);
+      if (this._inDoor(t, u, v, Math.min(r, 0.45) * 0.6)) return false;
+      const pu = HALF_W + r - au, pv = HALF_L + r - av;
       if (pu < pv) u = Math.sign(u || 1) * (HALF_W + r); else v = Math.sign(v || 1) * (HALF_L + r);
     }
     if (u === this._u && v === this._vl) return false;
@@ -965,16 +1083,34 @@ export class Train {
     return true;
   }
 
+  /** The nearest free seat within 1.4 m of pos, for player.seats: fills out, or returns false. */
+  seatAt(pos, out) {
+    if (!this.ready || !this._find(pos.x, pos.z, HALF_W, HALF_L, false, pos.y)) return false;
+    const c = this._c;
+    if (Math.abs(pos.y - c.y) > 1.2) return false;
+    let best = 1.4 * 1.4, found = false;
+    for (let k = 0; k < SEATS.length; k++) {
+      const u = SEATS[k][0], v = SEATS[k][1], x = c.x + c.hx * v - c.hz * u, z = c.z + c.hz * v + c.hx * u;
+      const d = (x - pos.x) ** 2 + (z - pos.z) ** 2;
+      if (d >= best || this.game.people?.seatTaken?.(c, k)) continue;
+      best = d; found = true;
+      out.x = x; out.y = c.y + c.g * v; out.z = z; out.yaw = yawOf(Math.sign(u) * c.hz, -Math.sign(u) * c.hx); out.car = c;
+    }
+    return found;
+  }
+
   // ---------- passengers: countdowns, announcements, F to board ----------
   _hint(text) { const h = this.game.hud; if (h?.hint) h.hint(text); else h?.prompt?.(text); }
 
   _passenger(dt, P) {
     const pos = P.pos, hud = this.game.hud, audio = this.game.audio;
-    const aboard = P.mode === 'foot' && this._find(pos.x, pos.z, HALF_W, HALF_L, false, pos.y) && pos.y > this._c.y - 0.7;
+    const aboard = P.mode === 'foot' && this._find(pos.x, pos.z, HALF_W, HALF_L + 0.3, false, pos.y) && pos.y > this._c.y - 0.7;
     if (aboard) {
       const t = this._t;
       if (!this.riding || this.riding.train !== t) {
         this.riding = { train: t };
+        hud?.trains?.(null);
+        this._hintT = 0;
         hud?.toast?.(`${lineName(t.line)} to ${t.dest}`);
         t.said = 0;
       }
@@ -990,10 +1126,14 @@ export class Train {
       return;
     }
     this.riding = null;
+    this._hintT -= dt;
+    if (this._hintT <= 0) {
+      this._hintT = 0.5;
+      hud?.trains?.(P.mode === 'foot' ? this.arrivals(pos) : null);
+      this._hintText = P.mode === 'foot' ? this._shut(pos) : null;
+    }
     if (P.mode !== 'foot') return;
     if (this._openDoor(pos)) { this._hint(`F  board ${lineName(this._t.line)} to ${this._t.dest}`); return; }
-    this._hintT -= dt;
-    if (this._hintT <= 0) { this._hintT = 0.5; this._hintText = this._countdown(pos); }
     if (this._hintText) this._hint(this._hintText);
   }
 
@@ -1020,40 +1160,82 @@ export class Train {
     return true;
   }
 
-  /** Seconds until the next train of line li reaches stop index si (estimate). */
+  /** Seconds until the next train reaches stop index si of line li, from where the trains are now; Infinity if none is coming. */
   eta(li, si) {
-    const L = this.lines[li], stop = L.stops[si];
+    const L = this.lines[li], stop = L.stops[si], run = stop.head / 12 + si * (DWELL + 6);
     let best = Infinity;
-    this._etaTrain = null;
     for (const t of this.trains) {
-      if (!t.active || t.li !== li) continue;
-      if (t.atStop === stop) { this._etaTrain = t; return 0; }
+      if (t.line !== L) {   // one still on its way to the terminal this line starts from
+        const from = t.line;
+        if (!t.active || !from.next.includes(li)) continue;
+        const end = from.stops[from.stops.length - 1];
+        const s = Math.max(0, end.head - t.s) / 12 + Math.max(0, from.stops.length - 1 - t.next) * (DWELL + 6) + LAYOVER - (t.atStop === end ? t.dwell : 0) + run;
+        if (s < best) best = s;
+        continue;
+      }
+      if (!t.active) { const s = t.dwell + run; if (s < best) best = s; continue; }   // waiting in the yard
+      if (t.atStop === stop) return 0;
       const d = stop.head - t.s;
       if (d < 0) continue;
       const s = d / 12 + Math.max(0, si - t.next) * (DWELL + 6) - (t.atStop ? t.dwell : 0);
-      if (s < best) { best = s; this._etaTrain = t; }
+      if (s < best) best = s;
     }
-    if (best === Infinity) best = stop.head / 12 + si * (DWELL + 6);   // still on its way back
+    return Math.max(0, best);
+  }
+
+  /**
+   * For someone on a platform: the next trains on the track whose edge is nearest (on an island that changes as they
+   * cross), as { station, rows: [{ line, color, dest, s }] } soonest first; null anywhere else.
+   */
+  arrivals(pos) {
+    const found = [];
+    let near = Infinity;
+    for (let li = 0; li < this.lines.length; li++) {
+      const L = this.lines[li];
+      for (let si = 0; si < L.stops.length; si++) {
+        const p = L.stops[si].platform;
+        const up = p ? pos.y - (p.floor ?? FLOOR) : 0;
+        if (!p || up < -0.6 || up > 2) continue;   // up on it (or jumping), not on the street below
+        const dx = pos.x - p.x, dz = pos.z - p.z;
+        if (Math.abs(dx * p.dirx + dz * p.dirz) > p.len / 2 + 3 || Math.abs(-dx * p.dirz + dz * p.dirx) > 4.5) continue;
+        const gap = this._gap(L, L.stops[si], pos);
+        found.push({ li, si, gap });
+        if (gap < near) near = gap;
+      }
+    }
+    if (!found.length || near > 6) return null;
+    const rows = [];
+    let station = '', ends = null;
+    for (const { li, si, gap } of found) {
+      if (gap > near + 1.2) continue;
+      const L = this.lines[li];
+      station = L.stops[si].name;
+      if (si === L.stops.length - 1 && L.next.length) { ends = L; continue; }   // nobody boards where the line ends
+      const s = this.eta(li, si);
+      if (s === Infinity) continue;
+      const line = lineName(L), dest = destination(L, L.stops[si].s), same = rows.find(r => r.line === line && r.dest === dest);
+      if (!same) rows.push({ line, color: L.color, dest, s }); else if (s < same.s) same.s = s;
+    }
+    if (!rows.length && ends) rows.push({ line: lineName(ends), color: ends.color, dest: 'Trains end here', s: -1 });
+    if (!rows.length) return null;
+    rows.sort((a, b) => a.s - b.s);
+    if (rows.length > 3) rows.length = 3;
+    return { station, rows };
+  }
+  /** Distance from pos to a line's track beside one of its platforms. */
+  _gap(L, stop, pos) {
+    const a = this._q, b = this._q2;
+    let best = Infinity;
+    pointAt(L, stop.s - 60, a);
+    for (let o = -50; o <= 60; o += 10, a.x = b.x, a.z = b.z) {
+      pointAt(L, stop.s + o, b);
+      const dx = b.x - a.x, dz = b.z - a.z, k = Math.max(0, Math.min(1, ((pos.x - a.x) * dx + (pos.z - a.z) * dz) / (dx * dx + dz * dz || 1)));
+      best = Math.min(best, Math.hypot(pos.x - a.x - dx * k, pos.z - a.z - dz * k));
+    }
     return best;
   }
 
-  _countdown(pos) {
-    let out = null, station = null;
-    for (let li = 0; li < this.lines.length; li++) {
-      const stops = this.lines[li].stops;
-      for (let si = 0; si < stops.length; si++) {
-        const p = stops[si].platform;
-        if (!p || Math.abs(pos.y - (p.floor ?? FLOOR)) > 1.3) continue;
-        const dx = pos.x - p.x, dz = pos.z - p.z;
-        if (Math.abs(dx * p.dirx + dz * p.dirz) > p.len / 2 + 3 || Math.abs(-dx * p.dirz + dz * p.dirx) > 4.5) continue;
-        const s = Math.max(0, this.eta(li, si));
-        const when = s < 5 ? 'now' : s < 60 ? 'due' : `${Math.round(s / 60)} min`;
-        station = stops[si].name;
-        const L = this.lines[li], to = destination(L, stops[si].s);
-        out = `${out ? out + '\n' : ''}${lineName(L)} to ${to}, ${when}`;
-      }
-    }
-    if (out) return `${station}\n${out}`;
+  _shut(pos) {
     for (const st of this.stations) {   // the street entrances of the stations still to come
       if (st.underground && st.stairs?.some(e => Math.hypot(e.x - pos.x, e.z - pos.z) < 6)) return `${st.name}: this station isn't open yet`;
     }

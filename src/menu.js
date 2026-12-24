@@ -56,6 +56,8 @@ export class Menu {
   _listen() {
     const game = this.game, canvas = game.renderer?.domElement;
     addEventListener('keydown', (e) => this._key(e));
+    // anywhere on the "click to continue" screen will do
+    this.overlay.addEventListener('click', (e) => { if (this.screen === 'lock' && !e.target.closest?.('button')) this.resume(); });
     let wasLocked = false;
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === canvas;
@@ -83,13 +85,24 @@ export class Menu {
   resume() {
     const game = this.game;
     if (!game.running || !game.paused) return;
+    this.needLock = true;
     this._close();
     game.paused = false;
     game.input?.resume?.();
   }
 
+  /** The pointer is not ours: stop, and say that a click brings it back. */
+  askClick() {
+    const game = this.game;
+    game.paused = true;
+    this.pausedAt = performance.now();
+    game.input?.release?.();
+    this.open('lock');
+  }
+
   /** ?play: straight into the game, for tests. */
   playNow() {
+    this.needLock = false; // until the player goes through a menu
     this.game.running = true;
     this.game.paused = false;
     this._close();
@@ -107,6 +120,7 @@ export class Menu {
     if (game.loading) return;
     game.loading = true;
     game.paused = true;
+    this.needLock = true;
     this.fade.hidden = false;
     document.activeElement?.blur?.();
     game.input?.resume?.();
@@ -178,6 +192,7 @@ export class Menu {
     const to = this.stack.pop();
     if (to) this.open(to[0], to[1], false, Math.max(0, to[2]));
     else if (this.screen === 'pause') this.resume();
+    else if (this.screen === 'lock') this.open('pause');
     else if (this.screen === 'closed') this.open('start');
   }
 
@@ -323,6 +338,10 @@ export class Menu {
     ];
   }
 
+  _lock() {
+    return [this._button('Click to continue', () => this.resume(), { id: 'menu-relock' })];
+  }
+
   // ---------- keyboard and gamepad ----------
   _key(e) {
     const game = this.game;
@@ -387,6 +406,12 @@ export class Menu {
     this._pad();
     if (game.running && !game.paused) {
       game.playTime += dt;
+      // never play on with a free cursor: a moment's grace for the browser to grant it, then ask for a click
+      // (by the clock: at a low frame rate the capped dt would stretch the grace to many seconds)
+      if (!this.needLock || game.loading || !game.input?.needsLock?.()) this.unlockedAt = 0;
+      else if (!this.unlockedAt) this.unlockedAt = performance.now();
+      else if (performance.now() - this.unlockedAt > 500) { this.unlockedAt = 0; this.askClick(); }
+      if (game.input?.noLock && !this.toldDrag) { this.toldDrag = true; game.hud?.toast?.('This page cannot hold the mouse: hold a button and drag to look'); }
       if ((this.saveTimer += dt) >= AUTOSAVE) this.autosave();
     } else if (!game.running && this.screen && !this.still) {
       // behind the start menu: a slow look left and right over the city

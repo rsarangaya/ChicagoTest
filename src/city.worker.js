@@ -1,6 +1,7 @@
 // Decodes and meshes the city. Also importable from Node (tools/test_collision.mjs):
 // the pure functions are exported and the message handler only installs itself inside a worker.
 import earcut from 'three/src/extras/lib/earcut.js';
+import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
 import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey } from './regions.js';
 
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
@@ -298,6 +299,32 @@ function insideOf(polys, from = -Infinity, to = Infinity) {
     return c;
   };
 }
+// the polygons that come within `by` of tile t
+function nearPolys(polys, t, by) {
+  return polys.filter(([r]) => {
+    let a = false, b = false, c = false, d = false;
+    for (let i = 0; i < r.length && !(a && b && c && d); i += 2) {
+      a ||= r[i] > t.x0 - by; b ||= r[i] < t.x1 + by; c ||= r[i + 1] > t.z0 - by; d ||= r[i + 1] < t.z1 + by;
+    }
+    return a && b && c && d;
+  });
+}
+// open parkland: grass with no building for some 20 m around (lawns and parkways between houses do not count)
+const parks = new WeakMap();
+function parkland(t, city) {
+  let park = parks.get(t);
+  if (park) return park;
+  const built = new Set(), cell = (x, z) => Math.floor(x / 24) * 65536 + Math.floor(z / 24);
+  for (const o of city.tiles) for (const b of o.buildings) for (let i = 0; i < b.ring.length; i += 2) built.add(cell(b.ring[i], b.ring[i + 1]));
+  const grass = insideOf(nearPolys(city.tiles.flatMap((o) => o.layers[2]), t, 80), t.z0 - 80, t.z1 + 80);
+  park = (x, z) => {
+    if (!grass(x, z)) return false;
+    for (let dx = -24; dx <= 24; dx += 24) for (let dz = -24; dz <= 24; dz += 24) if (built.has(cell(x + dx, z + dz))) return false;
+    return true;
+  };
+  parks.set(t, park);
+  return park;
+}
 // how far from (x, z) along the unit vector (nx, nz) the outermost wall of the ring stands, or -Infinity
 function wallAt(r, x, z, nx, nz) {
   let best = -Infinity;
@@ -349,7 +376,7 @@ function surroundings(t, city) {
   }
   const at = (x, z) => cells.get(Math.floor(x / 16) * 65536 + Math.floor(z / 16)) || [];
   s = {
-    road: insideOf(roads, z0, z1),
+    road: insideOf(roads, z0 - 24, z1 + 24),
     // a building other than own that fills (x, y, z)
     filled: (x, z, y, own) => at(x, z).some((b) => b !== own && b.lo < y && b.hi > y && inRing(b.ring, x, z)),
     // distance to the nearest facade between heights 2.5 and 4, up to 4 m; 0 inside
@@ -718,7 +745,7 @@ function house(m, col, b, rnd, simple, city, poles, t) {
   const rear = (end ? f.hl : f.hw) + 2.6;
   const qx = f.cx - nx * rear + px * width, qz = f.cz - nz * rear + pz * width;
   if (poles.some(([x, z]) => Math.abs(x - qx) < 30 && Math.abs(z - qz) < 30)) return;
-  if (around.road(qx, qz) || [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]].some(([x, z]) => around.filled(qx + x, qz + z, 2, null))) return;
+  if ([[0, 0], [0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]].some(([x, z]) => around.road(qx + x, qz + z)) || [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]].some(([x, z]) => around.filled(qx + x, qz + z, 2, null))) return;
   AUDIT.list?.push({ type: 'pole', own: null, x: qx, z: qz, hx: 0.13, hz: 0.13, ux: px, uz: pz, y0: 0, y1: 9.2 });
   m.box(qx, qz, 0, 9.2, 0.13, 0.13, px, pz, 96, 74, 54, S.wood, col, false);
   m.box(qx, qz, 8.6, 8.74, 0.9, 0.06, nx, nz, 96, 74, 54, S.wood, null, true);
@@ -1397,12 +1424,162 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
   return { labels, boxes: new Float32Array(boxes), report, origin };
 }
 
+// ---------------------------------------------------------------- road signs
+const PARK_SPEED = 20;
+/**
+ * STOP, ONE WAY, DO NOT ENTER and SPEED LIMIT for one tile. cards: x, y, z, yaw, width, height, face
+ * (stops.js ROAD); posts: x, z, height. A card's front looks back at the driver it is for, on the right of the road.
+ * taken: flat x, z of posts that already stand.
+ */
+export function roadSigns(t, city, roads, names, ids, own, taken = []) {
+  const { nx, nz, edges } = city.graph;
+  const stops = stopSigns(city.graph);
+  const cards = [], posts = [];
+  // bucketed lookups: thousands of spots are tried
+  const around = surroundings(t, city);
+  const pavement = insideOf(nearPolys(city.tiles.flatMap((o) => [...o.layers[1], ...o.layers[2]]), t, 48), t.z0 - 48, t.z1 + 48);
+  const FIVE = [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]];
+  const onRoad = (x, z) => FIVE.some(([a, b]) => around.road(x + a, z + b));
+  const walled = (x, z) => FIVE.some(([a, b]) => around.filled(x + a * 0.5, z + b * 0.5, 1, null));
+  const onWalk = (x, z) => FIVE.every(([a, b]) => !around.road(x + a, z + b) && pavement(x + a, z + b));
+  const crossing = (x, z) => roads.crossings.some((c) => {
+    const d = (x - c.cx) * c.dx + (z - c.cz) * c.dz, lat = (z - c.cz) * c.dx - (x - c.cx) * c.dz;
+    return d > c.D - 0.5 && d < c.D + 3.3 && lat > c.lo - 1 && lat < c.hi + 1;
+  });
+  const near = (x, z, list, step, r) => {
+    for (let i = 0; i < list.length; i += step) if (Math.abs(list[i] - x) < r && Math.abs(list[i + 1] - z) < r) return true;
+    return false;
+  };
+  const clear = (x, z) => !near(x, z, taken, 2, 0.8) && !near(x, z, posts, 3, 0.8);
+  const post = (x, z, h) => posts.push(x, z, h);
+  // face a card towards traffic travelling (tx, tz), just in front of its post
+  const card = (x, z, tx, tz, y, w, h, face) => cards.push(x - tx * 0.06, y, z - tz * 0.06, Math.atan2(-tx, -tz), w, h, face);
+  // a spot on the pavement right of an approach: s metres back from the node, along edge i
+  const beside = (e, end, s0, away) => {
+    for (const back of [0, 1.2, 2.4, 3.6, 5]) {
+      const s = s0 + back;
+      if (s > e.len - 1) break;
+      const q = sample(e.pts, end ? e.len - s : s);
+      // travel: towards the node (away: from it, the wrong way into a one-way street)
+      const k = (end ? 1 : -1) * (away ? -1 : 1), tx = q[2] * k, tz = q[3] * k;
+      for (const out of [0.6, 1.2, 2.2]) {
+        const x = q[0] - tz * (e.w / 2 + out), z = q[1] + tx * (e.w / 2 + out);
+        if (onWalk(x, z) && !walled(x, z) && !crossing(x, z) && clear(x, z)) return { x, z, tx, tz };
+      }
+    }
+    return null;
+  };
+  // the other carriageway of a divided road: same name, the other way, close by
+  const divided = (i) => {
+    const e = edges[i], m = sample(e.pts, e.len / 2);
+    return edges.some((o, j) => {
+      if (j === i || !o || !o.oneway || ids[j] !== ids[i] || (ids[i] < 0 && o.cls !== e.cls)) return false;
+      const q = sample(o.pts, o.len / 2);
+      if (q[2] * m[2] + q[3] * m[3] > -0.7) return false;
+      const p = o.pts;
+      for (let k = 0; k + 3 < p.length; k += 2) {
+        const dx = p[k + 2] - p[k], dz = p[k + 3] - p[k + 1], l2 = dx * dx + dz * dz || 1;
+        const u = Math.max(0, Math.min(1, ((m[0] - p[k]) * dx + (m[1] - p[k + 1]) * dz) / l2));
+        if (Math.hypot(m[0] - p[k] - dx * u, m[1] - p[k + 1] - dz * u) < 40) return true;
+      }
+      return false;
+    });
+  };
+  // how far back from a node the crossing roads reach, for an arm pointing (ux, uz)
+  const setback = (n, i, ux, uz) => {
+    let D = 2;
+    for (const [j, end] of roads.at[n]) {
+      if (j === i) continue;
+      const [ex, ez] = armDir(edges[j], end), sin = Math.abs(ex * uz - ez * ux);
+      if (sin > 0.4) D = Math.max(D, edges[j].w / 2 / Math.max(0.75, sin));
+    }
+    return D + 1.6;
+  };
+
+  for (let n = 0; n < nx.length; n++) {
+    if (!own(nx[n], nz[n]) || roads.at[n].length < 3) continue;
+    const arms = roads.at[n].map(([i, end]) => ({ i, end, e: edges[i], dir: armDir(edges[i], end) }));
+    if (arms.some((a) => a.e.cls === 0)) continue;
+    const internal = (a) => a.e.len < 18 && roads.at[a.end ? a.e.a : a.e.b].length >= 3;
+    // one-way streets through here
+    const ways = arms.filter((a) => a.e.oneway && !internal(a) && !divided(a.i)).map((a) => {
+      const k = a.end ? -1 : 1; // direction of travel on it
+      return { i: a.i, ux: a.dir[0] * k, uz: a.dir[1] * k };
+    });
+    for (const a of arms) {
+      if (internal(a)) continue;
+      const incoming = !a.e.oneway || a.end === 1;
+      if (incoming) {
+        const stop = stops.at(a.i * 2 + (a.end ? 0 : 1));
+        // the one-way street this driver is about to meet
+        const way = ways.find((w) => Math.abs(w.ux * a.dir[0] + w.uz * a.dir[1]) < 0.7);
+        if (!stop && !way) continue;
+        const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), false);
+        if (!p) continue;
+        post(p.x, p.z, way ? 3.15 : 2.6);
+        if (stop) card(p.x, p.z, p.tx, p.tz, 2.4, 0.75, 0.75, ROAD.stop);
+        if (stop === ALL_WAY) card(p.x, p.z, p.tx, p.tz, 1.9, 0.5, 0.2, ROAD.allWay);
+        if (way) card(p.x, p.z, p.tx, p.tz, 3.0, 0.9, 0.3, way.ux * -p.tz + way.uz * p.tx > 0 ? ROAD.oneRight : ROAD.oneLeft);
+      } else if (a.e.cls > 0 && a.e.len >= 15 && !divided(a.i)) {
+        // a one-way street leaving: nobody may drive into its mouth
+        const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), true);
+        if (!p) continue;
+        post(p.x, p.z, 2.4);
+        card(p.x, p.z, p.tx, p.tz, 2.2, 0.75, 0.75, ROAD.noEntry);
+      }
+    }
+  }
+
+  // speed limits where a road crosses every 400 m line of the grid (800 on expressways), both ways
+  const park = parkland(t, city);
+  edges.forEach((e, i) => {
+    if (!e) return;
+    let speed = [55, 35, 30, 30, 30, 0, 0, 0][e.cls];
+    if (e.cls === 1 && /Lake Shore|DuSable/.test(names[ids[i]] || '')) speed = 45;
+    const first = sample(e.pts, 0), last = sample(e.pts, e.len);
+    const axis = Math.abs(last[0] - first[0]) > Math.abs(last[1] - first[1]) ? 0 : 1;
+    const step = e.cls === 0 ? 800 : 400, p = e.pts;
+    let s = 0;
+    for (let k = 0; k + 3 < p.length; k += 2) {
+      const l = Math.hypot(p[k + 2] - p[k], p[k + 3] - p[k + 1]);
+      const c0 = p[k + axis], c1 = p[k + 2 + axis], line = Math.floor(Math.max(c0, c1) / step) * step;
+      if (line > Math.min(c0, c1)) {
+        const u = (line - c0) / (c1 - c0), x = p[k] + (p[k + 2] - p[k]) * u, z = p[k + 1] + (p[k + 3] - p[k + 1]) * u;
+        if (own(x, z)) {
+          const tx = (p[k + 2] - p[k]) / l, tz = (p[k + 3] - p[k + 1]) / l;
+          let limit = speed;
+          // a side street along a park (lawns are not deep enough to count)
+          if (!limit && e.cls === 5 && e.len > 60) {
+            const deep = (k) => [20, 45].every((g) => park(x - tz * k * (e.w / 2 + g), z + tx * k * (e.w / 2 + g)));
+            if (deep(1) || deep(-1)) limit = PARK_SPEED;
+          }
+          if (limit) for (const k2 of e.oneway ? [1] : [1, -1]) {
+            const ax = tx * k2, az = tz * k2, sx = x - az * (e.w / 2 + 0.8), sz = z + ax * (e.w / 2 + 0.8);
+            const ok = !walled(sx, sz) && (e.cls === 0 ? !onRoad(sx, sz) : onWalk(sx, sz) && !crossing(sx, sz));
+            if (!ok || !clear(sx, sz)) continue;
+            post(sx, sz, 2.6);
+            card(sx, sz, ax, az, 2.35, 0.6, 0.75, ROAD.speed + SPEEDS.indexOf(limit));
+          }
+        }
+      }
+      s += l;
+    }
+  });
+  return { cards: new Float32Array(cards), posts };
+}
+
 // ---------------------------------------------------------------- street lamps and trees
-/** posts: [x, z] of things already standing (signals, utility poles). */
-export function placeProps(t, city, roads, posts = []) {
+const downtown = (x, z) => x > -1500 && x < 900 && z > -2000 && z < 2600;
+/**
+ * Lamps, trash cans, benches and trees of one tile. posts: [x, z] of things already standing (signals, utility
+ * poles, signs); spots: flat x, z of station stairs and subway entrances. cans: x, z, kind (1 the downtown mesh
+ * can); benches: x, z, yaw (the sitter looks along (-sin yaw, -cos yaw)). spots null: no cans or benches.
+ */
+export function placeProps(t, city, roads, posts = [], spots = []) {
   const trees = [];
+  const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const seed = Math.imul(t.x0 | 0, 83492791) ^ Math.imul(t.z0 | 0, 2971215073);
-  const rnd = rand(seed);
+  const rnd = rand(seed), rnd2 = rand(seed ^ 0x5bd1e995);
   const lamps = [];
   const ti = t.tz * city.NX + t.tx;
   const around = surroundings(t, city), walk = insideOf([...t.layers[1], ...t.layers[2]], t.z0 - 24, t.z1 + 24);
@@ -1424,7 +1601,7 @@ export function placeProps(t, city, roads, posts = []) {
   for (const [x, z] of posts) occupy(x, z, 0.4);
   // a tree shrinks until its crown clears the facades, or is left out
   const tree = (x, z, scale, spin) => {
-    if (around.road(x, z) || !vacant(x, z, 0.8)) return;
+    if ([[0, 0], [0.25, 0], [-0.25, 0], [0, 0.25], [0, -0.25]].some(([a, b]) => around.road(x + a, z + b)) || atCrossing(x, z) || !vacant(x, z, 0.8)) return;
     scale = Math.min(scale, around.clear(x, z) / (1.9 * 0.75));
     if (scale < 0.45 || around.deck(x, z, 1.9 * scale)) return;
     trees.push(x, z, scale, spin);
@@ -1443,11 +1620,64 @@ export function placeProps(t, city, roads, posts = []) {
       const off = e.w / 2 + 0.7, px = -dz * side, pz = dx * side;
       const lx = x + px * off, lz = z + pz * off;
       // lamps stand on pavement, never on another road, in a wall or through the L
-      if (!free(lx, lz) || !vacant(lx, lz, 0.4) || around.filled(lx, lz, 1, null) || around.filled(lx - px * 1.45, lz - pz * 1.45, 6.25, null)) continue;
+      if (!free(lx, lz) || [[0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]].some(([a, b]) => around.road(lx + a, lz + b) || around.filled(lx + a, lz + b, 1, null)) || !vacant(lx, lz, 0.4) || around.filled(lx, lz, 1, null) || around.filled(lx - px * 1.45, lz - pz * 1.45, 6.25, null)) continue;
       if (around.deck(lx, lz, 0.2) || around.deck(lx - px * 1.45, lz - pz * 1.45, 0.3)) continue;
       lamps.push(lx, lz, Math.atan2(px, pz)); // arm points back to the road
       occupy(lx, lz, 0.4);
     }
+  }
+  // trash cans and benches: on the pavement, clear of the kerb, walls, crossings and each other
+  const cans = [], benches = [];
+  const grass = insideOf(t.layers[2], t.z0 - 24, t.z1 + 24), park = spots && parkland(t, city);
+  const atCrossing = (x, z) => roads.crossings.some((c) => {
+    const d = (x - c.cx) * c.dx + (z - c.cz) * c.dz, lat = (z - c.cz) * c.dx - (x - c.cx) * c.dz;
+    return d > c.D - 1 && d < c.D + 3.8 && lat > c.lo - 2.5 && lat < c.hi + 2.5;
+  });
+  const fits = (x, z, r) => free(x, z) && !atCrossing(x, z) && vacant(x, z, r) && around.clear(x, z) > r + 0.1
+    && [[r, 0], [-r, 0], [0, r], [0, -r]].every(([a, b]) => !around.road(x + a, z + b) && walk(x + a, z + b));
+  const can = (x, z) => {
+    if (!fits(x, z, 0.35)) return false;
+    cans.push(x, z, downtown(x, z) ? 1 : 0);
+    occupy(x, z, 0.35);
+    return true;
+  };
+  // (fx, fz): where the sitter looks; room: clear pavement wanted in front
+  const bench = (x, z, fx, fz, room = 1.2) => {
+    const ax = -fz, az = fx;
+    if (![-0.75, 0, 0.75].every((k) => fits(x + ax * k, z + az * k, 0.32))) return false;
+    const qx = x + fx * room, qz = z + fz * room;
+    if (room && (around.road(qx, qz) || around.filled(qx, qz, 1, null))) return false;
+    benches.push(x, z, Math.atan2(-fx, -fz));
+    for (const k of [-0.6, 0, 0.6]) occupy(x + ax * k, z + az * k, 0.4);
+    return true;
+  };
+  const ring = (x, z, radii, place) => {
+    for (const r of radii) for (let a = 0; a < 8; a++) if (place(x + Math.cos(a * 0.785) * r, z + Math.sin(a * 0.785) * r)) return;
+  };
+  for (const m of spots ? roads.mounts : []) if (own(m.x, m.z)) ring(m.x, m.z, [1.2, 1.8, 2.6], can);
+  for (let i = 0; i < spots?.length; i += 2) if (own(spots[i], spots[i + 1])) ring(spots[i], spots[i + 1], [1.7, 2.6, 3.6], can);
+  for (const i of spots ? roads.edgeTiles[ti] : []) {
+    const e = city.graph.edges[i];
+    if (e.cls === 0) continue;
+    const busy = e.cls <= 4;
+    let side = 1;
+    for (let s = roads.trim(e, 0, i) + 3; s < e.len - roads.trim(e, 1, i) - 2; s += 9, side = -side) {
+      const [x, z, dx, dz] = sample(e.pts, s);
+      const h = Math.abs(Math.imul(Math.round(x), 73856093) ^ Math.imul(Math.round(z), 19349663)) % 1000;
+      const px = -dz * side, pz = dx * side, at = (off) => [x + px * off, z + pz * off];
+      const dense = downtown(x, z), w = e.w / 2;
+      if (grass(...at(w + 3)) && park(...at(w + 25))) {
+        if (h < 200 && bench(...at(w + 2.4), px, pz, 1)) continue; // a park: looking into it
+      } else if (busy && h < (dense ? 130 : 80) && bench(...at(w + 0.8), px, pz)) continue;
+      if (busy && h >= 200 && h < (dense ? 440 : 330)) can(...at(w + 0.65));
+      else if (!busy && s < roads.trim(e, 0, i) + 6 && h < (dense ? 700 : 250)) can(...at(w + 0.65));
+    }
+  }
+  // inside the parks, away from the roads
+  for (let cx = t.x0 + 20; spots && cx < t.x1; cx += 40) for (let cz = t.z0 + 20; cz < t.z1; cz += 40) {
+    const x = cx + (rnd2() - 0.5) * 24, z = cz + (rnd2() - 0.5) * 24, a = rnd2() * 6.283;
+    if (!park(x, z) || ![[9, 0], [-9, 0], [0, 9], [0, -9]].every(([p, q]) => grass(x + p, z + q))) continue;
+    if (bench(x, z, Math.cos(a), Math.sin(a), 0) && rnd2() < 0.4) ring(x, z, [1.8], can);
   }
   for (let i = 0; i < t.trees.length; i += 2) tree(t.trees[i], t.trees[i + 1], 0.75 + rnd() * 0.55, rnd());
   // parkway trees along residential streets
@@ -1462,7 +1692,7 @@ export function placeProps(t, city, roads, posts = []) {
       }
     }
   }
-  return { trees: new Float32Array(trees), lamps: new Float32Array(lamps) };
+  return { trees: new Float32Array(trees), lamps: new Float32Array(lamps), cans: new Float32Array(cans), benches: new Float32Array(benches) };
 }
 
 // ---------------------------------------------------------------- far ring
@@ -1540,7 +1770,7 @@ const buffers = (o, list = []) => {
 
 // The streaming worker: {type: 'init', base}, then {type: 'region'|'tile'|'far', ...} jobs, answered in order.
 const CACHE = 24; // region files kept decoded
-let source = null;
+let source = null, spots = [];
 const cache = new Map(); // key -> promise of a region, oldest first
 
 function region(rx, rz) {
@@ -1559,6 +1789,7 @@ function region(rx, rz) {
 async function handle(msg) {
   const t0 = performance.now();
   if (msg.type === 'init') {
+    spots = msg.spots ?? [];
     source = await openSource(msg.base);
     const has = [];
     for (let rz = Math.floor(source.bounds.z0 / 2048); rz * 2048 < source.bounds.z1; rz++) {
@@ -1577,7 +1808,7 @@ async function handle(msg) {
     const regions = new Map();
     loaded.forEach((r) => r && regions.set(regionKey(r.rx, r.rz), r));
     const t1 = performance.now();
-    const data = tileJob(regions, msg.tx, msg.tz, msg.lod);
+    const data = tileJob(regions, msg.tx, msg.tz, msg.lod, spots, msg.bare, msg.avoid);
     self.postMessage({ type: 'tile', key: msg.key, data, ms: performance.now() - t1 }, buffers(data));
   } else if (msg.type === 'far') {
     const far = await source.far();

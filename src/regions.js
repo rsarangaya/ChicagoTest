@@ -1,7 +1,7 @@
 // Region data for streaming: reading public/city/*.json and the jobs the worker runs on it. Pure functions,
 // importable from Node.
 import {
-  decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, meshFar, shortName,
+  decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, roadSigns, meshFar, shortName,
 } from './city.worker.js';
 
 export const REGION = 2048, TILE = 512;
@@ -148,15 +148,18 @@ function context(regions, tx, tz) {
   };
 }
 
-/** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz). */
-export function tileJob(regions, tx, tz, lod) {
+/** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz).
+ * spots: flat x, z of station stairs and subway entrances (they get a trash can).
+ * bare: without road signs, cans and benches, for the tiles the first frame waits for; asked for again later.
+ * avoid: flat x, z of spots already taken (bus shelters and their signs). */
+export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = []) {
   const { city, names, edgeName } = context(regions, tx, tz);
   const t = city.tiles[4];
   const ox = t.x0, oz = t.z0;
   const roads = prepareRoads(city);
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
-  const msg = { tx, tz, lod, ox, oz };
+  const msg = { tx, tz, lod, ox, oz, bare };
   const posts = [];
   for (let i = 0; i < roads.posts.length; i += 4) {
     if (!own(roads.posts[i], roads.posts[i + 1])) continue;
@@ -168,16 +171,42 @@ export function tileJob(regions, tx, tz, lod) {
   msg.signs = names.length ? streetSigns(city, roads, names, edgeName, own) : null;
   // the ground furniture goes into the collision with the buildings
   const furnish = (col, poles) => {
-    const standing = [...poles];
-    for (let i = 0; i < roads.posts.length; i += 4) standing.push([roads.posts[i], roads.posts[i + 1]]);
-    const { trees, lamps } = placeProps(t, city, roads, standing);
-    msg.trees = trees;
-    msg.lamps = lamps;
+    const standing = [...avoid, ...poles.flat()];
+    for (let i = 0; i < roads.posts.length; i += 4) standing.push(roads.posts[i], roads.posts[i + 1]);
+    // posts of the street name signs: thin, tall boxes standing on the pavement
+    const named = msg.signs?.boxes ?? [];
+    for (let o = 0; o < named.length; o += 8) if (named[o + 5] > 3 && named[o + 4] < 0.2) standing.push(named[o], named[o + 2]);
+    const road = bare ? { cards: new Float32Array(0), posts: [] } : roadSigns(t, city, roads, names, edgeName, own, standing);
+    msg.road = road.cards;
+    // their posts are grey boxes like the other sign posts
+    const list = msg.signs ??= { labels: [{ text: '', bg: '#3a3f44', w: 16, h: 16 }], boxes: new Float32Array(0), report: [] };
+    if (road.posts.length) {
+      const boxes = new Float32Array(list.boxes.length + road.posts.length / 3 * 8);
+      boxes.set(list.boxes);
+      for (let i = 0, o = list.boxes.length; i < road.posts.length; i += 3, o += 8) {
+        const [x, z, h] = road.posts.slice(i, i + 3);
+        boxes.set([x, h / 2, z, 0, 0.07, h, 0.07, 0], o);
+        standing.push(x, z);
+      }
+      list.boxes = boxes;
+    }
+    const at = [];
+    for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
+    const { trees, lamps, cans, benches } = placeProps(t, city, roads, at, bare ? null : spots);
+    Object.assign(msg, { trees, lamps, cans, benches });
     for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], 0.17 * trees[i + 2], 2.6 * trees[i + 2]);
     for (let i = 0; i < lamps.length; i += 3) col.post(lamps[i], lamps[i + 1], 0.1, 6.2);
     for (let i = 0; i < msg.posts.length; i += 4) col.post(msg.posts[i], msg.posts[i + 1], 0.1, 4.4);
-    const s = msg.signs?.boxes;
-    if (s) for (let o = 0; o < s.length; o += 8) if (s[o + 5] > 3 && s[o + 4] < 0.2) col.post(s[o], s[o + 2], 0.06, 3.5);
+    for (let i = 0; i < cans.length; i += 3) col.post(cans[i], cans[i + 1], 0.22, 1.1);
+    for (let i = 0; i < benches.length; i += 3) {
+      const x = benches[i], z = benches[i + 1], c = Math.cos(benches[i + 2]), s = Math.sin(benches[i + 2]);
+      // seat and back, low enough to jump
+      const P = (a, b) => [x + c * a + s * b, z - s * a + c * b];
+      const q = [P(-0.9, -0.22), P(0.9, -0.22), P(0.9, 0.28), P(-0.9, 0.28)];
+      q.forEach((p, k) => col.wall(...p, ...q[(k + 1) % 4], 0, 0.6));
+    }
+    const boxes = list.boxes;
+    for (let o = 0; o < boxes.length; o += 8) if (boxes[o + 5] > 2 && boxes[o + 4] < 0.2) col.post(boxes[o], boxes[o + 2], 0.05, boxes[o + 5]);
   };
   const { mesh, col } = meshTile(t, city, { ox, oz, furnish });
   msg.mesh = mesh;

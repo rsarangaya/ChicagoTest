@@ -118,6 +118,17 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   check('a map that will not load is an error, not a move', await restore(game, validate(good)).then(() => false, () => true));
 }
 
+// ---------------------------------------------------------------- saving while seated
+{
+  const game = mock(), P = game.player;
+  P.sitting = { bench: true }; P.state = 'sit'; P.standSpot = () => ({ x: 10.6, y: 0.12, z: 20 });
+  const d = roundTrip(game);
+  check('seated on a bench: loads standing beside it', d.x === 10.6 && d.z === 20 && d.y === 0.12);
+  P.sitting = { car: {}, pos: vec(10, 7.6, 20) };
+  const e = roundTrip(game);
+  check('seated on a train: loads on the pavement', e.x === 11 && e.z === 21);
+}
+
 // ---------------------------------------------------------------- keys held back from the browser
 {
   const handlers = {};
@@ -151,6 +162,47 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   input.release();
   input.keys.add('ControlLeft');
   check('Ctrl slides only when asked for and locked', !off && on2 && !input.down('ControlLeft') && unlocks > 0 && !input.kbLocked);
+}
+/* ---- the mouse: never play on with a cursor that stops at the screen edge */
+{
+  const { Input } = await import('../src/input.js');
+  const { Menu } = await import('../src/menu.js');
+  const order = [];
+  const canvas = { addEventListener() {}, requestPointerLock: async () => { order.push('pointer'); } };
+  document.fullscreenElement = null;
+  document.documentElement = { requestFullscreen: async () => { order.push('fullscreen'); } };
+  const game = { paused: false, running: true };
+  const input = new Input(game);
+  input.canvas = canvas;
+  await input.engage();
+  check('the pointer is asked for while the click still counts, before fullscreen', order[0] === 'pointer' && order.includes('fullscreen'), order.join());
+  input.enteredAt = -1e9;
+  check('a free cursor in play needs the lock', input.needsLock());
+  document.pointerLockElement = canvas;
+  check('a captured one does not', !input.needsLock());
+  document.pointerLockElement = null;
+  const sum = (steps) => { input.mx = input.my = 0; input.prevX = input.prevY = 0; for (const [x, y] of steps) input.mouse(x, y); return input.mx; };
+  check('a fast sweep is kept, both ways', sum([[200, 0], [700, 0], [900, 0]]) === 1800 && sum([[-200, 0], [-700, 0], [-900, 0]]) === -1800);
+  check('a lone false jump is dropped', sum([[900, 0], [5, 0]]) === 5 && sum([[-80, 0], [700, 0], [-80, 0]]) === -160);
+  let asked = 0;
+  const menu = Object.assign(Object.create(Menu.prototype), { game, needLock: true, _pad() {}, askClick() { asked++; } });
+  game.input = input;
+  const now = performance.now.bind(performance);
+  let t = 0;
+  performance.now = () => t;
+  input.enteredAt = -1e9;
+  const tick = (n) => { for (let i = 0; i < n; i++) { t += 100; menu.tick(0.05, null); } };
+  tick(4);
+  check('a moment to be granted it', asked === 0);
+  tick(4);
+  check('then "click to continue"', asked === 1, `${asked}`);
+  asked = 0; input.padLast = true; tick(20);
+  check('not while on a gamepad', asked === 0);
+  input.padLast = false; input.noLock = true; tick(20);
+  check('nor where the page can never have the mouse', asked === 0);
+  input.noLock = false; document.pointerLockElement = canvas; tick(20);
+  check('nor with the pointer held', asked === 0);
+  performance.now = now;
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

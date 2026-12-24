@@ -2,7 +2,9 @@
 // a little per frame, keeps the road graph of the loaded regions, instanced props and traffic signals.
 // Interfaces: PLAN.md "Phase 4 interfaces".
 import * as THREE from 'three/webgpu';
-import { StreetSigns, stationSigns } from './signs.js';
+import { StreetSigns, stationSigns, RoadSigns } from './signs.js';
+import { STATIONS } from './cta.js';
+import { ColBuilder } from './city.worker.js';
 import { FAR_MASK } from './materials.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
@@ -13,6 +15,7 @@ const GRAPH = 1100, GRAPH_KEEP = 1900; // road graph regions
 const LOOKAHEAD = [2.5, 5, 8]; // s of travel that is loaded ahead
 const MARKS_RANGE = 600, TREE_RANGE = 800, LAMP_RANGE = 450, SIGNAL_RANGE = 900;
 const PROP_CELL = 128;
+const CAN_RANGE = 200, BENCH_RANGE = 260, SEAT_REACH = 1.4;
 const BUDGET = 3; // ms of uploads per frame
 const IN_FLIGHT = 2;
 const NODES = 32768, GONE = 1e9; // graph capacity; position of a free node
@@ -53,6 +56,35 @@ function assemble(parts, extra) {
 }
 
 const boxAt = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+
+// downtown: the round dark steel can with upright slats; elsewhere a plain drum
+function meshCanGeometry() {
+  const steel = 0x262b2a, parts = [
+    [new THREE.CylinderGeometry(0.24, 0.24, 0.86, 8, 1, true).translate(0, 0.5, 0), 0x121414],
+    [new THREE.CylinderGeometry(0.33, 0.32, 0.09, 10, 1, true).translate(0, 0.17, 0), steel],
+    [new THREE.CylinderGeometry(0.33, 0.33, 0.1, 10, 1, true).translate(0, 0.93, 0), steel],
+    [new THREE.CylinderGeometry(0.14, 0.34, 0.12, 10).translate(0, 1.03, 0), 0x313736],
+  ];
+  for (let i = 0; i < 10; i++) parts.push([boxAt(0.075, 0.82, 0.03, 0, 0.51, 0.3).rotateY(i * Math.PI / 5), steel]);
+  return assemble(parts);
+}
+function drumCanGeometry() {
+  return assemble([
+    [new THREE.CylinderGeometry(0.29, 0.26, 0.92, 9, 1, true).translate(0, 0.46, 0), 0x2f4b3c],
+    [new THREE.CylinderGeometry(0.31, 0.31, 0.08, 9).translate(0, 0.96, 0), 0x22282a],
+  ]);
+}
+// seats two, faces -z; the seat is 0.45 up
+function benchGeometry() {
+  const wood = 0x7a5a3c, iron = 0x23282a, parts = [];
+  for (const z of [-0.14, 0.08]) parts.push([boxAt(1.8, 0.05, 0.19, 0, 0.43, z), wood]);
+  for (const y of [0.66, 0.86]) parts.push([boxAt(1.8, 0.15, 0.04, 0, y, 0.22), wood]);
+  for (const x of [-0.8, 0.8]) {
+    parts.push([boxAt(0.07, 0.41, 0.46, x, 0.205, 0), iron]);
+    parts.push([boxAt(0.07, 0.56, 0.05, x, 0.69, 0.245), iron]);
+  }
+  return assemble(parts);
+}
 
 function treeGeometry() {
   return assemble([
@@ -106,7 +138,8 @@ const boxDistance = (x, z, t) => {
 
 /** One InstancedMesh per kind of prop, refilled from the tiles near the player. */
 class Props {
-  constructor(scene, geo, material, capacity, range, key, { colors = false, extra = null } = {}) {
+  constructor(scene, geo, material, capacity, range, key, { colors = false, extra = null, shadow = true, cull = false } = {}) {
+    this.cull = cull; // copy only the instances in range, not whole tiles
     const mesh = this.mesh = new THREE.InstancedMesh(geo, material, capacity);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     if (colors) {
@@ -121,8 +154,9 @@ class Props {
     mesh.matrixAutoUpdate = false;
     mesh.frustumCulled = false;
     mesh.receiveShadow = true;
-    mesh.castShadow = true;
+    mesh.castShadow = shadow;
     mesh.count = 0;
+    mesh.visible = !cull; // the near-only kinds wait until there is one, so the first frame compiles nothing for them
     scene.add(mesh);
     this.capacity = capacity;
     this.range = range;
@@ -138,6 +172,19 @@ class Props {
     for (const t of tiles) {
       const set = t.props?.[this.key];
       if (!set || Math.hypot(boxDistance(x, z, t), y) >= this.range) continue;
+      if (this.cull) {
+        // relative to the player, with room for the cell they can cross before the next fill
+        const reach = (this.range + PROP_CELL) ** 2, ex = t.x0 - x, ez = t.z0 - z;
+        for (let i = 0; i < set.m.length && count < this.capacity; i += 16) {
+          const ix = set.m[i + 12] + ex, iz = set.m[i + 14] + ez;
+          if (ix * ix + iz * iz > reach) continue;
+          M.set(set.m.subarray(i, i + 16), count * 16);
+          M[count * 16 + 12] += t.x0 - ox;
+          M[count * 16 + 14] += t.z0 - oz;
+          count++;
+        }
+        continue;
+      }
       const n = Math.min(set.m.length / 16, this.capacity - count);
       M.set(n * 16 === set.m.length ? set.m : set.m.subarray(0, n * 16), count * 16);
       const dx = t.x0 - ox, dz = t.z0 - oz;
@@ -147,6 +194,7 @@ class Props {
       count += n;
     }
     mesh.count = count;
+    if (this.cull) mesh.visible = count > 0;
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     if (this.extra) this.extra.needsUpdate = true;
@@ -198,7 +246,14 @@ export class City {
       new Props(scene, treeGeometry(), materials.tree, 24000, TREE_RANGE, 'trees', { colors: true }),
       new Props(scene, lampGeometry(), materials.lamp, 6000, LAMP_RANGE, 'lamps'),
       new Props(scene, signalGeometry(), materials.signal, 3000, SIGNAL_RANGE, 'signals', { extra: 'offset' }),
+      // street furniture, near only; the lamps' material, so no pipeline of its own
+      new Props(scene, meshCanGeometry(), materials.lamp, 1024, CAN_RANGE, 'cans', { shadow: false, cull: true }),
+      new Props(scene, drumCanGeometry(), materials.lamp, 1024, CAN_RANGE, 'drums', { shadow: false, cull: true }),
+      new Props(scene, benchGeometry(), materials.lamp, 1024, BENCH_RANGE, 'benches', { shadow: false, cull: true }),
     ];
+    this.roadSigns = new RoadSigns(scene);
+    this._stops = new Map(); // bus stop -> its furniture
+    this._seats = false;
     this.signs = new StreetSigns(scene);
     this._stations = stationSigns(scene);
   }
@@ -209,7 +264,9 @@ export class City {
     const worker = this._worker = new Worker(new URL('./city.worker.js', import.meta.url), { type: 'module' });
     worker.onerror = (e) => this.onError?.(e.message || 'worker failed');
     worker.onmessage = (e) => this._receive(e.data);
-    worker.postMessage({ type: 'init', base });
+    // station stairs and subway entrances get a trash can
+    const spots = STATIONS.flatMap((s) => [...s.stairs, ...(s.entrance ? [s.entrance] : [])].flatMap((p) => [p.x, p.z]));
+    worker.postMessage({ type: 'init', base, spots });
   }
 
   _receive(msg) {
@@ -306,7 +363,7 @@ export class City {
 
   _send() {
     if (!this._want) return;
-    const now = performance.now();
+    const now = performance.now(), drawn = typeof window === 'undefined' || !!window.__game?.stats;
     while (this._busy.size < IN_FLIGHT && this._ready.length < 3) {
       let best = null, bp = Infinity;
       for (const [key, r] of this._wantRegions) {
@@ -317,9 +374,13 @@ export class City {
       }
       for (const w of this._want.values()) {
         const id = `t${w.key}`;
-        if (w.priority >= bp || this.tiles.get(w.key)?.lod === w.lod || this._busy.has(id) || this._failed.get(id) > now) continue;
+        const have = this.tiles.get(w.key);
+        // tiles meshed before the first frame get their furniture afterwards, behind anything still missing
+        const again = have?.lod === w.lod && have.bare && drawn;
+        const priority = w.priority + (again ? 1000 : 0);
+        if (priority >= bp || (have?.lod === w.lod && !again) || this._busy.has(id) || this._failed.get(id) > now) continue;
         if (this._ready.some((m) => m.type === 'tile' && m.key === w.key)) continue;
-        bp = w.priority; best = { id, msg: { type: 'tile', key: w.key, tx: w.tx, tz: w.tz, lod: w.lod } };
+        bp = priority; best = { id, msg: { type: 'tile', key: w.key, tx: w.tx, tz: w.tz, lod: w.lod, bare: !drawn, avoid: this._shelterSpots(w.tx, w.tz) } };
       }
       if (!best) {
         // the far layer comes once the surroundings are in
@@ -355,11 +416,11 @@ export class City {
   _addTile(key, data) {
     const want = this._want?.get(key);
     const old = this.tiles.get(key);
-    if (!want || old?.lod === data.lod) return; // no longer needed
+    if (!want || (old?.lod === data.lod && !(old.bare && !data.bare))) return; // no longer needed
     const { tx, tz, ox, oz, lod } = data;
     const tile = {
       key, tx, tz, lod, x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE,
-      mesh: null, marks: null, caster: null, col: null, props: null, crossings: null,
+      mesh: null, marks: null, caster: null, col: null, props: null, crossings: null, bare: lod === 0 && data.bare,
     };
     if (data.mesh.index.length) {
       tile.mesh = this._mesh(data.mesh, this.materials.city, ox, oz, true);
@@ -396,6 +457,19 @@ export class City {
       },
     };
     if (data.signs) this.signs.add(key, data.signs);
+    if (data.road.length) this.roadSigns.add(key, data.road);
+    const cans = data.cans, b = data.benches;
+    const canSet = (kind) => {
+      const at = [];
+      for (let i = 0; i < cans.length; i += 3) if (cans[i + 2] === kind) at.push(cans[i], cans[i + 1]);
+      return { m: matrices(at, 2, (o) => { pos.set(at[o] - ox, 0.12, at[o + 1] - oz); quat.identity(); scale.set(1, 1, 1); }) };
+    };
+    Object.assign(tile.props, {
+      cans: canSet(1),
+      drums: canSet(0),
+      benches: { m: matrices(b, 3, (o) => { pos.set(b[o] - ox, 0.12, b[o + 1] - oz); quat.setFromAxisAngle(UP, b[o + 2]); scale.set(1, 1, 1); }) },
+    });
+    tile.benches = b;
     tile.crossings = data.crossings;
     this._propsDirty = true;
     this._emit('tile', this._tileEvent('add', tile));
@@ -414,7 +488,7 @@ export class City {
     }
     if (tile.caster) this.farShadow.removeCaster(tile.caster);
     if (tile.col) this.game.col.removeTile(tile.col);
-    if (tile.lod === 0) { this.signs.remove(tile.key); this._propsDirty = true; }
+    if (tile.lod === 0) { this.signs.remove(tile.key); this.roadSigns.remove(tile.key); this._propsDirty = true; }
     if (!replaced) {
       this.tiles.delete(tile.key);
       this._mask(tile.tx, tile.tz, false);
@@ -641,7 +715,13 @@ export class City {
     const p = this.game.camera.position;
     this._showDetail(p, !work);
     this.signs.update(p);
+    this.roadSigns.update(p);
     this._stations(p);
+    this._busFurniture(focus);
+    if (!this._seats && this.game.player?.seats) {
+      this._seats = true;
+      this.game.player.seats.add((at, out) => this.seatAt(at, out));
+    }
 
     const s = this.stats;
     s.tiles = this.tiles.size;
@@ -649,6 +729,95 @@ export class City {
     s.pending = this._busy.size + this._ready.length;
     s.lastMs = performance.now() - now;
     if (s.lastMs > s.worstMs) s.worstMs = s.lastMs;
+  }
+
+  // flat x, z along the bus shelters and their signs (-1.7 to +2.55 m from where each stands) in tile (tx, tz)
+  _shelterSpots(tx, tz) {
+    const out = [];
+    for (const r of this.game.traffic?.buses?.routes ?? []) {
+      for (const s of r.stops ?? []) {
+        const p = s.placed;
+        if (!p || Math.floor(p.x / TILE) !== tx || Math.floor(p.z / TILE) !== tz) continue;
+        for (const d of [-1.3, -0.4, 0.5, 1.4, 2.3]) out.push(p.x + s.hx * d, p.z + s.hz * d);
+      }
+    }
+    return out;
+  }
+
+  // a trash can at every bus shelter and a bench at every other one, once it stands and its pavement is loaded
+  _busFurniture(focus) {
+    const routes = this.game.traffic?.buses?.routes;
+    if (!routes?.length) return;
+    const col = this.game.col;
+    // one route a frame is plenty
+    const r = routes[this._busTurn = ((this._busTurn ?? -1) + 1) % routes.length];
+    for (let k = 0; k < (r.stops?.length || 0); k++) {
+      const s = r.stops[k], p = s.placed; // where LIFE stood the shelter
+      if (!p) continue;
+      const key = `${Math.round(p.x)},${Math.round(p.z)}`;
+      const near = Math.hypot(p.x - focus.x, p.z - focus.z) < BENCH_RANGE;
+      const old = this._stops.get(key);
+      if (!near) {
+        if (old) { col.removeTile(old.col); this._stops.delete(key); this._propsDirty = true; }
+        continue;
+      }
+      if (old || !this.ready(p.x, p.z)) continue;
+      // pavement, not roadway (y 0), with room, and clear of the shelter and its sign (-1.7 to +2.55 m)
+      const free = (x, z) => Math.abs(col.floor(x, z, 0.5) - 0.12) < 0.02 && !col.push({ x, z }, 0.4, 0.3, 1.5);
+      const at = (d) => ({ d, x: p.x + s.hx * d, z: p.z + s.hz * d });
+      const can = [3.4, -2.6, 4.4, -3.4].map(at).find((q) => free(q.x, q.z));
+      // the bench faces the road, which is to the left of travel
+      const seat = k & 1 ? null : [-3.3, 4.3, -5, 6].map(at).find((q) => (!can || Math.abs(q.d - can.d) > 1.5)
+        && [-0.8, 0, 0.8].every((e) => free(q.x + s.hx * e, q.z + s.hz * e)));
+      const yaw = Math.atan2(-s.hz, s.hx);
+      const solid = new ColBuilder();
+      if (can) solid.post(can.x, can.z, 0.22, 1.1);
+      if (seat) solid.post(seat.x, seat.z, 0.22, 0.6);
+      const set = { col: solid.build(), can, bench: seat ? Float32Array.of(seat.x, seat.z, yaw) : null };
+      col.addTile(set.col);
+      this._stops.set(key, set);
+      this._propsDirty = true;
+    }
+  }
+
+  // the stop furniture as one more "tile" for the props
+  _stopProps(x, z) {
+    const ox = Math.floor(x / TILE) * TILE, oz = Math.floor(z / TILE) * TILE;
+    const cans = [], benches = [];
+    for (const s of this._stops.values()) {
+      if (s.can) cans.push(s.can.x, s.can.z);
+      if (s.bench) benches.push(...s.bench);
+    }
+    const place = (list, stride) => ({ m: matrices(list, stride, (o) => {
+      pos.set(list[o] - ox, 0.12, list[o + 1] - oz);
+      if (stride === 3) quat.setFromAxisAngle(UP, list[o + 2]); else quat.identity();
+      scale.set(1, 1, 1);
+    }) });
+    return { x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE, lod: 0, props: { [x > -1500 && x < 900 && z > -2000 && z < 2600 ? 'cans' : 'drums']: place(cans, 2), benches: place(benches, 3) } };
+  }
+
+  /**
+   * The nearest free bench seat within 1.4 m of pos (player.seats): out gets x, z, y (the ground under the
+   * seat, as player.sit takes it), yaw and car = null. Returns false if there is none.
+   */
+  seatAt(pos, out) {
+    let best = SEAT_REACH;
+    const look = (b) => {
+      for (let i = 0; i < b.length; i += 3) {
+        const dx = b[i] - pos.x, dz = b[i + 1] - pos.z;
+        if (Math.abs(dx) > 3 || Math.abs(dz) > 3) continue;
+        const c = Math.cos(b[i + 2]), s = Math.sin(b[i + 2]);
+        for (const k of [-0.45, 0.45]) {
+          const x = b[i] + c * k, z = b[i + 1] - s * k, d = Math.hypot(x - pos.x, z - pos.z);
+          if (d < best) { best = d; out.x = x; out.y = 0.12; out.z = z; out.yaw = b[i + 2]; out.car = null; }
+        }
+      }
+    };
+    if (Math.abs(pos.y - 0.12) < 1) {
+      for (const t of this.tiles.values()) if (t.benches && boxDistance(pos.x, pos.z, t) < 3) look(t.benches);
+      for (const s of this._stops.values()) if (s.bench) look(s.bench);
+    }
+    return best < SEAT_REACH;
   }
 
   // markings per tile; props are refilled when the set of tiles in range changes
@@ -659,7 +828,7 @@ export class City {
       full++;
       const d = Math.hypot(boxDistance(p.x, p.z, t), p.y);
       if (t.marks) t.marks.visible = d < MARKS_RANGE;
-      const rings = (d < LAMP_RANGE) + (d < TREE_RANGE) + (d < SIGNAL_RANGE);
+      const rings = (d < LAMP_RANGE) + (d < TREE_RANGE) + (d < SIGNAL_RANGE) + (d < CAN_RANGE) * 4 + (d < BENCH_RANGE) * 8;
       sig = (Math.imul(sig, 31) + Math.imul(t.tx, 73856093) + Math.imul(t.tz, 19349663) + rings) | 0;
     }
     this.stats.full = full;
@@ -672,6 +841,7 @@ export class City {
     for (const props of this.props) {
       this._nearTiles.length = 0;
       for (const t of this.tiles.values()) if (t.lod === 0) this._nearTiles.push(t);
+      if (this._stops.size) this._nearTiles.push(this._stopProps(p.x, p.z));
       props.fill(this._nearTiles, p.x, p.y, p.z, cx, cz);
     }
   }

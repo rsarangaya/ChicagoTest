@@ -118,13 +118,18 @@ export class CameraRig {
     const g = this.game, player = g.player, input = g.input, cam = this.camera;
     if (!player || !cam || dt <= 0) return;
     player.syncSeat?.();
+    player.seatPrompt?.(); // after the trains and vehicles have said theirs, before the HUD draws
     const f = player.focus;
 
     // which profile
     let mode = player.mode;
     let roofY = Infinity;
     if (mode === 'foot') {
-      if (player.sitting) mode = player.sitting.interior ? 'interior' : 'ride';
+      if (player.sitting?.car) {
+        mode = 'interior';
+        const top = g.train?.floorAt?.(f.x, f.z, f.y + 4.6);
+        if (top > f.y + 1.8) roofY = top;
+      } else if (player.sitting) mode = player.sitting.bench ? 'foot' : player.sitting.interior ? 'interior' : 'ride';
       else if (player.riding && g.train?.floorAt) {
         const top = g.train.floorAt(f.x, f.z, f.y + 4.6);
         if (top > f.y + 1.8) { mode = 'interior'; roofY = top; }

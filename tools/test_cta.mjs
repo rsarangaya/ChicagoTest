@@ -8,7 +8,7 @@ import { openSource, tileJob, regionsFor, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { Player } from '../src/player.js';
 import { STATIONS } from '../src/cta.js';
-import { Train, DOOR_V, HALF_W, HALF_L, FLOOR, LEN, intoPlatform } from '../src/train.js';
+import { Train, DOOR_V, HALF_W, HALF_L, FLOOR, LEN, intoPlatform, BENCHES, BENCH_U, POLES, SEATS, STAND, CAB_V, GANG_U, CARS_PER } from '../src/train.js';
 
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -210,5 +210,143 @@ if (part !== 'sim') {
       ?? `${seen}/${L.stops.length} stops, ${(time / 60).toFixed(0)} min, lowest floor ${low.toFixed(1)}, off the floor by ${worst.toFixed(2)} m at most${dark ? `, ${(dark * dt / 60).toFixed(1)} min in tunnel` : ''}`);
   });
 }
+
+// ---------------------------------------------------------------- inside: nothing cuts, the whole train can be walked
+if (part !== 'sim') {
+  const R = 0.35, cuts = [];
+  for (const [u, v] of POLES) {
+    if (BENCHES.some(([a, b]) => Math.abs(u) > BENCH_U - 0.03 && v > a - 0.03 && v < b + 0.03)) cuts.push(`pole ${u},${v} in a bench`);
+    if (STAND.some(([a, b]) => Math.hypot(a - u, b - v) < 0.3)) cuts.push(`pole ${u},${v} in a standing place`);
+    if (Math.abs(Math.abs(v) - DOOR_V) < DOOR_V - 2.85) cuts.push(`pole ${u},${v} in a doorway`);
+  }
+  for (const [a, b] of BENCHES) if (Math.max(-a, b) > CAB_V - 0.05 || (a < DOOR_V + 0.75 && b > DOOR_V - 0.75)) cuts.push(`bench ${a}..${b} in the cab or a doorway`);
+  for (const [, v] of SEATS) if (!BENCHES.some(([a, b]) => v - 0.25 > a - 0.06 && v + 0.25 < b + 0.06)) cuts.push(`seat at ${v} off its bench`);
+  SEATS.forEach(([u, v], i) => SEATS.forEach(([x, z], j) => { if (i < j && Math.hypot(u - x, v - z) < 0.6) cuts.push(`seats ${i} and ${j} overlap`); }));
+  STAND.forEach(([u, v], i) => STAND.forEach(([x, z], j) => { if (i < j && Math.hypot(u - x, v - z) < 0.6) cuts.push(`standing ${i} and ${j} overlap`); }));
+  check(!cuts.length, 'benches, poles, seats and standing places clear one another', cuts.slice(0, 6).join('; '));
+
+  const P = game.player, dt = 1 / 30, input = game.input, cam = game.cam = { yaw: 0, carry() {} };
+  // every line that has tight curves: walk the train end to end and back while it runs, curves and all
+  let trips = 0, fails = [], seats = 0, poleGap = 1e9, tight = 0;
+  for (const li of [0, tr.lines.findIndex(L => L.name === 'Green'), tr.lines.findIndex(L => L.name === 'Orange')]) {
+    const L = tr.lines[li], t = tr.trains.find(t => t.li === li);
+    tr.riding = null; P.riding = false;
+    let placed = false;
+    // set off just short of the sharpest corner it has above ground
+    let corner = 0;
+    for (let k = 40; k < L.m - 100; k++) if (L.y[k] > -1 && (!corner || L.vmax[k] < L.vmax[corner])) corner = k;
+    for (const o of tr.trains) if (o !== t && o.active) { tr._remove(o); o.dwell = 1e9; }   // nothing in its way
+    if (t.active) tr._remove(t);
+    placed = tr._place(t, li, corner * 3 - 5);
+    if (!placed) { fails.push(`${L.name}: no train placed`); continue; }
+    tr._pose(t); tr._pose(t);
+    P.teleport(t.cars[0].x, t.cars[0].z, t.cars[0].y); tr._slotT = 0; tr.update(dt);
+    tr.local(t.cars[0], 0, 4, FLOOR, v);
+    P.teleport(v.x, v.z, v.y); P.riding = true;
+    let goal = -1, time = 0;
+    const way = [3, 0, 3];
+    let leg = 0;
+    while (leg < way.length && time < 240) {
+      time += dt; game.time += dt;
+      if (!tr._find(P.pos.x, P.pos.z, HALF_W + 0.1, HALF_L + 0.5, false, P.pos.y)) { fails.push(`${L.name}: out of the train after ${time.toFixed(0)} s, going to car ${way[leg]}`); break; }
+      const c = tr._c, i = t.cars.indexOf(c), u = tr._u, w = tr._vl, goalCar = way[leg];
+      // towards the next car (cars are numbered from the front, +v), holding the middle of the aisle
+      const sign = goalCar < i ? 1 : goalCar > i ? -1 : w < 0 ? 1 : -1;
+      const dx = c.hx * sign * 1 - c.hz * -u * 1.5, dz = c.hz * sign * 1 + c.hx * -u * 1.5;
+      cam.yaw = Math.atan2(-dx, -dz); input.moveY = 1;
+      if (i === goalCar && Math.abs(w) < 1) { leg++; trips++; }
+      if (Math.abs(c.hx * t.cars[0].hx + c.hz * t.cars[0].hz) < 0.95) tight++;
+      for (const [pu, pv] of POLES) poleGap = Math.min(poleGap, Math.hypot(u - pu, w - pv) - R);
+      P.update(dt); tr.update(dt);
+    }
+    if (leg < way.length && !fails.some(f => f.startsWith(L.name))) { const c = tr._find(P.pos.x, P.pos.z, HALF_W + 0.5, HALF_L + 0.5, false, P.pos.y); fails.push(`${L.name}: stuck in car ${t.cars.indexOf(c)} at u ${tr._u.toFixed(2)} v ${tr._vl.toFixed(2)} going to ${way[leg]}`); }
+    input.moveY = 0;
+    // shoved at random round a car, against benches, poles, walls and the cab: never stuck, never out
+    let r = 7;
+    const rand = () => (r = r * 48271 % 2147483647) / 2147483647, p = new THREE.Vector3();
+    t.open = 0;
+    for (let k = 0; k < 4; k++) {
+      const c = t.cars[k], mid = k === 0 ? 2 : -2;
+      for (let n = 0; n < 60; n++) {
+        tr.local(c, 0, mid + (rand() - 0.5) * 6, FLOOR, p);
+        const a = rand() * Math.PI * 2;
+        for (let f = 0; f < 90; f++) { p.x += Math.sin(a) * 0.07; p.z += Math.cos(a) * 0.07; for (let q = 0; q < 4 && tr.push(p, R, p.y + 0.45, p.y + 1.75); q++); }
+        let found = tr._find(p.x, p.z, HALF_W, HALF_L + 0.6, false, p.y);
+        if (!found) { fails.push(`${L.name}: shoved out of car ${k}`); n = 99; continue; }
+        // and from there back into the aisle: along the aisle to the car's middle
+        let ok = false;
+        const trace = [];
+        for (let f = 0; f < 400 && !ok; f++) {
+          found = tr._find(p.x, p.z, HALF_W, HALF_L + 0.6, false, p.y);
+          const u = tr._u, w = tr._vl, c2 = found, su = Math.abs(u) > 0.15 ? -Math.sign(u) : 0, sv = Math.abs(u) > 0.5 && f % 80 > 40 ? (f % 160 > 80 ? 1 : -1) : Math.sign((t.cars.indexOf(c2) === k ? 0 : c2 === t.cars[k - 1] ? -1 : 1) * 20 - w);
+          p.x += (c2.hx * sv - c2.hz * su) * 0.05; p.z += (c2.hz * sv + c2.hx * su) * 0.05;
+          for (let q = 0; q < 4 && tr.push(p, R, p.y + 0.45, p.y + 1.75); q++);
+          if (process.env.DUMP && f % 20 === 0) trace.push(`${t.cars.indexOf(c2)}:${u.toFixed(2)},${w.toFixed(2)}>${tr._u.toFixed(2)},${tr._vl.toFixed(2)}`);
+          ok = t.cars.indexOf(c2) === k && Math.abs(tr._u) < 0.2 && Math.abs(tr._vl) < 1.5;
+        }
+        if (!ok && process.env.DUMP) console.log(trace.join(' '));
+        if (!ok) { fails.push(`${L.name}: trapped in car ${k} at u ${tr._u.toFixed(2)} v ${tr._vl.toFixed(2)}`); n = 99; }
+      }
+    }
+    // the seats offered: within reach, inside the car, none that a rider has
+    const c = t.cars[1], out = {};
+    tr.local(c, 0, 0, FLOOR, v);
+    P.pos.copy(v);
+    if (!tr.seatAt(P.pos, out) || out.car !== c || Math.hypot(out.x - v.x, out.z - v.z) > 1.4) fails.push(`${L.name}: no seat offered from the aisle`);
+    else {
+      seats++;
+      game.people = { seatTaken: () => true };
+      if (tr.seatAt(P.pos, out)) fails.push(`${L.name}: a taken seat was offered`);
+      game.people = null;
+    }
+    // sat down when the train turns back: still in that seat, facing the same way, though the car's "forward" has swapped
+    P.pos.copy(v); P.state = 'ground'; P.grounded = true; P.mode = 'foot'; P.riding = false;
+    if (!P.seatsAdded) { P.seats.add((at, o) => tr.seatAt(at, o)); P.seatsAdded = true; }
+    if (!P.sitDown()) fails.push(`${L.name}: could not sit`);
+    else {
+      const car = P.sitting.car, u = P.sitting.u, w = P.sitting.v;
+      t.s = t.line.stops[t.line.stops.length - 1].head; t.next = t.line.stops.length - 1; t.atStop = t.line.stops[t.next];
+      t.res = t.rel = Math.floor((t.s - LEN) / 3) - 2; tr.riding = { train: t };
+      tr._pose(t); tr._pose(t);
+      P.sitting.car = null; P.syncSeat(); P.sitting.car = car;
+      tr.local(car, u, w, FLOOR, v); P.sitting.pos.copy(v); P.syncSeat();   // carried to the end of the line
+      const was = t.turns;
+      tr._turnBack(t);
+      P.syncSeat();
+      tr.local(car, -u, -w, FLOOR, v);
+      if (t.turns === was) fails.push(`${L.name}: did not turn back`);
+      else if (P.sitting?.car !== car || Math.hypot(P.pos.x - v.x, P.pos.z - v.z) > 0.1) fails.push(`${L.name}: lost the seat on turning back`);
+      P.sitting = null; P.state = 'ground'; tr.riding = null;
+    }
+  }
+  check(!fails.length && trips === 9 && poleGap > -0.06, 'the whole train can be walked, moving and on curves, without falling out or getting stuck',
+    `${trips}/9 end to end, ${tight} frames with cars at an angle, a pole never nearer than ${(poleGap * 100).toFixed(0)} cm from the body, ${seats} seat checks${fails.length ? '; ' + fails.slice(0, 4).join('; ') : ''}`);
+
+  for (const o of tr.trains) if (!o.active) o.dwell = 0;   // bring the others back
+  for (let f = 0; f < 600; f++) tr._simulate(0.5);
+
+  // the platform board: on the side nearest each track, the trains of that track only
+  const bad = [];
+  let looks = 0, islands = 0;
+  for (const st of tr.stations) {
+    if (st.underground) continue;
+    for (const pl of st.platforms) {
+      const sides = [];
+      for (const off of [-1.3, 1.3]) {
+        const at = { x: pl.x - pl.dirz * off, y: pl.floor ?? FLOOR, z: pl.z + pl.dirx * off };
+        const b = tr.arrivals(at);
+        if (!b) continue;
+        looks++;
+        if (b.station !== st.name || b.rows.length > 3 || b.rows.some(r => !(r.s >= -1 && r.s < 7200))) bad.push(`${st.name}: ${JSON.stringify(b).slice(0, 120)}`);
+        sides.push(b.rows.map(r => `${r.line} ${r.dest}`).sort().join('|'));
+      }
+      if (sides.length === 2 && sides[0] !== sides[1]) islands++;
+      if (tr.arrivals({ x: pl.x, y: 0.12, z: pl.z })) bad.push(`${st.name}: a board at street level`);
+    }
+  }
+  check(!bad.length && looks > 250 && islands > 30 && !tr.arrivals({ x: 120, y: 7.6, z: 60 }), 'the platform board shows the near track only, and nothing elsewhere',
+    `${looks} looks, ${islands} platforms differ from side to side${bad.length ? '; ' + bad.slice(0, 3).join('; ') : ''}`);
+}
+
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;

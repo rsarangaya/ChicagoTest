@@ -19,6 +19,9 @@ export class Input {
     this.kbLocked = false;
     this.fullscreenWanted = true; this.ctrlSlide = false; // options, set by the menu
     this.engaging = false; this.enteredAt = -1e9;
+    this.everLocked = false; this.noLock = false; // noLock: this page can never have the pointer (a sandboxed embed)
+    // Chrome has no raw mouse input on Linux: asking for it first would waste the click
+    this.rawMouse = !/Linux(?!.*Android)/.test(globalThis.navigator?.userAgent ?? ''); this.padLast = false; this.prevX = this.prevY = 0;
     this.canvas = game?.renderer?.domElement ?? null;
     if (typeof window === 'undefined') return;
 
@@ -39,6 +42,7 @@ export class Input {
     addEventListener('blur', () => this.clear());
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.clear(); });
     addEventListener('mousedown', (e) => {
+      this.padLast = false;
       if (e.target === this.canvas) this.dragging = true;
       const code = 'Mouse' + e.button;
       this.keys.add(code); this.pressed.add(code);
@@ -47,14 +51,13 @@ export class Input {
     addEventListener('mousemove', (e) => {
       // without pointer lock (refused in some embeds) holding a button and dragging looks around
       if (!this.locked && !(this.dragging && e.buttons)) return;
-      // some browsers emit a huge spurious delta right after locking
-      if (Math.abs(e.movementX) > 600 || Math.abs(e.movementY) > 600) return;
-      this.mx += e.movementX; this.my += e.movementY;
+      this.padLast = false;
+      this.mouse(e.movementX, e.movementY);
     });
     addEventListener('wheel', (e) => { this.wheel += Math.sign(e.deltaY); }, { passive: true });
     document.addEventListener('pointerlockchange', () => {
       this.locked = !!document.pointerLockElement;
-      if (!this.locked) this.clear();
+      if (this.locked) { this.everLocked = true; this.noLock = false; this.prevX = this.prevY = 0; } else this.clear();
     });
     this.canvas?.addEventListener('click', () => { if (this.playing()) this.engage(); });
 
@@ -69,6 +72,23 @@ export class Input {
     });
   }
 
+  /**
+   * One mouse step. Some browsers report a single huge false jump (right after locking, or against the real
+   * motion), which is dropped. A fast sweep, which at a low frame rate is also hundreds of pixels per event, is kept.
+   */
+  mouse(x, y) {
+    const jump = (m, prev) => Math.abs(m) > 600 && (Math.abs(prev) < 40 || m * prev < 0);
+    if (!jump(x, this.prevX)) this.mx += x;
+    if (!jump(y, this.prevY)) this.my += y;
+    this.prevX = x; this.prevY = y;
+  }
+
+  /** Playing with a mouse that is not captured: the cursor would stop at the screen edge and look only one way. */
+  needsLock() {
+    return !!this.canvas && !this.locked && !this.noLock && !this.padLast && !this.entering()
+      && typeof document !== 'undefined' && document.pointerLockElement !== this.canvas && !!this.canvas.requestPointerLock;
+  }
+
   /** In the game, or loading into it: the keyboard is ours. */
   playing() { return !!this.game && (this.game.paused === false || this.game.loading === true); }
 
@@ -80,12 +100,14 @@ export class Input {
   }
 
   /**
-   * Fullscreen, then keyboard lock (every key, Escape included: one press pauses, holding it leaves fullscreen),
-   * then pointer lock. Call from a click or key press. Whatever is refused, the game plays on in the window.
+   * Pointer lock, fullscreen, keyboard lock (every key, Escape included: one press pauses, holding it leaves
+   * fullscreen). Call from a click or key press. The pointer is asked for first, while the click still counts:
+   * going fullscreen uses it up, and the browser then refuses the lock.
    */
   async engage() {
     if (this.engaging) return;
     this.engaging = true;
+    if (this.playing()) this.lock();
     try {
       const root = document.documentElement;
       if (this.fullscreenWanted && !document.fullscreenElement && root.requestFullscreen) {
@@ -137,11 +159,15 @@ export class Input {
 
   lock() {
     const c = this.canvas;
-    if (!c || document.pointerLockElement === c) return;
-    const plain = () => { try { c.requestPointerLock()?.catch?.(() => {}); } catch { /* needs a gesture */ } };
+    if (!c?.requestPointerLock || document.pointerLockElement === c) return;
+    // only a sandboxed embed refuses a page that never had the pointer with a SecurityError
+    const no = (err) => { if (err?.name === 'SecurityError' && !this.everLocked) this.noLock = true; };
+    const plain = () => { try { c.requestPointerLock()?.catch?.(no); } catch { /* needs a gesture */ } };
+    if (!this.rawMouse) { plain(); return; }
     try {
       const p = c.requestPointerLock({ unadjustedMovement: true });
-      p?.catch?.((err) => { if (err?.name === 'NotSupportedError') plain(); });
+      // where raw input is not offered, remember it: the next click asks the plain way at once
+      p?.catch?.((err) => { if (err?.name === 'NotSupportedError') { this.rawMouse = false; plain(); } else no(err); });
     } catch { plain(); }
   }
 
@@ -166,6 +192,7 @@ export class Input {
     if (pad) {
       const a = pad.axes;
       const lx = a[0], ly = a[1], lm = Math.hypot(lx, ly);
+      if (lm > 0.15 || pad.buttons.some((button) => button.pressed)) this.padLast = true;
       if (lm > 0.15) {
         const s = Math.min(1, (lm - 0.15) / 0.8) / lm;
         x += lx * s; y -= ly * s;
@@ -173,6 +200,7 @@ export class Input {
       y += (pad.buttons[7]?.value ?? 0) - (pad.buttons[6]?.value ?? 0);
       const rx = a[2], ry = a[3], rm = Math.hypot(rx, ry);
       if (rm > 0.12) {
+        this.padLast = true;
         const t = Math.min(1, (rm - 0.12) / 0.85);
         const s = (t * t / rm) * dt * 1400;
         this.mx += rx * s; this.my += ry * s * 0.7;

@@ -126,10 +126,40 @@ export function makeGame(world = downtown) {
 // Linux counts the time a thread stood waiting for a core; that is the machine's doing, not the frame's
 const queued = () => { try { return +fs.readFileSync('/proc/thread-self/schedstat', 'ascii').split(' ')[1] / 1e6; } catch { return 0; } };
 
+/*
+ * A machine's speed moves with its load, so frame times are judged against a fixed piece of work of the same kind (walking
+ * objects, grid lookups, a little maths) done right after every frame: a slower moment slows both alike.
+ */
+const REF = Array.from({ length: 600 }, (_, i) => ({ x: (i * 37 % 251) / 2, z: (i * 91 % 241) / 2, hx: Math.cos(i), hz: Math.sin(i), v: i % 13, gap: 0 }));
+const HEAD = new Int32Array(1024), NEXT = new Int32Array(REF.length);
+function reference() {
+  HEAD.fill(-1);
+  for (let i = 0; i < REF.length; i++) { const o = REF[i], k = ((o.x / 12 | 0) * 73856093 ^ (o.z / 12 | 0) * 19349663) & 1023; NEXT[i] = HEAD[k]; HEAD[k] = i; }
+  let sum = 0;
+  for (let i = 0; i < REF.length; i++) {
+    const o = REF[i];
+    let gap = 1e3;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (let j = HEAD[(((o.x / 12 | 0) + a) * 73856093 ^ ((o.z / 12 | 0) + b) * 19349663) & 1023]; j >= 0; j = NEXT[j]) {
+        const q = REF[j], dx = q.x - o.x, dz = q.z - o.z, along = dx * o.hx + dz * o.hz;
+        if (q !== o && along > 0 && along < gap && Math.abs(dz * o.hx - dx * o.hz) < 2) gap = Math.hypot(dx, dz);
+      }
+    }
+    o.gap = gap; sum += gap + Math.sqrt(o.v + 1);
+  }
+  return sum;
+}
+const REF_MS = +process.env.REF_MS || 0.4;   // what reference() takes where the limits below were set
+// ms a frame at that pace, about a fifth over what each takes, so that 40% slower fails; a seeded run does more queued work
+// in some frames than the plain one, by the luck of its schedule, and has its own
+const LIMIT_TRAFFIC = 0.6, LIMIT_SEEDED = 0.75, LIMIT_DRIVING = 0.54;
+// SLOW=1.4 makes every timed piece take that much longer, to show that the limits catch it
+const SLOW = +process.env.SLOW || 1;
+
 /** Times pieces of frames; costs() gives each frame's milliseconds with waits for a core and garbage collection taken out. */
 function meter() {
-  let spent = 0, waited = 0, spans = [];
-  const frames = [], gcs = [];
+  let spent = 0, waited = 0, spans = [], refSum = 0;
+  const frames = [], gcs = [], refs = [];
   const take = list => { for (const e of list) gcs.push(e.startTime, e.startTime + e.duration); };
   const watch = new PerformanceObserver(l => take(l.getEntries()));
   watch.observe({ entryTypes: ['gc'] });
@@ -137,16 +167,34 @@ function meter() {
     frames,
     timed: fn => (...args) => {
       const w = queued(), t = performance.now();
-      try { return fn(...args); } finally { const u = performance.now(); spent += u - t; waited += queued() - w; spans.push(t, u); }
+      try { return fn(...args); } finally {
+        let u = performance.now();
+        if (SLOW > 1) { const until = u + (u - t) * (SLOW - 1); while (u < until) u = performance.now(); }
+        spent += u - t; waited += queued() - w; spans.push(t, u);
+      }
     },
-    endFrame(warm) { if (warm) frames.push({ spent, waited, spans }); spent = 0; waited = 0; spans = []; },
+    endFrame(warm) {
+      if (warm) {
+        frames.push({ spent, waited, spans });
+        const w = queued(), t = performance.now();
+        refSum += reference() > 0 ? 0 : 1;
+        const u = performance.now();
+        refs.push({ t, u, waited: queued() - w });
+      }
+      spent = 0; waited = 0; spans = [];
+    },
+    /** How much slower than REF_MS this machine was while the frames ran (after costs()). */
+    pace: () => refSum / refs.length / REF_MS,
     async costs() {
       await new Promise(done => setTimeout(done, 50)); // the collections are only reported once the loop turns
       take(watch.takeRecords());
       watch.disconnect();
+      const collected = (a, b) => { let gc = 0; for (let j = 0; j < gcs.length; j += 2) gc += Math.max(0, Math.min(b, gcs[j + 1]) - Math.max(a, gcs[j])); return gc; };
+      refSum = 0;
+      for (const r of refs) refSum += Math.max(0, r.u - r.t - r.waited - collected(r.t, r.u));
       return frames.map(c => {
         let gc = 0;
-        for (let i = 0; i < c.spans.length; i += 2) for (let j = 0; j < gcs.length; j += 2) gc += Math.max(0, Math.min(c.spans[i + 1], gcs[j + 1]) - Math.max(c.spans[i], gcs[j]));
+        for (let i = 0; i < c.spans.length; i += 2) gc += collected(c.spans[i], c.spans[i + 1]);
         return Math.max(0, c.spent - c.waited - gc);
       });
     },
@@ -209,7 +257,8 @@ async function traffic() {
   const spots = [[120, 60], [-450, 600], [-200, 1100]];
   game.player.pos.y = 30; // out of the road, so nothing waits for the player
   let speedSum = 0, speedN = 0, stoppedLong = 0, overlapFrames = 0, worstOverlap = 0, offLane = 0, bad = 0, knockedOverlaps = 0;
-  const stuck = new Map();
+  const stuck = new Map(), wasConn = [];
+  let signed = 0, ranSign = 0;
   const frames = 5 * 60 * 30, time = meter(), update = time.timed(dt => tr.update(dt));
   for (let f = 0; f < frames; f++) {
     if (f % (100 * 30) === 0) { const s = spots[(f / 3000) | 0]; game.player.pos.set(s[0], 30, s[1]); game.camera.position.set(s[0], 40, s[1] + 20); game.camera.lookAt(s[0], 0, s[1] - 50); game.camera.updateMatrixWorld(); }
@@ -217,6 +266,12 @@ async function traffic() {
     slicing?.frame();
     update(dt);
     time.endFrame(f > 60);
+    // stop signs: whoever turns off a signed approach has stood at it first
+    for (let i = 0; i < tr.total; i++) {
+      const c = tr.cars[i];
+      if (c.active && c.conn && !wasConn[i] && tr.signs.at(c.d)) { signed++; if (c.passed !== c.d) ranSign++; }
+      wasConn[i] = c.active && c.conn;
+    }
     if (f % 6 === 0 && f > 90) through += passing(tr, game, throughAt);
     // stopping at signals: never past the painted line, never on an edge inside a junction
     if (f % 15 === 0) for (const c of tr.cars) {
@@ -268,12 +323,14 @@ async function traffic() {
   check(onPaint / rest < 0.005, 'junctions and crosswalks are kept clear', `${onPaint} of ${rest} standing (3 s+) samples inside`);
   check(atLine > 100 && ran / atLine < 0.02, 'cars stop at the painted line', `${ran} of ${atLine} waiting samples over it`);
   check(inBox < atLine * 0.02, 'no stopping inside a junction', `${inBox} samples`);
+  check(signed > 50 && ranSign <= signed * 0.005, 'cars stop at stop signs', `${ranSign} of ${signed} went through without standing`);
   check(active > 90, 'cars alive', `${active}/${CARS}, buses ${tr.buses.count} on ${tr.buses.routes.length} routes`);
   check(worstOverlap <= 6, 'no pile-ups', `samples with a pair closer than 1.5 m: ${overlapFrames}/${frames / 30}, worst ${worstOverlap} pairs, longest-lived pair ${Math.max(0, ...stuck.values())} s`);
   check(speedSum / speedN > 3.5, 'traffic flows', `mean speed ${(speedSum / speedN).toFixed(2)} m/s, car-seconds waiting over 45 s: ${stoppedLong}`);
   check(offLane / speedN < 0.01, 'cars stay in the road', `${offLane} of ${speedN} samples outside`);
-  const mean = average(times);
-  check(mean < 0.8, 'update time', `mean ${mean.toFixed(2)} ms, p99 ${times[(times.length * 0.99) | 0].toFixed(2)} ms, max ${times.at(-1).toFixed(1)} ms (waits and collections taken out)`);
+  const mean = average(times), pace = time.pace();
+  const limit = slicing ? LIMIT_SEEDED : LIMIT_TRAFFIC;
+  check(mean / pace < limit, 'update time', `mean ${(mean / pace).toFixed(2)} ms at reference pace (limit ${limit}; ${mean.toFixed(2)} ms as run, pace ${pace.toFixed(2)}), p99 ${times[(times.length * 0.99) | 0].toFixed(2)} ms, max ${times.at(-1).toFixed(1)} ms (waits and collections taken out)`);
 
   // a player standing in the road is stopped for, not run over
   // one with open road ahead, so that the player is what it stops for and not a queue
@@ -824,7 +881,8 @@ async function streaming() {
   // by the host under a virtual machine, so one frame in a thousand may be over (region events alone are far more frequent,
   // so a hand-over done in one go cannot hide there), and only a single one-off frame may reach that cost.
   const each = await time.costs(), driving = average(each.slice(0, frames - 201));
-  check(driving < 0.8, 'update time', `mean ${driving.toFixed(2)} ms, waits and collections taken out`);
+  const pace = time.pace();
+  check(driving / pace < LIMIT_DRIVING, 'update time', `mean ${(driving / pace).toFixed(2)} ms at reference pace (limit ${LIMIT_DRIVING}; ${driving.toFixed(2)} ms as run, pace ${pace.toFixed(2)}), waits and collections taken out`);
   const cost = [...each].sort((a, b) => a - b);
   const p999 = cost[Math.floor(cost.length * 0.999)];
   worst = cost[cost.length - 1];
@@ -833,6 +891,35 @@ async function streaming() {
   let together = 0;
   for (let i = 0; i < buses.length; i++) for (let j = i + 1; j < buses.length; j++) if (Math.hypot(buses[i].x - buses[j].x, buses[i].z - buses[j].z) < 12) together++;
   check(buses.length === tr.buses.count && together === 0, 'buses resume after being far away', `${buses.length}/${tr.buses.count} on the road, ${together} pairs on top of each other`);
+}
+
+/** Every stop of every bus route (the routes are all there are in the city): before and after it is stood properly. */
+function busStops() {
+  console.log('--- bus stops ---');
+  const game = makeGame(), tr = game.traffic = new Traffic(game), buses = tr.buses;
+  game.player.pos.y = 30;
+  for (let f = 0; f < 30 * 60 && !buses.routes.every(r => r.live); f++) tr.update(1 / 30);
+  const stops = buses.routes.flatMap(r => r.stops), before = {}, after = {};
+  for (const s of stops) {
+    game.player.pos.set(s.x, 30, s.z);
+    for (let f = 0; f < 90 && buses.pending.includes(s); f++) tr.update(1 / 3);
+  }
+  let shown = 0, shared = 0;
+  const bad = [];
+  for (const s of stops) {
+    const props = buses.propsNear(s.x, s.z, 40), was = buses.stopFault(s, s.x, s.z, props);
+    if (was) before[was] = (before[was] ?? 0) + 1;
+    if (s.placed) {
+      shown++;
+      const is = buses.stopFault(s, s.placed.x, s.placed.z, props);
+      if (is) bad.push(`${is} at ${s.placed.x.toFixed(0)},${s.placed.z.toFixed(0)}`);
+    } else if (buses.placed.some(o => Math.hypot(o.x - s.x, o.z - s.z) < 30)) shared++;
+    else bad.push(`no shelter at ${s.x.toFixed(0)},${s.z.toFixed(0)}`);
+    if (process.env.DUMP && was) console.log('     ', was, s.x.toFixed(1), s.z.toFixed(1), '->', s.placed ? `${s.placed.x.toFixed(1)},${s.placed.z.toFixed(1)}` : 'none', s.hx.toFixed(2), s.hz.toFixed(2));
+  }
+  const faults = o => Object.entries(o).map(([k, n]) => `${n} ${k}`).join(', ') || 'none';
+  check(stops.length > 20 && !bad.length && !buses.pending.length, 'every bus stop stands on the pavement, clear of everything',
+    `${stops.length} stops, ${shown} shelters (${shared} shared); faults at the plain spots: ${faults(before)}; after: ${bad.length}${bad.length ? ' ' + bad.slice(0, 5).join('; ') : ''}`);
 }
 
 // behaviour is tested with the time slicing's clock stopped (the same run on any machine); streaming() runs it for real
@@ -849,6 +936,7 @@ await traffic();
 cta();
 crowd();
 places();
+busStops();
 const second = worker({ SEEDS: range(FIRST + 1, SEEDS) });
 clock.now = real;
 await apart([first, second]);

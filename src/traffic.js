@@ -1,6 +1,7 @@
 // Street traffic. Cars (and the CTA buses that bus.js adds) drive the road graph: right-hand lanes, Bezier turns,
 // signals, junction reservations and path look-ahead. No allocation per frame.
 // The graph streams in and out by region (city.on), so everything indexed by node or edge id is kept in step here.
+import { stopSigns } from './stops.js';
 import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, MeshLambertNodeMaterial, Vector3, Color } from 'three/webgpu';
 import * as body from './body.js';
 import { Buses, boxes, instanced } from './bus.js';
@@ -83,7 +84,7 @@ function makeCar() {
     active: false, type: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
     p: new Float32Array(8), x: 0, z: 0, hx: 0, hz: 1, v: 0, a: 0, vx: 0, vz: 0, spin: 0, age: 0, pace: 1, color: 0,
     gap: 1e3, waited: 0, blocker: -1, turnV: 20, turnDot: 1, turnSide: 0, honkT: 0, dwell: 0,
-    route: null, ri: 0, stops: null, atLight: 0,
+    route: null, ri: 0, stops: null, atLight: 0, passed: -1, halt: 0,
     claim: [], odo: 0, claimAt: 0, claimLane: 0, why: 0, retry: 0, side: 0, sideTo: 0, keep: 0, again: 0, claimFrom: -1, claimTo: -1, // way through junctions that is this car's alone: x, z, odometer, ...
     plan: [],                                      // the roads chosen beyond this one
   };
@@ -124,6 +125,7 @@ export class Traffic {
     this.load = new Map();           // directed edge -> metres of it taken up by cars on it or turning into it
     this._first = { id: -1, way: [] };  // who has been kept waiting longest by others' ways, and the way it wants
     this._p = new Float32Array(8);
+    this.signs = stopSigns(this.graph);   // the same rules the signs are put up by
     this.parked = new Parked(this);
     this.buses = new Buses(game, this);
     const nb = this.buses.count;
@@ -519,6 +521,7 @@ export class Traffic {
   place(c, d, lane, s) {
     const P = this.path(d, lane);
     c.d = d; c.lane = lane; c.s = s; c.conn = 0; c.u = 0; c.knocked = false; c.v = 0; c.a = 0;
+    c.passed = -1; c.halt = 0;
     c.gap = 1e3; c.waited = 0; c.blocker = -1; c.side = c.sideTo = c.keep = 0; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
     const q = this.sample(P, s, this._pt);
     c.x = q.x; c.z = q.z; c.hx = q.tx; c.hz = q.tz;
@@ -882,6 +885,19 @@ export class Traffic {
     return P.len - c.s + Q.len - T2 - nose;
   }
 
+  /**
+   * The approach with a stop sign that the car is coming to (its own road, or the next one while it can still brake), or
+   * -1; this._signAt is left at the metres from the front bumper to where it stands.
+   */
+  _toSign(c, rest) {
+    const nose = c.half + 0.3;
+    if (!c.conn && this.signs.at(c.d)) { this._signAt = rest - nose - this._setback(c.d, c.lane); return c.d; }
+    if (c.next < 0 || !this.signs.at(c.next)) return -1;
+    const Q = this.path(c.next, c.nlane);
+    this._signAt = (c.conn ? c.clen - c.u : rest) + Q.len - Q.t0 - Q.t1 - nose - this._setback(c.next, c.nlane);
+    return c.next;
+  }
+
   /** Keep clear: is there room past the junction for this car, after those already on their way out? */
   _noRoom(c, line, depth) {
     const h = this.hash, cs = h.cell, pt = this._pt2, seen = this._seen;
@@ -935,6 +951,16 @@ export class Traffic {
       }
     }
 
+    // a stop sign: come to a stand at it, then take the junction in turn like any other
+    const sign = this._toSign(c, rest);
+    let halting = false;
+    if (sign >= 0 && c.passed !== sign) {
+      const d = this._signAt;
+      gap = Math.min(gap, Math.max(0, d));
+      halting = sign === c.d;
+      if (halting && !c.conn && c.v < 0.25 && d < 1.5 && (c.halt += dt) > 0.7) { c.passed = sign; c.halt = 0; halting = false; }
+    }
+
     // kept waiting by what is ahead: think again about which way to go
     if (c.waited < 1) c.retry = 5;
     else if (c.waited > c.retry && !c.route && !c.conn && c.why && c.claimFrom !== c.d) {
@@ -944,7 +970,7 @@ export class Traffic {
     }
 
     // a junction is entered only once the way through it is free: asked for from the last road there is to wait on
-    if (!c.conn && c.next >= 0 && !c.atLight && (c.claimTo < 0 || c.claimTo === c.d) && c.claimFrom !== c.d) {
+    if (!c.conn && c.next >= 0 && !c.atLight && !halting && (c.claimTo < 0 || c.claimTo === c.d) && c.claimFrom !== c.d) {
       // wait at the painted line where there is one, else short of the junction
       const T = this.stopLine(c.d), nose = c.half + 0.3;
       let wait = rest - nose - this._setback(c.d, c.lane);
@@ -982,6 +1008,7 @@ export class Traffic {
       if (c.u >= c.clen) {
         const extra = c.u - c.clen;
         c.d = c.next; c.lane = c.nlane; c.conn = 0;
+        c.passed = -1; c.halt = 0;
         if (!c.route) c.plan.shift();
         if (c.route) c.ri = (c.ri + 1) % c.route.length;
         c.s = this.path(c.d, c.lane).t0 + extra;
