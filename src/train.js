@@ -339,9 +339,11 @@ export class Train {
   begin() {
     if (this.ready || this._begun) return;
     this._begun = true;
+    let last = performance.now();
     const slice = () => {
-      const t0 = performance.now();
-      while (performance.now() - t0 < 6) if (this._setup.next().done) return;
+      const t0 = performance.now(), budget = Math.max(6, Math.min(40, (t0 - last) * 0.15));   // more on a machine drawing slowly
+      last = t0;
+      while (performance.now() - t0 < budget) if (this._setup.next().done) return;
       setTimeout(slice, 12);
     };
     setTimeout(slice, 0);

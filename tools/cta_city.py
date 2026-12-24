@@ -11,6 +11,7 @@ from roads import CLS, WIDTH, pieces
 from downtown import is_water
 from cta import Tracks, STATIONS as DOWNTOWN
 from stations import strip, frame, IN, RUN
+import pack
 
 GRADE, HIGH, LOW, DEEP = 0.045, 6.6, 0.3, -8.0
 MIDWAY = (-9283, 11361)
@@ -633,6 +634,7 @@ def build(D, segs, L, out_js):
                    stops=[dict(station=i, s=s) for i, s in st]), separators=(",", ":")) + ",")
     out.append("];")
     open(out_js, "w").write("\n".join(out) + "\n")
+    pack.pack(out_js)
     types = collections.Counter(s["type"] for s in stations)
     print("4c: stations", len(stations), dict(types), "platforms", sum(len(s["platforms"]) for s in stations), "no stairs", missing,
           "boxes", len(boxes), "columns", ncol, flush=True)
