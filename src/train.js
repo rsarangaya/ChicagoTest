@@ -43,7 +43,14 @@ function putCar(a, i, x, y, z, c, sc) {
 
 /** Precomputes geometry, speed limits and conflict nodes for every line. */
 export function buildLines(LINES, STATIONS) {
-  const lines = LINES.map(src => {
+  const steps = lineSteps(LINES, STATIONS);
+  for (let r = steps.next(); ; r = steps.next()) if (r.done) return r.value;
+}
+
+/** The same in slices of a few milliseconds each, so the game can keep drawing while the lines are built. */
+function* lineSteps(LINES, STATIONS) {
+  const lines = [];
+  for (const src of LINES) {
     const p = src.pts, n = p.length >> 1;
     const cum = new Float32Array(n);
     for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
@@ -52,8 +59,9 @@ export function buildLines(LINES, STATIONS) {
     L.x = new Float32Array(L.m); L.z = new Float32Array(L.m); L.y = new Float32Array(L.m);
     const q = { x: 0, y: 0, z: 0 };
     for (let k = 0; k < L.m; k++) { pointAt(L, k * DS, q); L.x[k] = q.x; L.z[k] = q.z; L.y[k] = q.y; }
-    return L;
-  });
+    lines.push(L);
+    yield;
+  }
   // speed limits from curvature, then a backwards braking pass
   for (const L of lines) {
     const v = L.vmax = new Float32Array(L.m);
@@ -62,6 +70,7 @@ export function buildLines(LINES, STATIONS) {
       let d = head(Math.min(L.m - 1, k + 2)) - head(Math.max(0, k - 2));
       d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
       v[k] = Math.max(5, Math.min(17, Math.sqrt(0.9 * 4 * DS / Math.max(d, 0.01))));
+      if (k % 512 === 511) yield;
     }
     for (let k = L.m - 2; k >= 0; k--) v[k] = Math.min(v[k], Math.sqrt(v[k + 1] ** 2 + 2 * BRAKE * DS));
   }
@@ -76,6 +85,7 @@ export function buildLines(LINES, STATIONS) {
       }
   };
   for (const L of lines) for (let k = 0; k < L.m; k++) {
+    if (k % 256 === 0) yield;
     let found = false;
     around(L.x[k], L.z[k], L.y[k], 2, () => { found = true; });
     if (!found) {
@@ -87,14 +97,15 @@ export function buildLines(LINES, STATIONS) {
   const users = nx.map(() => []);
   // Where opposite tracks curve closer than the overhanging car bodies need, the two directions exclude each other.
   const slow = new Map();   // the samples on curves, by 8 m cell
-  lines.forEach((L, li) => {
+  for (let li = 0; li < lines.length; li++, yield) {
+    const L = lines[li];
     for (let k = 0; k < L.m; k++) {
       if (L.vmax[k] > 12) continue;
       const key = cell(Math.floor(L.x[k] / 8), Math.floor(L.z[k] / 8));
       if (!slow.has(key)) slow.set(key, []);
       slow.get(key).push(li, k);
     }
-  });
+  }
   const pinch = lines.map(L => new Uint8Array(L.m));
   const dir = (L, k, out) => {
     const a = Math.max(0, k - 1), b = Math.min(L.m - 1, k + 1), l = Math.hypot(L.x[b] - L.x[a], L.z[b] - L.z[a]) || 1;
@@ -102,8 +113,9 @@ export function buildLines(LINES, STATIONS) {
     return out;
   };
   const d1 = { x: 0, z: 0 }, d2 = { x: 0, z: 0 };
-  lines.forEach((M, mi) => {
+  for (const M of lines) {
     for (let j = 0; j < M.m; j++) {
+      if (j % 256 === 0) yield;
       dir(M, j, d2);
       const ci = Math.floor(M.x[j] / 8), cj = Math.floor(M.z[j] / 8);
       for (let i = ci - 1; i <= ci + 1; i++) for (let c = cj - 1; c <= cj + 1; c++) {
@@ -117,7 +129,7 @@ export function buildLines(LINES, STATIONS) {
         }
       }
     }
-  });
+  }
   for (let li = 0; li < lines.length; li++) {
     const L = lines[li];
     L.start = new Int32Array(L.m + 1);
@@ -125,6 +137,7 @@ export function buildLines(LINES, STATIONS) {
     let k = 0;
     const add = id => { items.push(id); users[id].push(li, k); };
     for (; k < L.m; k++) {
+      if (k % 256 === 0) yield;
       L.start[k] = items.length;
       around(L.x[k], L.z[k], L.y[k], pinch[li][k] ? PINCH_R : NODE_R, add);
     }
@@ -137,6 +150,7 @@ export function buildLines(LINES, STATIONS) {
     const L = lines[li];
     L.junc = pinch[li].slice();
     for (let k = 0; k < L.m; k++) {
+      if (k % 256 === 0) yield;
       for (let i = L.start[k]; i < L.start[k + 1] && !L.junc[k]; i++) {
         const u = users[L.items[i]];
         for (let j = 0; j < u.length; j += 2) {
@@ -189,6 +203,7 @@ export function buildLines(LINES, STATIONS) {
     const loop = L.stops.filter(s => LOOP.has(s.name));
     L.switchS = loop.length ? (loop[0].s + loop[loop.length - 1].s) / 2 : L.len / 2;
     clearPlatforms(L);
+    yield;
   }
   // where a train goes on from the last stop: the lines of its colour that begin at that station
   for (const L of lines) {
@@ -241,16 +256,23 @@ export function trackGap(pl, x, z) {
 /** The long cars' ends swing wide on curves; where that would put them into a platform, note how far to hold them off. */
 function clearPlatforms(L) {
   const need = new Float32Array(L.m * 2), c = {}, a = {}, b = {}, out = { x: 0, z: 0 };
-  for (const { s: at, platform } of L.stops) {
+  // only a car on a curve can reach a platform: is the track under a car at sample k bent?
+  const bent = k => {
+    const i = Math.max(0, k - 3), j = Math.min(L.m - 1, k + 3), dx = L.x[j] - L.x[i], dz = L.z[j] - L.z[i], d = Math.hypot(dx, dz) || 1;
+    for (let n = i + 1; n < j; n++) if (Math.abs((L.x[n] - L.x[i]) * dz - (L.z[n] - L.z[i]) * dx) > 0.15 * d) return true;
+    return false;
+  };
+  for (const { s: at, platform, side } of L.stops) {
     if (!platform) continue;
     // only the track the platform was drawn from: on an island's other side the way "out" would be the other way
     pointAt(L, at - LEN / 2, a);
     if (trackGap(platform, a.x, a.z) > 1) continue;
     for (let mid = at - 80; mid <= at + 80; mid += 1) {
       const k = Math.round((L.closed ? ((mid % L.len) + L.len) % L.len : mid) / DS);
-      if (k < 0 || k >= L.m) continue;
+      if (k < 0 || k >= L.m || !bent(k)) continue;
       carPose(L, mid, c, a, b);
-      for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L / 4) for (let u = -HALF_W; u <= HALF_W; u += 2 * HALF_W) {
+      const u = side * HALF_W; // the platform's side of the car: its two ends swing out, its middle cuts in
+      for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L) {
         const deep = intoPlatform(platform, c.x + c.hx * v - c.hz * u, c.z + c.hz * v + c.hx * u, out);
         if (deep > 0 && deep + 0.03 > Math.hypot(need[k * 2], need[k * 2 + 1])) { need[k * 2] = out.x * (deep + 0.03); need[k * 2 + 1] = out.z * (deep + 0.03); }
       }
@@ -277,36 +299,59 @@ export function pointAt(L, s, out) {
 }
 
 export class Train {
-  constructor(game) {
+  /** defer: the game draws its first frame before the lines are built; begin() then builds them in slices. */
+  constructor(game, { defer = false } = {}) {
     this.game = game;
-    const data = game.ctaData ?? cta;
-    const built = buildLines(data.LINES, data.STATIONS);
-    this.lines = built.lines;
+    const data = this.data = game.ctaData ?? cta;
+    this.lines = [];
     this.stations = data.STATIONS;
-    this.owner = new Int16Array(built.nodes).fill(-1);
-    this.refs = new Uint16Array(built.nodes);
+    this.owner = new Int16Array(0); this.refs = new Uint16Array(0);
     this.trains = [];
     this.slots = new Array(SLOTS).fill(null);
-    this.stats = { removed: 0, yarded: 0, spawned: 0, turned: 0, served: this.lines.map(L => new Uint16Array(L.stops.length)), maxStall: 0 };
+    this.stats = { removed: 0, yarded: 0, spawned: 0, turned: 0, served: [], maxStall: 0 };
     this.lastDt = 1 / 60;
     this.nx = 0; this.nz = 0;
     this.riding = null; this.under = false; this.nearDist = 1e9; this.nearSpeed = 0;
     this._vel = { x: 0, y: 0, z: 0, yawRate: 0 };
     this._q = { x: 0, y: 0, z: 0 }; this._q2 = { x: 0, y: 0, z: 0 }; this._v = new Vector3();
     this._hintT = 0; this._hintText = null; this._slotT = 0; this._want = [];
-    this._populate();
     this._meshes();
     this._tunnelMesh();
-    this.warming = true;
-    for (let t = 0; t < 120; t += 0.5) this._simulate(0.5);
-    this.warming = false;
     addInteract(game, p => this._board(p));
+    this.ready = false; this.warming = true;
+    this._setup = this._steps(data);
+    if (!defer) while (!this._setup.next().done);
+  }
+
+  *_steps(data) {
+    const built = yield* lineSteps(data.LINES, data.STATIONS);
+    this.owner = new Int16Array(built.nodes).fill(-1);
+    this.refs = new Uint16Array(built.nodes);
+    this.stats.served = built.lines.map(L => new Uint16Array(L.stops.length));
+    this.lines = built.lines;
+    yield* this._populate();
+    for (let t = 0; t < 120; t += 0.5) { this._simulate(0.5); yield; }   // warm up
+    this.warming = false; this.ready = true;
+    this._slotT = 0;
+  }
+
+  /** Builds the rest in the background, a few milliseconds at a time. */
+  begin() {
+    if (this.ready || this._begun) return;
+    this._begun = true;
+    const slice = () => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < 6) if (this._setup.next().done) return;
+      setTimeout(slice, 12);
+    };
+    setTimeout(slice, 0);
   }
 
   /** Trains spread along every line, each with its own block of track. */
-  _populate() {
-    this.lines.forEach((L, li) => {
-      if (!L.stops.length) return;
+  *_populate() {
+    for (let li = 0; li < this.lines.length; li++) {
+      const L = this.lines[li];
+      if (!L.stops.length) continue;
       const gap = L.stops.some(s => LOOP.has(s.name)) ? LOOP_SPACING : SPACING;
       // branches that share a trunk start half a headway apart, and a train whose spot is taken looks a little further on
       const twin = this.lines.findIndex(o => o.name === L.name && o.stops[0].station === L.stops[0].station);
@@ -319,7 +364,8 @@ export class Train {
         }
         if (!t.active) this.trains.pop();
       }
-    });
+      yield;
+    }
   }
   _train() {
     const cars = [];
@@ -794,6 +840,7 @@ export class Train {
   }
 
   update(dt) {
+    if (!this.ready) return this.begin();
     if (!(dt > 0)) return;
     this.lastDt = dt;
     this._simulate(dt);

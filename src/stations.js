@@ -698,12 +698,23 @@ function addOutlying(scene, material) {
     lod.addLevel(new THREE.Object3D(), 2000);
     scene.add(lod);
   };
-  for (const list of cells.values()) {
+  const near = ([[st]]) => Math.hypot(st.x - 140, st.z - 40);   // from where the player starts
+  const jobs = [...cells.values()].sort((a, b) => near([a]) - near([b])).map((list) => () => {
     const m = new Soup();
     for (const [st, n] of list) outlying(m, st, n);
     if (m.p.length) add_(m);
-  }
-  const tube = new Soup();
-  iitTube(tube);
-  if (tube.p.length) add_(tube);
+  });
+  jobs.push(() => {
+    const tube = new Soup();
+    iitTube(tube);
+    if (tube.p.length) add_(tube);
+  });
+  // outside downtown nothing is near enough to matter in the first seconds: in the browser, one cell at a time
+  if (typeof window === 'undefined') return jobs.forEach((job) => job());
+  let i = 0;
+  const step = () => {
+    jobs[i++]();
+    if (i < jobs.length) setTimeout(step, 30);
+  };
+  setTimeout(step, 1500);
 }

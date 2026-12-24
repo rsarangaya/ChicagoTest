@@ -116,7 +116,7 @@ async function main() {
       const Ctor = loaded[i][name];
       if (!Ctor) return;
       try {
-        game[key] = new Ctor(game);
+        game[key] = new Ctor(game, key === 'train' ? { defer: true } : undefined);
         systems.push({ key, system: game[key] });
       } catch (err) { console.error(`${file}.js: new ${name} failed`, err); }
     });
@@ -178,6 +178,7 @@ async function main() {
     }
   }
 
+  game.train?.begin?.();   // the CTA's lines and timetable are built behind the first frames
   const warm = makeWarmup(renderer, scene, camera);
 
   // ---------- loop ----------
