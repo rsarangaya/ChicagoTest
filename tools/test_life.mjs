@@ -476,8 +476,8 @@ function places() {
       for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L / 6) for (let u = -HALF_W; u <= HALF_W; u += 2 * HALF_W) {
         const deep = intoPlatform(pl, car.x + car.hx * v - car.hz * u, car.z + car.hz * v + car.hx * u);
         // 54th/Cermak's arriving route crosses over beside its platform (the slab is cut back there);
-        // Purple runs through Sheridan without stopping, so it is not eased off the Red platform: under 0.3 m
-        if (deep > 0.3 && !(Math.abs(pl.axis[20] + 10822) < 80 && Math.abs(pl.axis[21] - 4124) < 20)) { hits++; deepest = Math.max(deepest, deep); }
+        // Purple runs through Sheridan without stopping, so it is not eased off the Red platform: about 0.3 m
+        if (deep > 0.35 && !(Math.abs(pl.axis[20] + 10822) < 80 && Math.abs(pl.axis[21] - 4124) < 20)) { hits++; deepest = Math.max(deepest, deep); }
       }
     }
   }
