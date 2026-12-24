@@ -13,7 +13,7 @@ Ctrl+W in fullscreen still needs a hand check in Chrome or Edge.
 ## Now: clipping check (owner's request)
 | Piece | Owner | State |
 |---|---|---|
-| Camera, player, vehicles, parked cars at junction mouths | MOVE | started |
+| Camera, player, vehicles, parked cars at junction mouths | MOVE | done; fixing the helicopter against pitched roofs |
 | Static city: props in buildings or roads, flickering surfaces, collision matches what is drawn | WORLD | started |
 | People, traffic, buses, trains | LIFE | started |
 
