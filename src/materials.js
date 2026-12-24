@@ -127,7 +127,10 @@ export class FarShadow {
     if (matrixWorld) { m.matrixAutoUpdate = false; m.matrix.copy(matrixWorld); }
     m.visible = false;
     this.scene.add(m);
-    this.dirty = true;
+    // a map half drawn takes the newcomer too (the queue is drawn from its end): without it the tile's shadows
+    // would vanish when that map is shown, and come back one rebuild later
+    if (this._queue) this._queue.unshift(m);
+    else this.dirty = true;
     return m;
   }
 
@@ -332,7 +335,7 @@ const surface = Fn(() => {
     });
     col.assign(mix(wall, glass, win));
     const V = normalize(cameraPosition.sub(P));
-    const fres = pow(float(1).sub(max(dot(normalWorld, V), 0)), 5);
+    const fres = pow(float(1).sub(clamp(dot(normalWorld, V), 0, 1)), 5);
     refl.assign(F0.add(float(1).sub(F0).mul(fres).mul(0.7)).mul(win));
   }).ElseIf(st.greaterThan(18.5), () => { // parking lot: patched asphalt, stall lines; q runs along and across the rows
     const patch = fnoise(P.xz.mul(0.09), wx.mul(0.09)).mul(0.24).add(fnoise(P.xz.mul(3.1), wx.mul(3.1)).mul(0.18));
@@ -368,7 +371,7 @@ const surface = Fn(() => {
     });
     col.assign(mix(wall, glass, win));
     const V = normalize(cameraPosition.sub(P));
-    const fres = pow(float(1).sub(max(dot(normalWorld, V), 0)), 5);
+    const fres = pow(float(1).sub(clamp(dot(normalWorld, V), 0, 1)), 5);
     refl.assign(float(0.1).add(fres.mul(0.5)).mul(win));
   }).ElseIf(st.lessThan(0.5), () => { // plain: roof structures, trim, steel decks
     col.assign(base.mul(float(1).sub(pulse(P.y.div(3.5), 0, 0.05, fp.y.div(3.5)).mul(0.18))));
@@ -528,7 +531,7 @@ function waterMaterial(far) {
     const N = normalize(vec3(g.x.negate(), 1, g.y.negate())).toVar();
     const R = reflect(V.negate(), N).toVar();
     R.y.assign(abs(R.y));
-    const fres = float(0.04).add(pow(float(1).sub(max(dot(N, V), 0)), 4).mul(0.8));
+    const fres = float(0.04).add(pow(float(1).sub(clamp(dot(N, V), 0, 1)), 4).mul(0.8));
     const lit = far.lit(P.add(vec3(0, 0.4, 0))).toVar();
     const depth = mix(color(0x123a41), color(0x1d6468), vnoise(P.xz.mul(0.012)));
     const body = depth.mul(lit.mul(0.45).add(0.65));
