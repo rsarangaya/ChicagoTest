@@ -164,6 +164,28 @@ console.log(`floor+push ${fp.toFixed(1)} us, ray(60 m) ${((performance.now() - t
   ok(climbed === total, 'downtown stairs');
 }
 
+// ---- clipping: the checks of tools/audit_city.mjs on a few tiles of each kind
+{
+  const { auditTile } = await import('./audit_tile.mjs');
+  const stats = { count: {}, worst: {} };
+  for (const [tx, tz] of [[-1, 1], [0, -2], [-17, 10], [-10, -12], [-8, 0], [14, 50]]) {
+    const near = new Map();
+    for (const [rx, rz] of R.regionsFor(tx, tz)) { const r = await region(rx, rz); if (r) near.set(R.regionKey(rx, rz), r); }
+    const src = near.get(R.regionKey(tx >> 2, tz >> 2))?.tiles.get(`${tx}_${tz}`);
+    if (!src) continue;
+    W.AUDIT.list = [];
+    const out = R.tileJob(near, tx, tz, 0);
+    auditTile(src, out, W.AUDIT.list, stats);
+    W.AUDIT.list = null;
+  }
+  const n = (k) => stats.count[k] || 0;
+  ok(n('n trees') > 500 && n('n stoop') > 500, 'the sample has something to check');
+  for (const k of ['walk-through wall (drawn, no collision)', 'invisible wall (collision, not drawn)', 'tree trunk in building', 'tree canopy through facade',
+    'tree trunk without collision', 'lamp post without collision', 'signal post without collision', 'lamp in building', 'lamp through L deck', 'pole in road',
+    'stoop in road', 'stoop inside another building', 'post overlap lamp/tree', 'post overlap tree/tree']) ok(n(k) === 0, `clipping: ${k} ${n(k)}`);
+  ok(n('z-fight coplanar roofs') <= 2, `clipping: coplanar roofs ${n('z-fight coplanar roofs')}`);
+}
+
 // ---- streaming: tiles and road graph come and go around a moving point (the worker's jobs run here, in step)
 {
   const THREE = await import('three/webgpu');

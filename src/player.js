@@ -93,6 +93,9 @@ export function limitToWorld(game, pos, vel, rate = 1.5) {
   return why;
 }
 
+// bone and how far the drawn part reaches past it: feet, hands, head
+const LIMBS = [[P.footL, 0.24], [P.footR, 0.24], [P.foreArmL, 0.36], [P.foreArmR, 0.36], [P.head, 0.18], [P.shinL, 0.12], [P.shinR, 0.12]];
+
 export class Player {
   constructor(game) {
     this.game = game;
@@ -139,6 +142,7 @@ export class Player {
   _buildMesh() {
     const geo = personGeometry();
     const mat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.75 });
+    mat.alphaHash = true; // lets the camera dissolve the hero when it is pushed close (opacity 1 drops nothing)
     const mesh = new THREE.SkinnedMesh(geo, mat);
     const bones = PIVOTS.map(() => new THREE.Bone());
     bones.forEach((b, i) => {
@@ -911,6 +915,34 @@ export class Player {
     return id;
   }
 
+  // Legs in a slide and swinging arms reach past the collision circle: the drawn body gives way, not the movement.
+  _keepLimbsOut(dt) {
+    const col = this.game.col, o = this.limbOff ??= new THREE.Vector2(), q = this.limbTmp ??= new THREE.Vector3();
+    let x = 0, z = 0;
+    for (let i = 0; col && i < LIMBS.length; i++) {
+      const l = LIMBS[i];
+      q.setFromMatrixPosition(this.bones[l[0]].matrixWorld).multiply(this.mesh.scale).applyQuaternion(this.root.quaternion);
+      const d = Math.hypot(q.x, q.z), reach = d + l[1];
+      if (d < 0.05 || reach <= R) continue;
+      const hit = col.ray(this.pos.x, this.root.position.y + Math.max(0.06, q.y), this.pos.z, q.x / d, 0, q.z / d, reach);
+      if (hit >= reach) continue;
+      const push = Math.min(0.65, reach - hit);
+      if (Math.abs(q.x / d * push) > Math.abs(x)) x = -q.x / d * push;
+      if (Math.abs(q.z / d * push) > Math.abs(z)) z = -q.z / d * push;
+    }
+    const k = Math.exp(-12 * dt);
+    // at once when a wall asks for more or from the other side, gently back
+    o.x = Math.abs(x) > Math.abs(o.x) || x * o.x < 0 ? x : o.x * k + x * (1 - k);
+    o.y = Math.abs(z) > Math.abs(o.y) || z * o.y < 0 ? z : o.y * k + z * (1 - k);
+    // never so far that the body backs into what is behind it
+    const len = o.length();
+    if (col && len > 0.02) {
+      const hit = col.ray(this.pos.x, this.pos.y + 1, this.pos.z, o.x / len, 0, o.y / len, len + 0.2);
+      if (hit < len + 0.2) o.multiplyScalar(Math.max(0, hit - 0.2) / len);
+    }
+    this.root.position.x += o.x; this.root.position.z += o.y;
+  }
+
   _animate(dt) {
     if (dt <= 0) return;
     const v = this.v, s = this.speed, onFoot = this.mode === 'foot' && !this.sitting;
@@ -961,6 +993,18 @@ export class Player {
       bones[P.chest].rotation.x -= squash * 1.4;
       bones[P.upperArmL].rotation.z -= squash; bones[P.upperArmR].rotation.z += squash;
     }
+    // just after a step up the body is still drawn low and rising: bend the knees so the feet stay on the step
+    if (onFoot && this.grounded && this.stepOff < -0.03) {
+      const t = Math.acos(1 - Math.min(0.5, -this.stepOff) / 0.83);
+      for (let i = 0; i < 2; i++) {
+        bones[i ? P.thighR : P.thighL].rotation.x += t;
+        bones[i ? P.shinR : P.shinL].rotation.x -= t * 2;
+        bones[i ? P.footR : P.footL].rotation.x += t;
+      }
+    }
+
+    // the bones are outside the scene graph, so nothing else brings their matrices up to date
+    bones[0].updateMatrixWorld(true);
 
     const dashing = onFoot && this.state === 'dash';
     const m = this.mesh.scale;
@@ -971,6 +1015,7 @@ export class Player {
       this.root.visible = true;
       this.root.position.set(this.pos.x, this.pos.y + this.stepOff, this.pos.z);
       this.root.rotation.set(0, this.yaw, this.roll, 'YXZ');
+      if (onFoot && this.state !== 'mantle') this._keepLimbsOut(dt);
     }
   }
 }

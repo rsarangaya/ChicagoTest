@@ -21,7 +21,10 @@ const HAIR = [0x1d1512, 0x3a2617, 0x6b4423, 0xb58a4a, 0x8c8c8c, 0x7a2e1c, 0x1111
 const HIP = 0.95, FLOOR = 7.6;
 const STREET = 135;                                   // most people on the pavements around the player
 const FOOT = [0, 0, 1, 1, 0.75, 0.28, 0.16, 0.3];     // how busy a metre of pavement is, by road class
-const PER_METRE = 0.085;                              // people per weighted metre of street within 130 m
+const PER_METRE = 0.093;                              // people per weighted metre of street within 130 m
+const BODY = 0.48;                                    // how near two people's middles may come
+const poleKey = (x, z) => (Math.floor(x / 8) + 8192) * 16384 + Math.floor(z / 8) + 8192;
+const bucket = (ix, iz) => ((ix * 73856093) ^ (iz * 19349663)) & 511;
 
 /** A ~350 triangle person on body.js's skeleton. `limb` = (part, colour slot: skin, shirt, pants, hair, shoe). */
 export function crowdGeometry() {
@@ -176,7 +179,7 @@ export class People {
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
-        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0 });
+        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false });
       this.figures.hide(i);
     }
     const bench = boxes([
@@ -189,6 +192,9 @@ export class People {
     this.along = new Map();        // every cell an edge passes through, for finding the pavement nearby
     this.kept = new Map();         // edge -> what to take back out of those when its region goes
     this.walks = new Map();        // 64 m cell -> crosswalks with a kerb in it
+    this.poles = new Map();        // 8 m cell -> [x, z, radius, ...] of trees, lamps and signal poles
+    this.tilePoles = new Map();
+    this.head = new Int32Array(512); this.next = new Int32Array(CROWD); // who is where, 2 m squares, anew each frame
     this.tileWalks = new Map();
     this.fair = new WeakMap();      // edge object -> [left, right] side fit to walk
     this.E = [];                   // edge objects taken in, by id
@@ -199,6 +205,7 @@ export class People {
     game.city.on('region', ev => this._region(ev));
     game.city.on('tile', ev => this._tile(ev));
     this.jobs?.flush(); // what is loaded at start is taken in at once
+    this._off = { x: 0, z: 0 };
     this._p = new Vector3(); this._q = { x: 0, z: 0, nx: 0, nz: 0 }; this._dir = new Vector3(); this._v = new Vector3();
     this.seed = 991;
     this.last = null; this.frame = 0; this.platT = 0;
@@ -269,7 +276,120 @@ export class People {
   }
 
   /** The crosswalks a tile paints at its signalled intersections, with a kerb point at each end. */
-  _tile(ev) { this._queue(this._tileJob(ev.type, ev.key, ev.crossings)); }
+  _tile(ev) {
+    this._queue(this._tileJob(ev.type, ev.key, ev.crossings));
+    for (const [k, x] of this.tilePoles.get(ev.key) ?? []) {
+      const list = this.poles.get(k), i = list?.indexOf(x) ?? -1;
+      if (i >= 0) list.splice(i, 3);
+      if (list && !list.length) this.poles.delete(k);
+    }
+    this.tilePoles.delete(ev.key);
+    const t = ev.type === 'add' && this.game.city.tiles?.get(ev.key);
+    if (t?.props) this._queue(this._poleJob(ev.key, t, t.props));
+  }
+
+  *_poleJob(key, t, props) {
+    const mine = [];
+    this.tilePoles.set(key, mine);
+    for (const kind of ['trees', 'lamps', 'signals']) {
+      const m = props[kind]?.m;
+      for (let i = 0; m && i < m.length; i += 16) {
+        if ((i & 2047) === 0 && i) { yield; if (this.tilePoles.get(key) !== mine) return; }
+        const x = m[i + 12] + t.x0, z = m[i + 14] + t.z0, k = poleKey(x, z);
+        let list = this.poles.get(k);
+        if (!list) this.poles.set(k, list = []);
+        list.push(x, z, kind === 'trees' ? 0.2 : 0.12); mine.push([k, x]);
+      }
+    }
+  }
+
+  /** How far and which way person p, standing at (x, z), has to move to be out of everything: into this._off. */
+  _clearOf(p, x, z) {
+    const out = this._off;
+    out.x = out.z = 0;
+    const ix = Math.floor(x / 2), iz = Math.floor(z / 2);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (let j = this.head[bucket(ix + a, iz + b)]; j >= 0; j = this.next[j]) {
+        const o = this.list[j];
+        if (o === p || Math.abs(o.y - p.y) > 1.5) continue;
+        let dx = x - (o.x + o.ox), dz = z - (o.z + o.oz), reach = BODY, share = 0.6;
+        if (o.state === 'sit') { // a bench, long across the way the sitter faces
+          const ux = Math.cos(o.yaw), uz = -Math.sin(o.yaw), t = Math.max(-0.75, Math.min(0.75, dx * ux + dz * uz));
+          dx -= ux * t; dz -= uz * t; reach = 0.55; share = 1;
+        }
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= reach * reach) continue;
+        let d = Math.sqrt(d2);
+        if (d < 0.01) { dx = Math.cos(p.i * 2.4); dz = Math.sin(p.i * 2.4); d = 1; }
+        const push = (reach - Math.sqrt(d2)) * share / d;
+        // a little to the side as well, the same way round for both, so two meeting head on slip past
+        out.x += (dx - dz * 0.5) * push; out.z += (dz + dx * 0.5) * push;
+      }
+    }
+    if (p.y > 2) return out;
+    for (let kx = Math.floor((x - 0.6) / 8), kx1 = Math.floor((x + 0.6) / 8); kx <= kx1; kx++)
+    for (let kz = Math.floor((z - 0.6) / 8), kz1 = Math.floor((z + 0.6) / 8); kz <= kz1; kz++) {
+      const list = this.poles.get((kx + 8192) * 16384 + kz + 8192);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i += 3) {
+        const dx = x - list[i], dz = z - list[i + 1], reach = list[i + 2] + 0.27, d2 = dx * dx + dz * dz;
+        if (d2 >= reach * reach || d2 < 1e-6) continue;
+        const d = Math.sqrt(d2), push = (reach - d) / d;
+        out.x += (dx - dz * 0.6) * push; out.z += (dz + dx * 0.6) * push;
+      }
+    }
+    const tr = this.game.traffic;
+    if (tr?.hash) {
+      const h = tr.hash, cs = h.cell;
+      for (let cx = Math.floor((x - 7) / cs), x1 = Math.floor((x + 7) / cs); cx <= x1; cx++)
+        for (let cz = Math.floor((z - 7) / cs), z1 = Math.floor((z + 7) / cs); cz <= z1; cz++)
+          for (let id = h.head[h.key(cx, cz)]; id >= 0; id = h.next[id]) {
+            const c = tr._ent(id), w = (c.type === 1 ? 1.3 : 0.93) + 0.26;
+            const along = (x - c.x) * c.hx + (z - c.z) * c.hz, right = (z - c.z) * c.hx - (x - c.x) * c.hz;
+            const inA = c.half + 0.26 - Math.abs(along), inR = w - Math.abs(right);
+            if (inA <= 0 || inR <= 0) continue;
+            // out by the nearer face
+            if (inR < inA) { const s = right < 0 ? -inR : inR; out.x -= c.hz * s; out.z += c.hx * s; }
+            else { const s = along < 0 ? -inA : inA; out.x += c.hx * s; out.z += c.hz * s; }
+          }
+    }
+    const P = this.game.player;
+    if (P?.mode === 'foot' && Math.abs(P.pos.y - p.y) < 1.5) {
+      const dx = x - P.pos.x, dz = z - P.pos.z, d = Math.hypot(dx, dz);
+      if (d < 0.6 && d > 1e-3) { out.x += dx / d * (0.6 - d); out.z += dz / d * (0.6 - d); }
+    }
+    return out;
+  }
+
+  /** Whoever would be inside someone or something is drawn (and stays) a step aside until the way is clear. */
+  _avoid(dt, p) {
+    if (p.state === 'ride' || p.state === 'knocked' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
+    if (p.ox || p.oz) {
+      const ease = Math.exp(-0.9 * dt);
+      p.ox *= ease; p.oz *= ease;
+      if (Math.abs(p.ox) + Math.abs(p.oz) < 0.01) p.ox = p.oz = 0;
+    }
+    const push = this._clearOf(p, p.x + p.ox, p.z + p.oz), l = Math.hypot(push.x, push.z);
+    if (l > 0) {
+      const k = Math.min(1, (0.02 + 3.5 * dt) / l);
+      p.ox += push.x * k; p.oz += push.z * k;
+      const far = Math.hypot(p.ox, p.oz);
+      if (far > 1.6) { p.ox *= 1.6 / far; p.oz *= 1.6 / far; }
+    }
+    if (p.plat) { // never towards the platform edge
+      const nx = -p.plat.dirz, nz = p.plat.dirx, in_ = p.ox * nx + p.oz * nz;
+      if (in_ < -0.1) { p.ox -= nx * (in_ + 0.1); p.oz -= nz * (in_ + 0.1); }
+    }
+    const col = this.game.col;
+    if (col && (p.walled || p.ox || p.oz || ((this.frame + p.i) & 15) === 0)) {
+      const x = p.x + p.ox, z = p.z + p.oz, v = this._v;
+      v.set(x, p.y, z);
+      p.walled = col.push(v, 0.2, p.y + 0.5, p.y + 1.5);
+      if (p.walled) { p.ox += v.x - x; p.oz += v.z - z; }
+      // and never off the kerb to make room
+      else if ((p.ox || p.oz) && p.y < 2 && !p.crossing && !p.hurry && !this._paved(x, z) && this._paved(p.x, p.z)) { p.ox *= 0.5; p.oz *= 0.5; }
+    }
+  }
 
   *_tileJob(type, tile, crossings) {
     for (const w of this.tileWalks.get(tile) ?? []) {
@@ -449,6 +569,7 @@ export class People {
   }
 
   _reset(p, state) {
+    p.ox = p.oz = 0; p.walled = false;
     p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null;
     p.phase = this.rand() * 6.28;
     this._dress(p);
@@ -846,7 +967,7 @@ export class People {
       this.filling = 900;
       this._queue(this._fillJob());
     }
-    if (!this.filling) this._spawn(4, false);
+    if (!this.filling) this._spawn(6, false);
     this._stations(dt, fx, fz);
     const f = this.figures;
     for (let i = 0; i < CROWD; i++) {
@@ -855,9 +976,21 @@ export class People {
       if (((this.frame + i) & 31) === 0 && Math.hypot(p.x - fx, p.z - fz) > (p.state === 'ride' ? 220 : 160)) { this.remove(p); continue; }
       if (p.state !== 'ride' && ((this.frame + i) & 1) === 0) this._danger(p);
       this._step(p, dt);
+    }
+    const head = this.head, next = this.next;
+    head.fill(-1);
+    for (let i = 0; i < CROWD; i++) {
+      const p = this.list[i];
+      if (!p.state || p.state === 'ride') continue;
+      const b = bucket(Math.floor((p.x + p.ox) / 2), Math.floor((p.z + p.oz) / 2));
+      next[i] = head[b]; head[b] = i;
+    }
+    for (let i = 0; i < CROWD; i++) {
+      const p = this.list[i];
       if (!p.state) continue;
-      f.set(i, p.x, p.y - (p.pose === POSE.sit ? (HIP - 0.5) * p.size : 0) + (p.amp > 0.1 && !p.lie ? Math.abs(Math.cos(p.phase)) * 0.045 * p.amp : 0),
-        p.z, p.yaw, p.phase, p.amp, p.pose, p.lie);
+      this._avoid(dt, p);
+      f.set(i, p.x + p.ox, p.y - (p.pose === POSE.sit ? (HIP - 0.5) * p.size : 0) + (p.amp > 0.1 && !p.lie ? Math.abs(Math.cos(p.phase)) * 0.045 * p.amp : 0),
+        p.z + p.oz, p.yaw, p.phase, p.amp, p.pose, p.lie);
     }
     f.flush();
     this.npc.update(dt);

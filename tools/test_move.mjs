@@ -450,7 +450,7 @@ for (const mode of ['foot', 'car', 'heli']) {
   const g = world([]), p = g.player, V = g.vehicles;
   mockCity(g, { regions: [[0, 0], [1, 0], [2, 0], [-1, 0], [0, -1], [-1, -1]] });
   const edges = [];
-  for (let x = -600; x < 4000; x += 60) edges.push({ a: 0, b: 1, cls: 5, w: 10, pts: Float32Array.of(x, 40, x + 50, 40), len: 50 });
+  for (let x = -600; x < 4000; x += 60) edges.push({ a: 0, b: 1, cls: 5, w: 12, pts: Float32Array.of(x, 40, x + 50, 40), len: 50 });
   g.city.graph = { edges };
   g.col.floor = (x, z, y) => (y >= 0 ? 0 : -Infinity);
   V.auto = true;
@@ -563,5 +563,65 @@ for (const fps of [30, 60, 144]) {
   // keyboard.lock() with no list: every key, Escape included
   check('Ctrl+W guard', !idle && ask() && locked.join() === '0');
 }
+/* ---- clipping (the full audit on the real regions is tools/audit_clip.mjs) */
+{
+  const wall = { x0: -20, x1: 20, z0: -6, z1: -5, y0: 0, y1: 20 };
+  const g = world([wall]), p = g.player, c = g.camera;
+  const bone = () => p.bones[11].matrixWorld.elements[14];
+  p.teleport(0, 0);
+  run(g, 60, 0.3, null);
+  const still = bone();
+  run(g, 60, 0.4, () => { g.input.moveY = 1; });
+  check('the hero\'s limbs really move', Math.abs(bone() - still) > 0.05, `foot ${still.toFixed(2)} -> ${bone().toFixed(2)}`);
+
+  // slide into the wall: no drawn foot may end up behind its face (z = -5)
+  p.teleport(0, 0); g.cam.yaw = 0;
+  let deepest = 0;
+  const v = new THREE.Vector3(), count = p.mesh.geometry.attributes.position.count;
+  run(g, 60, 1.6, (t, g2, i) => { g.input.moveY = 1; if (i === 35) g.input.press('KeyC'); }, () => {
+    p.root.updateMatrixWorld(true); p.mesh.skeleton.update();
+    for (let k = 0; k < count; k += 7) deepest = Math.max(deepest, -5 - p.mesh.getVertexPosition(k, v).applyMatrix4(p.mesh.matrixWorld).z);
+  });
+  check('sliding legs stay out of the wall', deepest < 0.12, `${deepest.toFixed(2)} m`);
+
+  // the camera beside and against the wall, turning fast
+  let cut = 0, hidden = 0;
+  p.teleport(0, -4.6);
+  run(g, 60, 3, (t) => { g.cam.yaw = t * 6; g.cam.pitch = -0.2; }, () => {
+    c.updateMatrixWorld(true);
+    const hh = c.near * Math.tan(c.fov * Math.PI / 360), hw = hh * c.aspect;
+    for (let k = 0; k < 4; k++) if (v.set(k & 1 ? hw : -hw, k & 2 ? hh : -hh, -c.near).applyMatrix4(c.matrixWorld).z < -5) cut++;
+    if (p.mesh.material.opacity < 1) hidden++;
+  });
+  check('the near plane stays out of walls while turning', cut === 0, `${cut} corners behind`);
+  check('a camera pushed close fades the hero', hidden > 0, `${hidden} frames`);
+
+  // a helicopter flown at full speed into a wall or a pitched roof stops with its blades outside, and stays steady
+  g.input.held.clear();
+  const V = g.vehicles, heli = V.spawn('heli', 0, 40, 0);
+  p.teleport(0, 40);
+  V.enter(heli);
+  run(g, 60, 8, (t) => { g.input.moveY = t > 1 ? 1 : 0; if (t < 0.6) g.input.held.add('Space'); else g.input.held.delete('Space'); });
+  const z = heli.p.z;
+  run(g, 60, 1, () => { g.input.moveY = 1; });
+  check('rotor keeps off walls at full speed', heli.p.z - 4.7 > -5.05 && heli.p.z < 2, `middle at z ${heli.p.z.toFixed(2)}`);
+  check('and does not jitter against it', Math.abs(heli.p.z - z) < 0.05);
+  run(g, 60, 1.5, () => { g.input.moveY = -1; });
+  check('and can back away', heli.p.z > z + 3, `z ${heli.p.z.toFixed(2)}`);
+  g.input.moveY = 0;
+}
+{
+  // kerbside parking: clear of both ends of the road and inside the kerbs
+  const g = world([]), V = g.vehicles;
+  mockCity(g, { regions: [[0, 0], [-1, 0], [0, -1], [-1, -1]] });
+  g.city.graph = { edges: [{ a: 0, b: 1, cls: 4, w: 13.2, oneway: true, len: 60, pts: Float32Array.of(20, 30, 80, 30) }, { a: 2, b: 3, cls: 4, w: 9, len: 60, pts: Float32Array.of(20, -30, 80, -30) }] };
+  g.col.floor = (x, z, y) => (y >= 0 ? 0 : -Infinity);
+  g.player.teleport(0, 0);
+  for (let i = 0; i < 4; i++) V._parkCars();
+  const cars = V.list.filter((v) => v.type === 'car');
+  const ok = cars.every((v) => v.pos.x > 20 + 12 && v.pos.x < 80 - 12 && Math.abs(v.pos.z - 30) + 0.93 < 6.6);
+  check('cars park mid-block at the kerb, and not where they would block a lane', cars.length === 1 && ok, cars.map((v) => `${v.pos.x.toFixed(1)},${v.pos.z.toFixed(1)}`).join(' '));
+}
+
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);
