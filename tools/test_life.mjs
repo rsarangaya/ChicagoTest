@@ -1,7 +1,9 @@
 // Headless checks for the LIFE systems on the real map: node tools/test_life.mjs
+// The world is streamed with the game's own graph stitching (City) and tile jobs (regions.js).
 import fs from 'node:fs';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { Vector3, Scene, PerspectiveCamera } from 'three/webgpu';
-import { decode, meshTile, unpackCity } from '../src/city.worker.js';
+import { openSource, regionJob, tileJob, regionsFor, REGION, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { City } from '../src/city.js';
 import { Traffic, CARS } from '../src/traffic.js';
@@ -12,13 +14,102 @@ import { Train, FLOOR, DOOR_V, HALF_W, CARS_PER } from '../src/train.js';
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
 
-const map = decode(await unpackCity(fs.readFileSync(new URL('../public/city.json', import.meta.url), 'utf8')));
-const col = new Collision();
-for (const t of map.tiles) col.addTile(meshTile(t, map).col);
+// the sources fetch from the page; here the page is public/ on disk
+const realFetch = globalThis.fetch;
+globalThis.fetch = async url => {
+  if (!String(url).startsWith('file:')) return realFetch(url);
+  const path = fileURLToPath(url);
+  return fs.existsSync(path) ? new Response(fs.readFileSync(path)) : new Response('', { status: 404 });
+};
+const base = pathToFileURL(new URL('../public/', import.meta.url).pathname).href;
 
-export function makeGame() {
-  const game = { scene: new Scene(), camera: new PerspectiveCamera(), col, time: 0, dt: 0, paused: false, vehicles: { list: [] } };
-  game.city = { graph: map.graph, loop: map.loop, _offset: null, game, signal: City.prototype.signal };
+/** The game's road graph and event plumbing without its renderer. */
+class Stream {
+  constructor(source) {
+    this.source = source;
+    this.col = new Collision();
+    const c = this.city = Object.create(City.prototype), N = 32768;
+    Object.assign(c, {
+      tiles: new Map(), regions: new Map(), lLines: [], _nodeKeys: new Map(), _nodeKey: new Float64Array(N), _refs: new Uint8Array(N),
+      _freeNodes: [], _nodeTop: 0, _freeEdges: [], _listeners: { region: new Set(), tile: new Set() }, _wantRegions: { has: () => true },
+      _has: { has: k => source.has(...k.split('_').map(Number)) }, bounds: source.bounds,
+      graph: {
+        nx: new Float32Array(N).fill(1e9), nz: new Float32Array(N).fill(1e9), sig: new Uint8Array(N), offset: new Float32Array(N),
+        owner: new Int32Array(N).fill(-1), out: Array.from({ length: N }, () => []), edges: [],
+        nodeGen: new Uint32Array(N), edgeGen: new Uint32Array(N * 2), version: 0,
+      },
+    });
+    this.data = new Map();
+    this.added = this.removed = 0;
+  }
+
+  async _data(rx, rz) {
+    const key = `${rx}_${rz}`;
+    if (!this.data.has(key)) this.data.set(key, await this.source.get(rx, rz));
+    return this.data.get(key);
+  }
+
+  /** Loads and unloads around (x, z) like the game does; `limit` new tiles at most. */
+  async move(x, z, full = 550, graph = 1100, limit = 1e9) {
+    const c = this.city, box = (x0, z0, size) => Math.hypot(Math.max(x0 - x, 0, x - x0 - size), Math.max(z0 - z, 0, z - z0 - size));
+    for (let rz = Math.floor((z - graph) / REGION); rz * REGION <= z + graph; rz++) {
+      for (let rx = Math.floor((x - graph) / REGION); rx * REGION <= x + graph; rx++) {
+        const key = `${rx}_${rz}`;
+        if (c.regions.has(key) || box(rx * REGION, rz * REGION, REGION) > graph || !this.source.has(rx, rz)) continue;
+        c._addRegion(key, regionJob(await this._data(rx, rz)));
+        this.added++;
+      }
+    }
+    const want = [];
+    for (let tz = Math.floor((z - full) / TILE); tz * TILE <= z + full; tz++) {
+      for (let tx = Math.floor((x - full) / TILE); tx * TILE <= x + full; tx++) {
+        const d = box(tx * TILE, tz * TILE, TILE);
+        if (d <= full && !c.tiles.has(`${tx}_${tz}`) && this.source.has(tx >> 2, tz >> 2)) want.push([d, tx, tz]);
+      }
+    }
+    want.sort((a, b) => a[0] - b[0]);
+    for (const [, tx, tz] of want.slice(0, limit)) await this.tile(tx, tz);
+    for (const t of [...c.tiles.values()]) {
+      if (box(t.x0, t.z0, TILE) <= full + 300) continue;
+      c._emit('tile', c._tileEvent('remove', t));
+      this.col.removeTile(t.col);
+      c.tiles.delete(t.key);
+    }
+    for (const r of [...c.regions.values()]) {
+      if (box(r.x0, r.z0, REGION) <= graph + 800) continue;
+      c._removeRegion(r);
+      this.data.delete(r.key);
+      this.removed++;
+    }
+  }
+
+  async tile(tx, tz) {
+    const c = this.city, near = new Map();
+    for (const [rx, rz] of regionsFor(tx, tz)) if (this.source.has(rx, rz)) near.set(`${rx}_${rz}`, await this._data(rx, rz));
+    const d = tileJob(near, tx, tz, 0), key = `${tx}_${tz}`;
+    const t = { key, tx, tz, lod: 0, x0: tx * TILE, z0: tz * TILE, x1: (tx + 1) * TILE, z1: (tz + 1) * TILE, col: d.col, crossings: d.crossings };
+    this.col.addTile(d.col);
+    c.tiles.set(key, t);
+    c._emit('tile', c._tileEvent('add', t));
+  }
+}
+
+// downtown, all of it, for the checks that are not about streaming
+const source = await openSource(base, '');
+const downtown = new Stream(source);
+{
+  const t0 = performance.now();
+  for (let rz = -2; rz <= 1; rz++) for (let rx = -1; rx <= 0; rx++) if (source.has(rx, rz)) downtown.city._addRegion(`${rx}_${rz}`, regionJob(await downtown._data(rx, rz)));
+  for (let tz = -5; tz <= 4; tz++) for (let tx = -4; tx <= 3; tx++) if (source.has(tx >> 2, tz >> 2)) await downtown.tile(tx, tz);
+  console.log(`     downtown: ${downtown.city.regions.size} regions, ${downtown.city.tiles.size} tiles in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+}
+const col = downtown.col;
+const crossings = () => [...downtown.city.tiles.values()].flatMap(t => t.crossings);
+
+export function makeGame(world = downtown) {
+  const game = { scene: new Scene(), camera: new PerspectiveCamera(), col: world.col, city: world.city, time: 0, dt: 0, paused: false, vehicles: { list: [] } };
+  world.city.game = game;
+  world.city._listeners.region.clear(); world.city._listeners.tile.clear();
   game.player = { pos: new Vector3(120, 0.12, 60), vel: new Vector3(), yaw: 0, mode: 'foot', stamina: 3, hits: 0, hitBy() { this.hits++; } };
   game.player.focus = game.player.pos;
   game.camera.position.set(120, 4, 70);
@@ -28,8 +119,7 @@ export function makeGame() {
 // ---------------------------------------------------------------- traffic
 function traffic() {
   console.log('--- traffic, 5 minutes ---');
-  const game = makeGame(), tr = new Traffic(game), dt = 1 / 30;
-  game.city._offset = tr.roads.offsets;
+  const game = makeGame(), tr = new Traffic(game), dt = 1 / 30, G = game.city.graph, paint = crossings();
   let inBox = 0, ran = 0, atLine = 0, onPaint = 0, rest = 0;
   const spots = [[120, 60], [-450, 600], [-200, 1100]];
   game.player.pos.y = 30; // out of the road, so nothing waits for the player
@@ -46,18 +136,17 @@ function traffic() {
     // stopping at signals: never past the painted line, never on an edge inside a junction
     if (f % 15 === 0) for (const c of tr.cars) {
       if (!c.active || c.knocked || c.v > 0.05) continue;
-      const e = map.graph.edges[c.d >> 1], R = tr.roads;
-      if (!c.conn && c.blocker === -1 && R.owner[e.a] >= 0 && R.owner[e.a] === R.owner[e.b]) inBox++;
+      const e = G.edges[c.d >> 1];
+      if (!c.conn && c.blocker === -1 && G.owner[e.a] >= 0 && G.owner[e.a] === G.owner[e.b]) inBox++;
       if (c.atLight) { const d = tr._toLine(c); atLine++; if (d < -1.6) ran++; }
     }
     // at rest inside a junction or on its crosswalks, over every signalled crossing
     if (f % 30 === 0 && f > 900) for (const c of tr.cars) {
       if (!c.active || c.knocked || c.v > 0.1 || c.waited < 3) continue;
       rest++;
-      for (const s of tr.roads.crossings) {
-        const o = s.along(0, 0);
-        if (Math.abs(c.x - o[0]) > 40 || Math.abs(c.z - o[1]) > 40) continue;
-        const u = s.along(1, 0), v = s.along(0, 1), d = (c.x - o[0]) * (u[0] - o[0]) + (c.z - o[1]) * (u[1] - o[1]), l = (c.x - o[0]) * (v[0] - o[0]) + (c.z - o[1]) * (v[1] - o[1]);
+      for (const s of paint) {
+        if (Math.abs(c.x - s.x) > 40 || Math.abs(c.z - s.z) > 40) continue;
+        const d = (c.x - s.x) * s.dx + (c.z - s.z) * s.dz, l = (c.x - s.x) * -s.dz + (c.z - s.z) * s.dx;
         if (l > s.lo && l < s.hi && d > 0 && d < s.D + 2.8 + c.half - 0.6) { onPaint++; break; }
       }
     }
@@ -69,7 +158,7 @@ function traffic() {
       if (f > 900) { speedSum += c.v; speedN++; }
       const k = c.waited > 45 ? 1 : 0; stoppedLong += k;
       if (!c.conn && !c.knocked) {
-        const e = map.graph.edges[c.d >> 1], p = e.pts;
+        const e = G.edges[c.d >> 1], p = e.pts;
         let d = 1e9;
         for (let i = 0; i + 2 < p.length; i += 2) {
           const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l2 = dx * dx + dz * dz || 1;
@@ -203,7 +292,6 @@ function crowd() {
     exit() { this.current = null; P.vehicle = null; P.mode = 'foot'; },
   };
   game.traffic = new Traffic(game);
-  game.city._offset = game.traffic.roads.offsets;
   game.people = new People(game);
   game.train = new Train(game);
   game.missions = new Missions(game);
@@ -243,7 +331,7 @@ function crowd() {
     if (Math.abs((p.x - a[0]) * dz - (p.z - a[1]) * dx) / Math.hypot(dx, dz) > 1.5) off++;
   }
   check(game.people.walks.size > 20 && off === 0, 'pedestrians cross on the painted crosswalks', `${over} crossing now, ${off} off the paint`);
-  const M = game.missions, G = map.graph, problems = [];
+  const M = game.missions, G = game.city.graph, problems = [];
   for (const m of M.list) for (const p of [m.start, ...m.points]) {
     M._snap(p);
     if (p.t === 'boat' && col.floor(p.x, p.z, 1000) !== -Infinity) problems.push(`${m.id} boat point on land`);
@@ -282,8 +370,107 @@ function crowd() {
   check(M.active === 0, 'the character hands out the mission');
 }
 
+// ---------------------------------------------------------------- streaming
+async function streaming() {
+  console.log('--- streaming: 10 minutes across the city, driving and flying ---');
+  const full = !source.mock; // the whole city's region files, else downtown repeated
+  const world = new Stream(full ? source : await openSource(base, 'repeat'));
+  const route = [[120, 60], [120, 2400], [-2400, 2600], [-2400, 5200], [-9000, 5200], [-9000, -5000], [-2000, -7000], [120, 60]];
+  const dt = 1 / 20, frames = 10 * 60 * 20, drive = 4 * 60 * 20; // drive the first four minutes, then fly
+  await world.move(120, 60);
+  const game = makeGame(world), P = game.player;
+  game.traffic = new Traffic(game);
+  game.people = new People(game);
+  game.train = new Train(game);
+  game.missions = new Missions(game);
+  const tr = game.traffic, people = game.people, G = game.city.graph;
+
+  // nothing may vanish in front of the camera, or appear on ground that is not in
+  let seenGone = 0, seenPeople = 0, unready = 0, look = { x: 0, z: 1 }, streaming = false;
+  const inView = o => { const dx = o.x - P.pos.x, dz = o.z - P.pos.z, d = Math.hypot(dx, dz); return d < 150 && dx * look.x + dz * look.z > 0.5 * d; };
+  const free = tr.free.bind(tr);
+  tr.free = (c, i) => { if (!streaming && c.active && i < CARS && inView(c)) seenGone++; free(c, i); };
+  const place = tr.place.bind(tr);
+  tr.place = (c, d, lane, s) => { place(c, d, lane, s); if (!c.line && !game.city.ready(c.x, c.z)) unready++; };
+  const gone = people.remove.bind(people);
+  people.remove = p => { if (!streaming && p.state && p.state !== 'ride' && p.state !== 'leave' && inView(p)) seenPeople++; gone(p); };
+
+  let at = 1, x = 120, z = 60, bad = 0, stale = 0, overlaps = 0, worstOverlap = 0, stuck = 0, samples = 0, ms = 0, worst = 0, cars = 0, walkers = 0, parked = 0, driven = 0, built = false, slept = false;
+  const regionsSeen = new Set(), peak = { paths: 0, cells: 0, kept: 0, nodes: 0, marks: 0, slots: 0 };
+  for (let f = 0; f < frames; f++) {
+    const flying = f >= drive, speed = flying ? 70 : 18;
+    const [tx, tz] = route[at], d = Math.hypot(tx - x, tz - z);
+    if (d < speed * dt) { at = (at + 1) % route.length; }
+    else { look = { x: (tx - x) / d, z: (tz - z) / d }; x += look.x * speed * dt; z += look.z * speed * dt; }
+    P.pos.set(x, flying ? 120 : 30, z); // out of the road, so nothing waits for the player
+    game.camera.position.set(x - look.x * 10, P.pos.y + 6, z - look.z * 10);
+    game.camera.lookAt(x + look.x * 40, P.pos.y, z + look.z * 40);
+    game.camera.updateMatrixWorld();
+    if (f % 10 === 0) { streaming = true; await world.move(x, z, 550, 1100, 2); streaming = false; }
+    for (const key of game.city.regions.keys()) regionsSeen.add(key);
+    game.time += dt;
+    const t0 = performance.now();
+    tr.update(dt);
+    people.update(dt);
+    game.train.update(dt);
+    const el = performance.now() - t0;
+    game.missions.update(dt);
+    if (f > 100) { ms += el; worst = Math.max(worst, el); }
+    if (f % 40) continue;
+    const live = tr.cars.filter(c => c.active);
+    samples++;
+    if (!flying) { driven++; cars += live.filter(c => !c.line).length; walkers += people.list.filter(p => p.state).length; parked += tr.parked.n; }
+    if (tr.buses.routes.every(r => r.edges)) built = true;
+    if (built && tr.buses.routes.some(r => !r.live)) slept = true;
+    for (const c of live) {
+      if (![c.x, c.z, c.v, c.hx, c.hz].every(Number.isFinite)) bad++;
+      if (!G.edges[c.d >> 1] || (c.next >= 0 && !G.edges[c.next >> 1])) stale++;
+      if (c.waited > 60 && !c.atLight && Math.hypot(c.x - x, c.z - z) < 200) stuck++;
+    }
+    let ov = 0;
+    for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) if (Math.hypot(live[i].x - live[j].x, live[i].z - live[j].z) < 1.5) ov++;
+    overlaps += ov; worstOverlap = Math.max(worstOverlap, ov);
+    for (const p of people.list) {
+      if (!p.state) continue;
+      if (![p.x, p.y, p.z, p.yaw].every(Number.isFinite)) bad++;
+      if (p.e >= 0 && (p.state === 'walk' || p.state === 'chat') && !G.edges[p.e]) stale++;
+    }
+    for (const k of tr.paths.keys()) if (!G.edges[Math.floor(k / 4)]) stale++;
+    for (const cell of tr.cells.values()) for (const i of cell.list) if (!G.edges[i]) stale++;
+    for (const i of people.kept.keys()) if (!G.edges[i]) stale++;
+    for (const r of tr.buses.routes) if (r.live && r.edges.some(e => !G.edges[e >> 1])) stale++;
+    peak.paths = Math.max(peak.paths, tr.paths.size); peak.cells = Math.max(peak.cells, tr.cells.size); peak.kept = Math.max(peak.kept, people.kept.size);
+    peak.nodes = Math.max(peak.nodes, tr.nodeAt.size); peak.marks = Math.max(peak.marks, tr.marks.size); peak.slots = Math.max(peak.slots, tr.parked.slots.size);
+  }
+  const live = G.edges.filter(Boolean).length, nodes = new Set(G.edges.filter(Boolean).flatMap(e => [e.a, e.b])).size;
+  check(world.added > 8 && world.removed > 4, 'regions come and go', `${regionsSeen.size} visited, ${world.added} added, ${world.removed} removed, ${full ? 'real city' : 'downtown repeated'}`);
+  check(bad === 0, 'no NaN');
+  check(stale === 0, 'nothing refers to a removed edge', `${stale}`);
+  check(tr.nodeAt.size === nodes && tr.edgeCell.size <= live && people.kept.size <= live && tr.parked.slots.size <= live && tr.paths.size <= live * 4,
+    'no leaks', `now ${live} edges: ${tr.paths.size} paths, ${people.kept.size} pavements, ${tr.parked.slots.size} kerbs, ${tr.nodeAt.size}/${nodes} nodes; peaks ${JSON.stringify(peak)}`);
+  check(stuck < samples * 0.5, 'no stuck cars', `${stuck} car samples standing over a minute near the player, of ${samples} samples`);
+  check(worstOverlap <= 6, 'no overlapping cars', `${overlaps} close pairs in ${samples} samples, worst ${worstOverlap}`);
+  check(seenGone === 0, 'no car vanishes in view', `${seenGone}`);
+  check(seenPeople <= 2, 'nobody vanishes in view', `${seenPeople}`);
+  check(unready === 0, 'cars appear only on ready ground', `${unready}`);
+  check(cars / driven > 40 && walkers / driven > 30, 'streets stay busy', `while driving: mean ${(cars / driven).toFixed(0)} cars, ${(walkers / driven).toFixed(0)} people, ${(parked / driven).toFixed(0)} parked`);
+  check(built && slept, 'bus routes are built, then sleep when their streets unload');
+  check(ms / (frames - 100) < 2, 'update time', `mean ${(ms / (frames - 100)).toFixed(2)} ms, max ${worst.toFixed(1)} ms`);
+
+  // back downtown in one jump: buses return to their routes, apart from one another
+  streaming = true;
+  P.pos.set(120, 30, 60);
+  await world.move(120, 60);
+  for (let f = 0; f < 400; f++) { game.time += dt; tr.update(dt); people.update(dt); }
+  const buses = tr.buses.agents.filter(c => c.active);
+  let together = 0;
+  for (let i = 0; i < buses.length; i++) for (let j = i + 1; j < buses.length; j++) if (Math.hypot(buses[i].x - buses[j].x, buses[i].z - buses[j].z) < 12) together++;
+  check(buses.length === tr.buses.count && together === 0, 'buses resume after being far away', `${buses.length}/${tr.buses.count} on the road, ${together} pairs on top of each other`);
+}
+
 traffic();
 cta();
 crowd();
+await streaming();
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;

@@ -1,7 +1,7 @@
 // Five timed missions: foot, taxi, river boat, helicopter and a mixed chain. Checkpoints are snapped to the real
 // map (road nodes, open water, walkable floors) when their tiles are loaded.
 import { Mesh, Group, CylinderGeometry, TorusGeometry, MeshBasicMaterial, AdditiveBlending, DoubleSide, Vector3 } from 'three/webgpu';
-import { yawOf } from './traffic.js';
+import { yawOf, ready } from './traffic.js';
 
 export const at = (lon, lat) => ({ x: (lon + 87.626) * 82873, z: (41.889 - lat) * 111080 });
 const P = (t, lon, lat, extra) => ({ t, ...at(lon, lat), ...extra });
@@ -128,14 +128,17 @@ export class Missions {
   }
   _snap(p) {
     const graph = this.game.city?.graph;
+    // unloaded ground reads as open water and empty road: leave the point alone until it is in
+    if (!ready(this.game, p.x, p.z)) return;
     if (p.t === 'car') {
       if (!graph || p.snapped) return;
-      let best = -1, bd = Infinity;
-      for (let n = 0; n < graph.nx.length; n++) {
+      let best = -1, bd = 150 * 150;
+      for (let n = 0; n < graph.out.length; n++) {
+        if (!graph.out[n]?.length) continue;
         const d = (graph.nx[n] - p.x) ** 2 + (graph.nz[n] - p.z) ** 2;
         if (d < bd && graph.out[n].some(o => graph.edges[o >> 1].cls >= 2 && graph.edges[o >> 1].cls <= 6)) { bd = d; best = n; }
       }
-      if (best >= 0) { p.x = graph.nx[best]; p.z = graph.nz[best]; p.y = 0; p.node = best; p.snapped = true; }
+      if (best >= 0) { p.x = graph.nx[best]; p.z = graph.nz[best]; p.y = 0; p.snapped = true; }
     } else if (p.t === 'boat') {
       p.y = -5;
       const open = (x, z) => this._isWater(x, z) && this._isWater(x + 8, z) && this._isWater(x - 8, z) && this._isWater(x, z + 8) && this._isWater(x, z - 8) ? -5 : null;
@@ -149,7 +152,7 @@ export class Missions {
   // put a mission start and its beam on real floor, once; its character stands relative to it
   settle(i) {
     const s = MISSIONS[i].start;
-    if (s.t !== 'foot' || s.final) return;
+    if (s.t !== 'foot' || s.final || !ready(this.game, s.x, s.z)) return;
     this._snap(s); s.final = true;
     this.markers[i].position.set(s.x, s.y, s.z);
   }
@@ -184,8 +187,14 @@ export class Missions {
       // face along the street towards the goal
       const g = game.city.graph;
       this._snap(p);
+      // the node under the point, looked up afresh: ids move as regions come and go
+      let node = -1, near = 25;
+      for (let n = 0; n < g.out.length; n++) {
+        const q = (g.nx[n] - p.x) ** 2 + (g.nz[n] - p.z) ** 2;
+        if (q < near && g.out[n]?.length) { near = q; node = n; }
+      }
       let best = -2;
-      for (const o of g.out[p.node] ?? []) {
+      for (const o of g.out[node] ?? []) {
         const e = g.edges[o >> 1], n = o & 1 ? e.a : e.b;
         const ex = g.nx[n] - p.x, ez = g.nz[n] - p.z, l = Math.hypot(ex, ez) || 1;
         const dot = (ex * (to.x - p.x) + ez * (to.z - p.z)) / l / (Math.hypot(to.x - p.x, to.z - p.z) || 1);
@@ -320,7 +329,7 @@ export class Missions {
 
     if ((this.snapT -= dt) <= 0) {
       this.snapT = 1;
-      if ((p.t === 'foot' || p.t === 'boat') && !p.final && Math.hypot(p.x - pos.x, p.z - pos.z) < 250) {
+      if ((p.t === 'foot' || p.t === 'boat') && !p.final && Math.hypot(p.x - pos.x, p.z - pos.z) < 250 && ready(game, p.x, p.z)) {
         this._place(this.ring, p); p.final = true;
         this.column.position.set(p.x, p.y, p.z);
       }

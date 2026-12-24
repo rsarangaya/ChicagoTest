@@ -6,7 +6,7 @@ import {
 } from 'three/webgpu';
 import { attribute, texture, uv, mix } from 'three/tsl';
 import { makeTextAtlas } from './signs.js';
-import { putMatrix, FORWARD, yawOf, addInteract } from './traffic.js';
+import { putMatrix, FORWARD, yawOf, addInteract, nodeKey } from './traffic.js';
 
 /** Merged geometry from coloured boxes: [cx,cy,cz, sx,sy,sz, hex]. */
 export function boxes(list) {
@@ -131,23 +131,15 @@ const ROUTES = [
   { name: '20 Madison', per: 3, dest: ['Austin', 'Columbus/Randolph'], far: x => -x, on: /Madison|Washington/,
     via: [at(-87.6255, 41.8820), at(-87.6335, 41.8821), at(-87.6335, 41.8832), at(-87.6255, 41.8833)] },
 ];
-const HALF = 6, DWELL = 9, BUS_PANELS = 24;
+const HALF = 6, DWELL = 9, BUS_PANELS = 24, SHELTERS = 96, ASLEEP = 6.5; // m/s a bus makes while its streets are unloaded
 
 export class Buses {
   constructor(game, traffic) {
     this.game = game; this.traffic = traffic;
-    this.routes = [];
-    for (const r of ROUTES) {
-      const edges = this._route(r.via, r.on);
-      if (!edges || edges.length < 4) continue;
-      const stops = this._stops(edges);
-      if (!stops.length) continue;
-      let turn = 0, best = -Infinity;
-      const g = traffic.graph;
-      edges.forEach((d, i) => { const n = traffic.endNode(d), v = r.far(g.nx[n], g.nz[n]); if (v > best) { best = v; turn = i; } });
-      this.routes.push({ name: r.name, dest: r.dest, turn, edges: Int32Array.from(edges), stops, per: r.per });
-    }
+    // a route is found over the streets the first time they are all loaded, and kept by position from then on
+    this.routes = ROUTES.map(r => ({ ...r, edges: null, stops: [], keys: null, cum: null, job: null, total: 0, turn: 0, live: false, prog: null, version: -1 }));
     this.count = this.routes.reduce((n, r) => n + r.per, 0);
+    this.shown = 0;
     this.riding = null;
     this.near = null;
     this.seat = { pos: new Vector3(), yaw: 0, interior: true };
@@ -158,8 +150,8 @@ export class Buses {
   _nearNode(x, z) {
     const g = this.traffic.graph;
     let best = -1, bd = Infinity;
-    for (let n = 0; n < g.nx.length; n++) {
-      if (!g.out[n].length) continue;
+    for (let n = 0; n < g.out.length; n++) {
+      if (!g.out[n]?.length) continue;
       const d = (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2;
       // only nodes on a real street, so routes can pass through
       if (d < bd && g.out[n].some(o => this.traffic.good[o] && g.edges[o >> 1].cls >= 2 && g.edges[o >> 1].cls <= 5)) { bd = d; best = n; }
@@ -168,21 +160,22 @@ export class Buses {
   }
 
   /** Dijkstra over directed edges (no U-turns) through the waypoints, closing back on the start. */
-  _route(via, on) {
+  *_route(via, on) {
     const T = this.traffic, g = T.graph;
     // keep to the route's own street(s); side streets only where a turn-around needs them
-    const city = this.game.city;
-    const off = !on || !city.streetAt ? () => 1 : e => { const m = (e.pts.length >> 2) << 1; return on.test(city.streetAt(e.pts[m], e.pts[m + 1]) ?? '') ? 1 : 4; };
+    const off = !on ? () => 1 : e => on.test(e.name ?? '') ? 1 : 4;
     const nodes = via.map(([x, z]) => this._nearNode(x, z)).filter(n => n >= 0);
     if (nodes.length < 2) return null;
     const first = g.out[nodes[0]].find(o => T.good[o]);
     if (first === undefined) return null;
     const route = [first];
-    const leg = goalTest => {
+    const leg = function* (goalTest) {
+      let popped = 0;
       const start = route[route.length - 1];
       const dist = new Map([[start, 0]]), prev = new Map(), heap = [[0, start]];
       while (heap.length) {
         const [d, u] = pop(heap);
+        if ((++popped & 255) === 0) yield;
         if (d > dist.get(u)) continue;
         if (goalTest(u, start)) {
           const path = [];
@@ -199,9 +192,9 @@ export class Buses {
       }
       return false;
     };
-    for (let i = 1; i < nodes.length; i++) if (!leg(u => T.endNode(u) === nodes[i])) return null;
+    for (let i = 1; i < nodes.length; i++) if (!(yield* leg(u => T.endNode(u) === nodes[i]))) return null;
     // close the cycle: arrive back onto the first edge
-    if (!leg((u, s) => u !== s && g.out[T.endNode(u)].includes(first) && (u >> 1) !== (first >> 1))) return null;
+    if (!(yield* leg((u, s) => u !== s && g.out[T.endNode(u)].includes(first) && (u >> 1) !== (first >> 1)))) return null;
     return route;
   }
 
@@ -213,8 +206,9 @@ export class Buses {
       since += P.len;
       if (since < 260 || P.len - P.t0 - P.t1 < 22) continue;
       // short of the stop line, never on a crosswalk or inside a junction
-      const line = T.stopLine(d), R = T.roads;
-      if (R.owner[T.startNode(d)] >= 0 && R.owner[T.startNode(d)] === R.owner[T.endNode(d)]) continue;
+      // (far from the player the crossing is not painted yet, so leave room for one anyway)
+      const owner = T.graph.owner, line = owner[T.endNode(d)] >= 0 ? Math.max(T.stopLine(d), T.trim[T.endNode(d)] + 9) : T.stopLine(d);
+      if (owner[T.startNode(d)] >= 0 && owner[T.startNode(d)] === owner[T.endNode(d)]) continue;
       const s = Math.min(P.len - P.t1 - HALF - 5, line < 0 ? Infinity : P.len - line - HALF - 3);
       if (s < P.t0 + HALF + 2) continue;
       const q = T.sample(P, s, { x: 0, z: 0, tx: 0, tz: 0 });
@@ -227,25 +221,138 @@ export class Buses {
 
   attach(cars, base) {
     this.cars = cars; this.base = base;
-    const T = this.traffic;
     this.agents = [];
     let k = base;
     for (const r of this.routes) {
       for (let j = 0; j < r.per; j++) {
         const c = cars[k++];
-        c.type = 1; c.half = HALF; c.route = r.edges; c.stops = r.stops; c.name = r.name; c.line = r; c.doors = 0;
-        const ri = Math.floor((j + 0.37) / r.per * r.edges.length);
-        c.ri = ri;
-        const d = r.edges[ri], lane = T.lanes(d) - 1, P = T.path(d, lane);
-        T.place(c, d, lane, P.len * 0.5);
-        c.ns = 0;
-        while (c.ns < r.stops.length && r.stops[c.ns].ri <= ri) c.ns++;
-        c.ns %= r.stops.length;
+        c.type = 1; c.half = HALF; c.name = r.name; c.line = r; c.doors = 0; c.ns = 0;
         c.slot = this.agents.length;
         this.agents.push(c);
       }
     }
     this._meshes();
+  }
+
+  /** The streets at every waypoint of the route are in the graph. */
+  _loaded(r) {
+    const g = this.traffic.graph;
+    return r.via.every(([x, z]) => { const n = this._nearNode(x, z); return n >= 0 && (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2 < 150 * 150; });
+  }
+
+  /** First time: find the way (a few ms each frame), its stops, and where on it each node lies. */
+  _build(r) {
+    const T = this.traffic, g = T.graph;
+    if (!r.job) {
+      if (r.version === T.version || !this._loaded(r)) { r.version = T.version; return false; }
+      r.version = T.version;
+      r.job = this._route(r.via, r.on);
+    }
+    const step = r.job.next();
+    if (!step.done) return false;
+    r.job = null;
+    const edges = step.value;
+    if (!edges || edges.length < 4 || edges.some(d => !g.edges[d >> 1])) return false;
+    r.edges = Int32Array.from(edges);
+    r.stops = this._stops(edges);
+    if (!r.stops.length) { r.edges = null; return false; }
+    r.keys = new Float64Array(edges.length * 3);
+    r.cum = new Float32Array(edges.length + 1);
+    let best = -Infinity;
+    edges.forEach((d, i) => {
+      const a = T.startNode(d), b = T.endNode(d), e = g.edges[d >> 1], v = r.far(g.nx[b], g.nz[b]);
+      r.keys[i * 3] = nodeKey(g.nx[a], g.nz[a]); r.keys[i * 3 + 1] = nodeKey(g.nx[b], g.nz[b]); r.keys[i * 3 + 2] = e.len;
+      r.cum[i + 1] = r.cum[i] + e.len;
+      if (v > best) { best = v; r.turn = i; }
+    });
+    r.total = r.cum[edges.length];
+    r.prog = Array.from({ length: r.per }, (_, j) => (j + 0.37) / r.per * r.total);
+    this._shelters(r);
+    return true;
+  }
+
+  /** Looks the stored way up again in the graph; false until all of it is loaded. */
+  _resolve(r) {
+    const T = this.traffic, g = T.graph;
+    for (let i = 0; i < r.edges.length; i++) {
+      const a = T.nodeAt.get(r.keys[i * 3]), b = T.nodeAt.get(r.keys[i * 3 + 1]);
+      if (a === undefined || b === undefined) return false;
+      let found = -1;
+      for (const o of g.out[a]) if (T.good[o] && T.endNode(o) === b && Math.abs(g.edges[o >> 1].len - r.keys[i * 3 + 2]) < 0.5) found = o;
+      if (found < 0) return false;
+      r.edges[i] = found;
+    }
+    return true;
+  }
+
+  /** Puts the route's buses on the road where they have got to. */
+  _wake(r) {
+    const T = this.traffic;
+    for (const c of this.agents) {
+      if (c.line !== r) continue;
+      const j = this.agents.filter(o => o.line === r).indexOf(c);
+      let ri = 0;
+      while (ri < r.edges.length - 1 && r.cum[ri + 1] <= r.prog[j]) ri++;
+      const d = r.edges[ri], lane = T.lanes(d) - 1, P = T.path(d, lane);
+      c.route = r.edges; c.stops = r.stops; c.ri = ri; c.dwell = 0; c.doors = 0;
+      T.place(c, d, lane, Math.max(P.t0, Math.min(P.len - P.t1, r.prog[j] - r.cum[ri])));
+      c.ns = 0;
+      while (c.ns < r.stops.length && (r.stops[c.ns].ri < ri || (r.stops[c.ns].ri === ri && r.stops[c.ns].s <= c.s))) c.ns++;
+      c.ns %= r.stops.length;
+    }
+    r.live = true;
+  }
+
+  /** Called while the edges `gone` are still readable: routes using them leave the road but keep time. */
+  drop(gone) {
+    for (const r of this.routes) {
+      r.job = null; // a search half done may hold edges that are going
+      if (!r.live || !r.edges.some(d => gone.has(d >> 1))) continue;
+      let j = 0;
+      for (const c of this.agents) {
+        if (c.line !== r) continue;
+        r.prog[j++] = (r.cum[c.ri] + Math.min(c.conn ? r.keys[c.ri * 3 + 2] : c.s, r.keys[c.ri * 3 + 2])) % r.total;
+        if (this.riding === c) this._off();
+        this.traffic.free(c, this.base + c.slot);
+        this._hide(c);
+      }
+      r.live = false;
+    }
+  }
+
+  _hide(c) {
+    const i = c.slot;
+    this.mesh.instanceMatrix.array.fill(0, i * 16, i * 16 + 16);
+    this.door.instanceMatrix.array.fill(0, i * 64, i * 64 + 64);
+    this.signs.hide(i * BUS_PANELS, BUS_PANELS);
+    this.mesh.instanceMatrix.needsUpdate = this.door.instanceMatrix.needsUpdate = true;
+    this.signs.dirty();
+    if (this.near === c) this.near = null;
+  }
+
+  // one route a frame at most: finding one is the dear part
+  _routes(dt) {
+    const T = this.traffic;
+    let worked = false;
+    for (const r of this.routes) {
+      if (r.live) continue;
+      if (r.prog) for (let j = 0; j < r.prog.length; j++) r.prog[j] = (r.prog[j] + ASLEEP * dt) % r.total;
+      if (worked || (!r.job && r.version === T.version)) continue;
+      worked = true;
+      if (!r.edges) { if (this._build(r)) this._wake(r); continue; }
+      r.version = T.version;
+      if (this._resolve(r)) this._wake(r);
+    }
+  }
+
+  _shelters(r) {
+    // shelter opens toward the street: model +x points to the curb side
+    for (const s of r.stops) {
+      if (this.shown >= SHELTERS) return;
+      const nx = s.hz, nz = -s.hx; // left of travel = toward the road
+      putMatrix(this.shelters.instanceMatrix.array, this.shown++, s.x, 0.12, s.z, -nz, nx);
+    }
+    this.shelters.instanceMatrix.needsUpdate = true;
   }
 
   _meshes() {
@@ -349,19 +456,12 @@ export class Buses {
     labels.push({ text: 'cta', fg: '#ffffff', bg: clear, w: 96, h: 64 }, { text: '———√—— electric bus ——√———', fg: '#ffffff', bg: clear, w: 1280, h: 80 });
     this.signs = signBoards(this.game.scene, labels, n * BUS_PANELS);
     this.door = instanced(this.game.scene, boxes([[0, 1.75, 0, 0.06, 2.25, 0.68, 0x1c232b], [0, 1.75, 0, 0.08, 2.1, 0.07, 0xb9c0c6]]), n * 4);
-    const stops = this.routes.flatMap(r => r.stops);
     const sh = boxes([
       [-0.55, 1.35, -1.6, 0.09, 2.5, 0.09, dark], [-0.55, 1.35, 1.6, 0.09, 2.5, 0.09, dark], [0.45, 1.35, -1.6, 0.09, 2.5, 0.09, dark], [0.45, 1.35, 1.6, 0.09, 2.5, 0.09, dark],
       [-0.05, 2.65, 0, 1.4, 0.12, 3.6, dark], [-0.57, 1.5, 0, 0.04, 1.6, 3.1, 0x8fb0bf], [-0.25, 0.62, 0, 0.45, 0.1, 2.4, 0x6b4a32],
       [0.5, 1.4, 2.4, 0.08, 2.6, 0.08, 0x777b80], [0.5, 2.75, 2.4, 0.06, 0.55, 0.55, blue], [0.54, 2.75, 2.4, 0.06, 0.16, 0.5, 0xffffff],
     ]);
-    this.shelters = instanced(this.game.scene, sh, Math.max(1, stops.length));
-    // shelter opens toward the street: model +x points to the curb side
-    stops.forEach((s, i) => {
-      const nx = s.hz, nz = -s.hx; // left of travel = toward the road
-      putMatrix(this.shelters.instanceMatrix.array, i, s.x, 0.12, s.z, -nz, nx);
-    });
-    this.shelters.instanceMatrix.needsUpdate = true;
+    this.shelters = instanced(this.game.scene, sh, SHELTERS);
   }
 
   stopGap(c, i, dt) {
@@ -385,8 +485,10 @@ export class Buses {
   update(dt) {
     if (!this.mesh) return;
     const P = this.game.player, a = this.agents;
+    this._routes(dt);
     for (let i = 0; i < a.length; i++) {
       const c = a[i];
+      if (!c.line.live) continue;
       putMatrix(this.mesh.instanceMatrix.array, i, c.x, 0, c.z, c.hx * FORWARD, c.hz * FORWARD);
       for (let k = 0; k < 4; k++) {
         const along = (k < 2 ? 4.6 : -0.2) + (k & 1 ? 1 : -1) * (0.34 + c.doors * 0.62);
@@ -403,7 +505,7 @@ export class Buses {
     if (!this.riding && P.mode === 'foot' && !P.sitting && P.pos.y < 2) {
       for (let i = 0; i < a.length; i++) {
         const c = a[i];
-        if (c.doors < 0.8) continue;
+        if (!c.line.live || c.doors < 0.8) continue;
         const v = this._local(c, 2.0, 4.6, 0, this._v);
         const d = Math.min(Math.hypot(P.pos.x - v.x, P.pos.z - v.z), Math.hypot(P.pos.x - v.x + c.hx * 4.8, P.pos.z - v.z + c.hz * 4.8));
         if (d > 3) continue;
@@ -478,9 +580,7 @@ export class Buses {
     const c = this.riding;
     if (c) {
       if (c.v > 1.5) { this.game.hud?.toast?.('Stop requested'); return true; }
-      this._local(c, 2.6, 4.6, 0.12, this._v);
-      this.riding = null;
-      player.stand?.(this._v.x, this._v.y, this._v.z);
+      this._off();
       return true;
     }
     if (!this.near || this.near.doors < 0.5 || !player.sit) return false;
@@ -490,6 +590,13 @@ export class Buses {
     this.game.hud?.toast?.(`${this.riding.name} to ${this.dest(this.riding)}`);
     this.game.audio?.chime?.('door');
     return true;
+  }
+
+  _off() {
+    const c = this.riding;
+    this._local(c, 2.6, 4.6, 0.12, this._v);
+    this.riding = null;
+    this.game.player.stand?.(this._v.x, this._v.y, this._v.z);
   }
 
   // Player.syncSeat (called by the camera) follows the seat we move here.

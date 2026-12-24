@@ -1,49 +1,114 @@
-// DOM overlay: minimap and full map (painted once in a worker), stamina, speed, prompts, toasts, missions,
-// dialogue, and the pause-menu settings. The DOM is only touched when a value changes.
-// This module doubles as its own map-painting worker.
-import { decode, fetchCity } from './city.worker.js';
+// DOM overlay: minimap, city map with fast travel, stamina, speed, prompts, toasts, missions, dialogue, and the
+// pause-menu settings. The DOM is only touched when a value changes.
+// This module doubles as its own map-painting worker: it paints one streamed region at a time.
+import { unpackCity } from './city.worker.js';
+import { openSource, REGION } from './regions.js';
 import { LINES, STATIONS } from './cta.js';
 
-const MAP_S = 0.5, MX = -1792, MZ = -2560, MW = 1792, MH = 2560; // pixels per metre, world origin, bitmap size
+const MAP_S = 0.5, MAP_PX = REGION * MAP_S; // pixels per metre of a region's picture
+const KEPT = 20;                             // region pictures held at once
+const WATER = '#4f86a6';
 
 // ---------------------------------------------------------------- map painting (worker)
-async function paintMap(url) {
-  // the game has just downloaded this file, so take it from the browser cache
-  const { buffer } = await fetchCity(url, null, { cache: 'force-cache' });
-  const city = decode(buffer);
-  const canvas = new OffscreenCanvas(MW, MH), g = canvas.getContext('2d');
-  g.fillStyle = '#4f86a6';
-  g.fillRect(0, 0, MW, MH);
-  g.setTransform(MAP_S, 0, 0, MAP_S, -MX * MAP_S, -MZ * MAP_S);
+function paintRegion(region) {
+  const canvas = new OffscreenCanvas(MAP_PX, MAP_PX), g = canvas.getContext('2d');
+  g.fillStyle = WATER;
+  g.fillRect(0, 0, MAP_PX, MAP_PX);
+  g.setTransform(MAP_S, 0, 0, MAP_S, -region.rx * REGION * MAP_S, -region.rz * REGION * MAP_S);
+  const tiles = [...region.tiles.values()];
   const trace = r => { g.moveTo(r[0], r[1]); for (let i = 2; i < r.length; i += 2) g.lineTo(r[i], r[i + 1]); g.closePath(); };
   const fill = (layer, color) => {
     g.fillStyle = g.strokeStyle = color; g.lineWidth = 1;
-    for (const t of city.tiles) for (const poly of t.layers[layer]) { g.beginPath(); poly.forEach(trace); g.fill('evenodd'); g.stroke(); }
+    for (const t of tiles) for (const poly of t.layers[layer]) { g.beginPath(); poly.forEach(trace); g.fill('evenodd'); g.stroke(); }
   };
   fill(1, '#b7a993'); fill(2, '#7d9a5c'); fill(3, '#d8c28c'); fill(4, '#8d8577');
   g.fillStyle = '#988a76';
-  for (const t of city.tiles) for (const b of t.buildings) if (b.hi > 4 && b.lo < 1) { g.beginPath(); trace(b.ring); g.fill(); }
+  g.beginPath();
+  for (const t of tiles) for (const b of t.buildings) if (b.hi > 4 && b.lo < 1) trace(b.ring);
+  g.fill();
   fill(0, '#f3e6cc');
-  g.lineCap = g.lineJoin = 'round';
-  const line = (pts, w, color) => {
-    g.strokeStyle = color; g.lineWidth = w; g.beginPath(); g.moveTo(pts[0], pts[1]);
-    for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i], pts[i + 1]);
-    g.stroke();
-  };
-  // CTA lines: shared track is drawn as parallel stripes
-  for (const l of LINES) line(l.pts, 27, '#22170f');
-  LINES.forEach(l => line(l.pts, 19, l.color));
-  LINES.forEach((l, i) => { g.setLineDash([34, 34 * 4]); g.lineDashOffset = i * 34; g.lineCap = 'butt'; line(l.pts, 19, l.color); });
-  g.setLineDash([]);
-  for (const s of STATIONS) {
-    g.beginPath(); g.arc(s.x, s.z, 15, 0, 7);
-    g.fillStyle = '#fff8ea'; g.fill(); g.lineWidth = 6; g.strokeStyle = '#22170f'; g.stroke();
-  }
-  const bitmap = canvas.transferToImageBitmap();
-  self.postMessage(bitmap, [bitmap]);
+  return canvas.transferToImageBitmap();
 }
+
+/** Street names for the zoomed map: one per street every few hundred metres, along its longer blocks. */
+function labelsFor(region) {
+  const out = [], placed = new Map();
+  for (const e of [...region.edges].sort((a, b) => b.len - a.len)) {
+    if (!e.name || e.len < 40) continue;
+    const p = e.pts;
+    let k = 0, best = 0;
+    for (let i = 0; i + 3 < p.length; i += 2) { const l = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); if (l > best) { best = l; k = i; } }
+    const x = (p[k] + p[k + 2]) / 2, z = (p[k + 1] + p[k + 3]) / 2;
+    let near = placed.get(e.name);
+    if (!near) placed.set(e.name, near = []);
+    if (near.some(q => Math.hypot(q[0] - x, q[1] - z) < 450)) continue;
+    near.push([x, z]);
+    let a = Math.atan2(p[k + 3] - p[k + 1], p[k + 2] - p[k]);
+    if (a > Math.PI / 2) a -= Math.PI; else if (a < -Math.PI / 2) a += Math.PI;
+    out.push({ t: e.name, x, z, a, c: e.cls });
+  }
+  return out;
+}
+
 const inWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope;
-if (inWorker) self.onmessage = e => paintMap(e.data);
+if (inWorker) {
+  let source = null;
+  self.onmessage = async ({ data }) => {
+    try {
+      if (data.base) { source = openSource(data.base, data.mock); return; }
+      const region = await (await source).get(data.rx, data.rz);
+      if (!region) return self.postMessage({ key: data.key, bitmap: null, labels: [] });
+      const bitmap = paintRegion(region);
+      self.postMessage({ key: data.key, bitmap, labels: labelsFor(region) }, [bitmap]);
+    } catch (err) { console.warn('map painting failed', err); self.postMessage({ key: data.key, bitmap: null, labels: [], failed: true }); }
+  };
+}
+
+// ---------------------------------------------------------------- the coarse whole-city layer
+/** public/city/far.json: land, parks, main roads, rail and tall buildings in 4 m units, as paths in metres. */
+async function loadFar() {
+  const res = await fetch(new URL('city/far.json', document.baseURI).href);
+  if (!res.ok) return null;
+  const data = await res.json();
+  const buf = await unpackCity(data), u = new Uint16Array(buf), s = new Int16Array(buf), k = data[1]?.unit ?? 4;
+  let i = 0;
+  const ring = (path, close) => {
+    const n = u[i++];
+    let x = 0, z = 0;
+    for (let j = 0; j < n; j++) {
+      x += s[i++]; z += s[i++];
+      if (j) path.lineTo(x * k, z * k); else path.moveTo(x * k, z * k);
+    }
+    if (close) path.closePath();
+  };
+  const polys = () => {
+    const path = new Path2D();
+    for (let p = u[i++]; p > 0; p--) for (let r = u[i++]; r > 0; r--) ring(path, true);
+    return path;
+  };
+  const byClass = count => {
+    const paths = Array.from({ length: count }, () => new Path2D());
+    for (let p = u[i++]; p > 0; p--) ring(paths[Math.min(count - 1, u[i++])], false);
+    return paths;
+  };
+  const land = polys(), parks = polys(), roads = byClass(4), rail = byClass(2), tall = new Path2D();
+  for (let p = u[i++]; p > 0; p--) { i += 3; ring(tall, true); }
+  return { land, parks, roads, rail, tall };
+}
+
+// ---------------------------------------------------------------- places
+const place = (name, lon, lat, r = 150) => ({ name, x: (lon + 87.626) * 82873, z: (41.889 - lat) * 111080, r, kind: 'sight' });
+const PLACES = [
+  place('Millennium Park', -87.6226, 41.8826), place('Willis Tower', -87.6359, 41.8789), place('Navy Pier', -87.6050, 41.8917, 220),
+  place('Buckingham Fountain', -87.6189, 41.8758), place('Water Tower', -87.6244, 41.8972), place('Merchandise Mart', -87.6354, 41.8885),
+  place('Wrigley Field', -87.6553, 41.9484, 220), place('United Center', -87.6742, 41.8807, 220), place('Rate Field', -87.6338, 41.8299, 220),
+  place('Soldier Field', -87.6167, 41.8623, 220), place('Museum of Science and Industry', -87.5830, 41.7906, 220),
+  place('Lincoln Park Zoo', -87.6337, 41.9214, 220), place('Garfield Park Conservatory', -87.7173, 41.8862, 200),
+  place('University of Chicago', -87.5987, 41.7886, 250), place('Chinatown Gate', -87.6320, 41.8534),
+  place('Logan Square', -87.7087, 41.9286), place('Humboldt Park', -87.7025, 41.9058, 250), place('Uptown', -87.6598, 41.9692, 200),
+  place('Pullman', -87.6090, 41.6940, 250), place('Midway Airport', -87.7522, 41.7868, 400), place("O'Hare Airport", -87.9048, 41.9786, 700),
+  ...STATIONS.map(s => ({ name: s.name, x: s.x, z: s.z, r: 45, kind: 'station' })),
+];
 
 // ---------------------------------------------------------------- overlay
 const CSS = `
@@ -75,9 +140,10 @@ body:has(#pause:not([hidden])) #hud{display:none}
 #hud-talk p{margin:0 0 10px;font-size:15px}
 #hud-talk div{opacity:.92}
 #hud-talk kbd{display:inline-block;width:20px;margin-right:8px;text-align:center;border:1px solid #f2b661aa;border-radius:4px;color:#f2b661;font:700 12px/18px system-ui}
-#hud-full{position:absolute;inset:0;z-index:2;background:#0b1017d9;display:flex;align-items:center;justify-content:center;gap:28px}
-#hud-full canvas{height:92vh;border-radius:8px;border:2px solid #f7e3bd}
-#hud-full ul{list-style:none;margin:0;padding:16px 20px;line-height:2}
+#hud-full{position:absolute;inset:0;z-index:2;background:#4f86a6}
+#hud-full canvas{position:absolute;inset:0;width:100%;height:100%}
+#hud-full ul{position:absolute;right:16px;top:16px;list-style:none;margin:0;padding:12px 18px;line-height:1.9}
+#hud-fade{position:absolute;inset:0;z-index:3;background:#05080c;opacity:0;transition:opacity .25s}
 #hud-full li i{display:inline-block;width:22px;height:7px;border-radius:3px;margin-right:9px;vertical-align:middle}
 #hud-set{margin:14px auto 0;display:grid;grid-template-columns:auto 200px;gap:6px 12px;justify-content:center;align-items:center;cursor:default;text-align:right}
 #hud-set button{grid-column:1/3;justify-self:center;font:inherit;color:inherit;background:#f2b66126;border:1px solid #f2b66188;border-radius:6px;padding:4px 16px;cursor:pointer}
@@ -92,14 +158,15 @@ export class Hud {
     this.game = game;
     this.cache = new Map();
     this.text = null; this.hintText = null; this.toasts = [];
-    this.mapImage = null; this.acc = 0; this.full = false; this.nav = null; this.mission = null;
+    this.acc = 0; this.full = false; this.nav = null; this.mission = null;
     const style = document.createElement('style');
     style.textContent = CSS;
     document.head.append(style);
     const root = this.root = document.createElement('div');
     root.id = 'hud';
     root.innerHTML = `
-      <div id="hud-full" hidden><canvas width="${MW / 2}" height="${MH / 2}"></canvas><ul class="p"></ul></div>
+      <div id="hud-full" hidden><canvas></canvas><ul class="p"></ul></div>
+      <div id="hud-fade"></div>
       <canvas id="hud-mini" width="408" height="408"></canvas>
       <div id="hud-street"></div>
       <div id="hud-pips"><i><b></b></i><i><b></b></i><i><b></b></i></div>
@@ -117,23 +184,142 @@ export class Hud {
       nav: $('#hud-nav'), arrow: $('#hud-nav svg'), dist: $('#hud-nav span'),
       mission: $('#hud-mission'), mTitle: $('#hud-mission b'), mTime: $('#hud-mission em'), mLine: $('#hud-mission small'),
       toasts: $('#hud-toasts'), talk: $('#hud-talk'), talkName: $('#hud-talk b'), talkText: $('#hud-talk p'), talkList: $('#hud-talk div'),
-      prompt: $('#hud-prompt'), full: $('#hud-full'), fullCanvas: $('#hud-full canvas'), legend: $('#hud-full ul'),
+      prompt: $('#hud-prompt'), full: $('#hud-full'), fullCanvas: $('#hud-full canvas'), legend: $('#hud-full ul'), fade: $('#hud-fade'),
     };
     this.mini = this.el.mini.getContext('2d');
     const seen = new Set();
     this.el.legend.innerHTML = LINES.filter(l => !seen.has(l.name) && seen.add(l.name)).map(l => `<li><i style="background:${l.color}"></i>${l.name} Line</li>`).join('')
-      + '<li><i style="background:#ffa83a"></i>Mission</li><li><i style="background:#59d8ff"></i>Objective</li><li style="opacity:.7">M to close</li>';
+      + '<li><i style="background:#ffa83a"></i>Mission</li><li><i style="background:#59d8ff"></i>Objective</li>'
+      + '<li style="opacity:.8">Drag to pan, scroll to zoom<br>Click a place you have been to travel there<br>C centre &middot; M close</li>';
+    this.pictures = new Map();   // region key -> { bitmap, labels, used }
+    this.far = undefined;        // coarse city layer, fetched the first time the map opens
+    this.view = { x: 0, z: 0, k: 0.4, w: 1, h: 1, cx: 0, cy: 0, drag: null, moved: 0, dirty: true };
+    this.visited = new Set();
+    try { for (const n of JSON.parse(localStorage.getItem('chicago.visited') ?? '[]')) this.visited.add(n); } catch { /* private mode */ }
+    this.lookT = 0; this.tick = 0;
+    this.base = document.createElement('canvas');
     this._pause();
     this._map();
+    this._mouse();
   }
 
   _map() {
     try {
-      const w = new Worker(new URL('./hud.js', import.meta.url), { type: 'module' });
-      w.onmessage = e => { this.mapImage = e.data; this.acc = 1; w.terminate(); };
+      const w = this.painter = new Worker(new URL('./hud.js', import.meta.url), { type: 'module' });
+      w.onmessage = ({ data }) => {
+        const p = this.pictures.get(data.key);
+        if (data.failed) { this.pictures.delete(data.key); return; }
+        if (!p) { data.bitmap?.close(); return; }
+        p.bitmap = data.bitmap; p.labels = data.labels;
+        this.view.dirty = true; this.acc = 1;
+      };
       w.onerror = e => console.warn('map painting failed', e.message);
-      w.postMessage(new URL('city.json', document.baseURI).href);
+      w.postMessage({ base: document.baseURI, mock: new URLSearchParams(location.search).get('mock') });
     } catch (err) { console.warn('no map', err); }
+  }
+
+  /** The picture of region (rx, rz), asking for it if need be. */
+  _picture(rx, rz) {
+    const key = `${rx}_${rz}`;
+    let p = this.pictures.get(key);
+    if (!p) {
+      // one request at a time would starve the far corner; a few in flight keep the worker fed without a queue of stale ones
+      let waiting = 0;
+      for (const q of this.pictures.values()) if (q.bitmap === undefined) waiting++;
+      if (waiting >= 3 || !this.painter) return null;
+      this.pictures.set(key, p = { bitmap: undefined, labels: [], used: 0 });
+      this.painter.postMessage({ key, rx, rz });
+      if (this.pictures.size > KEPT) {
+        let old = null, age = this.tick;
+        for (const [k, q] of this.pictures) if (q.bitmap !== undefined && q.used < age) { age = q.used; old = k; }
+        if (old) { this.pictures.get(old).bitmap?.close(); this.pictures.delete(old); }
+      }
+    }
+    p.used = this.tick;
+    return p;
+  }
+
+  // ---------- full map controls ----------
+  // Taken in the capture phase so the camera does not turn and the player does not act underneath the map.
+  _mouse() {
+    const v = this.view;
+    const at = e => {
+      if (document.pointerLockElement) { v.cx += e.movementX; v.cy += e.movementY; }
+      else { v.cx = e.clientX; v.cy = e.clientY; }
+      v.cx = Math.max(0, Math.min(innerWidth, v.cx)); v.cy = Math.max(0, Math.min(innerHeight, v.cy));
+    };
+    const take = (type, fn) => addEventListener(type, e => {
+      if (!this.full || this.game.paused) return;
+      fn(e);
+      e.stopImmediatePropagation();
+    }, { capture: true, passive: false });
+    take('mousemove', e => {
+      const px = v.cx, py = v.cy;
+      at(e);
+      if (!v.drag) return;
+      v.moved += Math.abs(v.cx - px) + Math.abs(v.cy - py);
+      v.x -= (v.cx - px) / v.k; v.z -= (v.cy - py) / v.k; v.dirty = true;
+    });
+    take('mousedown', e => { if (e.button === 0) { if (!document.pointerLockElement) at(e); v.drag = true; v.moved = 0; } });
+    take('mouseup', () => { if (v.drag && v.moved < 6) this._pick(); v.drag = false; });
+    take('wheel', e => {
+      const wx = v.x + (v.cx - v.w / 2) / v.k, wz = v.z + (v.cy - v.h / 2) / v.k;
+      v.k = Math.max(0.018, Math.min(2.5, v.k * (e.deltaY < 0 ? 1.25 : 0.8)));
+      v.x = wx - (v.cx - v.w / 2) / v.k; v.z = wz - (v.cy - v.h / 2) / v.k; v.dirty = true;
+      e.preventDefault();
+    });
+    take('click', () => {});
+  }
+
+  /** The visited place under the cursor, if any. */
+  _under() {
+    const v = this.view;
+    let best = null, bd = 16 * 16;
+    for (const p of PLACES) {
+      if (!this.visited.has(p.name)) continue;
+      const d = ((p.x - v.x) * v.k + v.w / 2 - v.cx) ** 2 + ((p.z - v.z) * v.k + v.h / 2 - v.cy) ** 2;
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  _pick() {
+    const p = this._under(), player = this.game.player;
+    if (!p || !player) return;
+    if (this.game.missions?.active != null) { this.toast('Finish or quit the mission first'); return; }
+    this._open(false);
+    this.toast(`Travelling to ${p.name}`);
+    if (player.travel) player.travel(p.x, p.z);
+    else Promise.resolve(this.game.city.prefetch?.(p.x, p.z)).then(() => player.teleport(p.x, p.z));
+  }
+
+  _open(on) {
+    this.full = on;
+    this._set(this.el.full, 'hidden', !on);
+    if (!on) return;
+    const v = this.view, P = this.game.player, pos = P.vehicle && P.mode !== 'foot' ? P.vehicle.pos : P.pos;
+    v.x = pos.x; v.z = pos.z; v.cx = innerWidth / 2; v.cy = innerHeight / 2; v.drag = false; v.dirty = true;
+    this.game.input?.clear?.();
+    if (this.far === undefined) {
+      this.far = null;
+      loadFar().then(f => { this.far = f; v.dirty = true; }, e => console.warn('no city layer', e));
+    }
+  }
+
+  /** Fade to black (1) and back (0), for fast travel. */
+  fade(to, seconds = 0.25) {
+    this.el.fade.style.transition = `opacity ${seconds}s`;
+    this.el.fade.style.opacity = to;
+  }
+
+  _discover(pos) {
+    for (const p of PLACES) {
+      if (this.visited.has(p.name) || (p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > p.r * p.r) continue;
+      this.visited.add(p.name);
+      this.toast(`Discovered: ${p.name}`);
+      try { localStorage.setItem('chicago.visited', JSON.stringify([...this.visited])); } catch { /* private mode */ }
+      return;
+    }
   }
 
   _pause() {
@@ -246,8 +432,11 @@ export class Hud {
       this._set(this.el.speedN, 'text', String(Math.round(Math.hypot(v.vel.x, v.vel.z) * 2.237)));
       this._set(this.el.alt, 'text', P.mode === 'heli' ? `altitude ${Math.round(v.pos.y * 3.281 / 10) * 10} ft` : '');
     }
-    if (game.input?.hit('KeyM')) { this.full = !this.full; this._set(this.el.full, 'hidden', !this.full); this.acc = 1; }
-    if ((this.acc += dt) >= (this.full ? 0.1 : 1 / 30)) {
+    if (game.input?.hit('KeyM')) { this._open(!this.full); this.acc = 1; }
+    if (this.full && game.input?.hit('KeyC')) { const v = this.view; v.x = P.pos.x; v.z = P.pos.z; v.dirty = true; }
+    if ((this.lookT += dt) > 0.5) { this.lookT = 0; if (P.pos.y < 12) this._discover(P.pos); }
+    this.tick++;
+    if ((this.acc += dt) >= (this.full ? 0 : 1 / 30)) {
       this.acc = 0;
       if (this.full) this._drawFull(); else this._drawMini();
       this._set(this.el.street, 'text', game.city.streetAt?.(P.pos.x, P.pos.z) ?? '');
@@ -276,13 +465,19 @@ export class Hud {
     const yaw = game.cam?.yaw ?? 0;
     const zoom = P.mode === 'heli' ? 0.55 : P.mode === 'foot' ? 1.5 : 1; // screen px per metre
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = '#4f86a6';
+    g.fillStyle = WATER;
     g.fillRect(0, 0, size, size);
     g.translate(c, c); g.rotate(yaw);
-    if (this.mapImage) {
-      const k = zoom / MAP_S;
-      g.drawImage(this.mapImage, (MX - pos.x) * zoom, (MZ - pos.z) * zoom, MW * k, MH * k);
+    g.scale(zoom, zoom); g.translate(-pos.x, -pos.z);
+    // the pictures of the regions the circle can reach
+    const reach = c * 1.05 / zoom;
+    for (let rx = Math.floor((pos.x - reach) / REGION); rx <= Math.floor((pos.x + reach) / REGION); rx++) {
+      for (let rz = Math.floor((pos.z - reach) / REGION); rz <= Math.floor((pos.z + reach) / REGION); rz++) {
+        const p = this._picture(rx, rz);
+        if (p?.bitmap) g.drawImage(p.bitmap, rx * REGION, rz * REGION, REGION, REGION);
+      }
     }
+    this._lines(g, 1);
     g.setTransform(1, 0, 0, 1, 0, 0);
     const cos = Math.cos(yaw), sin = Math.sin(yaw);
     let X = 0, Y = 0;
@@ -303,26 +498,97 @@ export class Hud {
     g.font = '800 22px system-ui'; this._label(g, 'N', X, Y + 8);
   }
 
+  /** CTA lines and stations, in world coordinates. k: metres of width per unit. */
+  _lines(g, k) {
+    g.lineCap = g.lineJoin = 'round';
+    for (let pass = 0; pass < 2; pass++) for (const l of LINES) {
+      const p = l.pts;
+      g.beginPath(); g.moveTo(p[0], p[1]);
+      for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]);
+      g.lineWidth = (pass ? 19 : 27) * k; g.strokeStyle = pass ? l.color : '#22170f'; g.stroke();
+    }
+    g.fillStyle = '#fff8ea'; g.strokeStyle = '#22170f'; g.lineWidth = 6 * k;
+    for (const s of STATIONS) { g.beginPath(); g.arc(s.x, s.z, 15 * k, 0, 7); g.fill(); g.stroke(); }
+  }
+
+  /** Everything on the full map that only changes when the view does. */
+  _drawBase() {
+    const v = this.view, g = this.base.getContext('2d'), dpr = this.dpr;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = WATER;
+    g.fillRect(0, 0, this.base.width, this.base.height);
+    g.setTransform(v.k * dpr, 0, 0, v.k * dpr, (v.w / 2 - v.x * v.k) * dpr, (v.h / 2 - v.z * v.k) * dpr);
+    const x0 = v.x - v.w / 2 / v.k, x1 = v.x + v.w / 2 / v.k, z0 = v.z - v.h / 2 / v.k, z1 = v.z + v.h / 2 / v.k;
+    const far = this.far, px = 1 / v.k; // metres per screen pixel
+    g.lineCap = g.lineJoin = 'round';
+    if (far) {
+      g.fillStyle = '#b7a993'; g.fill(far.land, 'evenodd');
+      g.fillStyle = '#7d9a5c'; g.fill(far.parks, 'evenodd');
+      if (v.k > 0.05) { g.fillStyle = '#8d7f6b'; g.fill(far.tall); }
+      for (let c = 3; c >= 0; c--) { g.lineWidth = Math.max([22, 20, 16, 13][c], [2.6, 2, 1.4, 0.9][c] * px); g.strokeStyle = c < 2 ? '#f6c96a' : '#f3e6cc'; g.stroke(far.roads[c]); }
+      g.lineWidth = Math.max(6, px); g.strokeStyle = '#5a5148';
+      g.stroke(far.rail[0]); g.stroke(far.rail[1]);
+    }
+    // close up, the region pictures carry every street and building
+    if (v.k >= 0.16 || !far) {
+      for (let rx = Math.floor(x0 / REGION); rx <= Math.floor(x1 / REGION); rx++) {
+        for (let rz = Math.floor(z0 / REGION); rz <= Math.floor(z1 / REGION); rz++) {
+          const p = this._picture(rx, rz);
+          if (p?.bitmap) g.drawImage(p.bitmap, rx * REGION, rz * REGION, REGION, REGION);
+          else if (!p || p.bitmap === undefined) v.again = true;
+        }
+      }
+    }
+    this._lines(g, Math.max(0.3, px * 0.22));
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (v.k >= 0.45) {
+      g.font = '600 12px system-ui';
+      const taken = [];
+      for (const p of this.pictures.values()) for (const l of p.labels) {
+        if (l.x < x0 || l.x > x1 || l.z < z0 || l.z > z1 || (l.c > 4 && v.k < 0.8)) continue;
+        const x = (l.x - x0) * v.k, y = (l.z - z0) * v.k;
+        if (taken.some(t => Math.abs(t[0] - x) < 70 && Math.abs(t[1] - y) < 16)) continue;
+        taken.push([x, y]);
+        g.save(); g.translate(x, y); g.rotate(l.a);
+        g.lineWidth = 3; g.strokeStyle = '#fff6e6'; g.strokeText(l.t, 0, 0);
+        g.fillStyle = '#2a2016'; g.fillText(l.t, 0, 0);
+        g.restore();
+      }
+    }
+    g.textBaseline = 'alphabetic';
+  }
+
   _drawFull() {
-    const game = this.game, P = game.player, g = this.el.fullCanvas.getContext('2d');
-    const k = MAP_S / 2, pos = P.vehicle && P.mode !== 'foot' ? P.vehicle.pos : P.pos;
-    const X = x => (x - MX) * k, Y = z => (z - MZ) * k;
-    g.fillStyle = '#4f86a6';
-    g.fillRect(0, 0, MW / 2, MH / 2);
-    if (this.mapImage) g.drawImage(this.mapImage, 0, 0, MW / 2, MH / 2);
-    g.font = '600 21px system-ui'; g.textAlign = 'left'; g.lineJoin = 'round';
-    // names alternate sides so the Loop stays readable
-    for (const s of STATIONS) {
-      const left = s.x < -330;
-      g.textAlign = left ? 'right' : 'left';
-      this._label(g, s.name, X(s.x) + (left ? -12 : 12), Y(s.z) + (s.z > 300 && s.z < 400 ? -12 : 7));
+    const game = this.game, P = game.player, v = this.view, canvas = this.el.fullCanvas, g = canvas.getContext('2d');
+    const dpr = this.dpr = Math.min(1.5, devicePixelRatio || 1);
+    v.w = innerWidth; v.h = innerHeight;
+    const W = Math.round(v.w * dpr), H = Math.round(v.h * dpr);
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = this.base.width = W; canvas.height = this.base.height = H; v.dirty = true; }
+    if (v.dirty || (v.again && this.tick % 10 === 0)) { v.dirty = v.again = false; this._drawBase(); }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(this.base, 0, 0);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const X = x => (x - v.x) * v.k + v.w / 2, Y = z => (z - v.z) * v.k + v.h / 2;
+    g.font = '600 13px system-ui'; g.textAlign = 'left'; g.lineJoin = 'round';
+    const over = this._under();
+    for (const p of PLACES) {
+      const x = X(p.x), y = Y(p.z), seen = this.visited.has(p.name), station = p.kind === 'station';
+      if (x < -50 || y < -50 || x > v.w + 50 || y > v.h + 50) continue;
+      if (!seen) { if (!station && v.k > 0.05) this._dot(g, x, y, 3, '#9a948a'); continue; }
+      this._dot(g, x, y, p === over ? 8 : 5, station ? '#fff8ea' : '#e8503a');
+      if (!station || v.k > 0.3 || p === over) this._label(g, p.name, x + 10, y + 4);
     }
     for (const m of game.missions?.list ?? []) {
       if (game.missions?.active !== null) break;
-      this._dot(g, X(m.start.x), Y(m.start.z), 9, '#ffa83a');
+      this._dot(g, X(m.start.x), Y(m.start.z), 7, '#ffa83a');
     }
-    if (this.nav) this._dot(g, X(this.nav.x), Y(this.nav.z), 8, '#59d8ff');
-    this._arrow(g, X(pos.x), Y(pos.z), -P.yaw, 19);
+    if (this.nav) this._dot(g, X(this.nav.x), Y(this.nav.z), 7, '#59d8ff');
+    const pos = P.vehicle && P.mode !== 'foot' ? P.vehicle.pos : P.pos;
+    this._arrow(g, X(pos.x), Y(pos.z), -P.yaw, 14);
+    // cursor (the real one is hidden while the mouse is locked)
+    g.beginPath(); g.moveTo(v.cx - 9, v.cy); g.lineTo(v.cx + 9, v.cy); g.moveTo(v.cx, v.cy - 9); g.lineTo(v.cx, v.cy + 9);
+    g.lineWidth = 4; g.strokeStyle = '#1b1208'; g.stroke(); g.lineWidth = 2; g.strokeStyle = '#fff6e6'; g.stroke();
+    if (over) this._label(g, `Travel to ${over.name}`, v.cx + 14, v.cy + 22);
   }
 }
-

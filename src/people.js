@@ -9,7 +9,7 @@ import {
 } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
-import { putMatrix, addInteract } from './traffic.js';
+import { putMatrix, addInteract, ready } from './traffic.js';
 import { Npc } from './npc.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
@@ -19,6 +19,9 @@ const PANTS = [0x2b3650, 0x23262b, 0x6b5a45, 0x3d4a5c, 0x8d8a82, 0x4a3326];
 const SKIN = [0xf0c4a0, 0xd9a07a, 0xb97a52, 0x8d5634, 0x66402a, 0xe8b490];
 const HAIR = [0x1d1512, 0x3a2617, 0x6b4423, 0xb58a4a, 0x8c8c8c, 0x7a2e1c, 0x111111];
 const HIP = 0.95, FLOOR = 7.6;
+const STREET = 135;                                   // most people on the pavements around the player
+const FOOT = [0, 0, 1, 1, 0.75, 0.28, 0.16, 0.3];     // how busy a metre of pavement is, by road class
+const PER_METRE = 0.085;                              // people per weighted metre of street within 130 m
 
 /** A ~350 triangle person on body.js's skeleton. `limb` = (part, colour slot: skin, shirt, pants, hair, shoe). */
 export function crowdGeometry() {
@@ -164,7 +167,7 @@ export class Figures {
 }
 
 const wrap = a => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
-const key = (x, z) => (Math.floor(x / 64) + 512) * 4096 + Math.floor(z / 64) + 512;
+const key = (x, z) => (Math.floor(x / 64) + 4096) * 16384 + Math.floor(z / 64) + 4096;
 
 export class People {
   constructor(game) {
@@ -181,8 +184,16 @@ export class People {
       [-0.7, 0.22, 0, 0.08, 0.45, 0.42, 0x2a2e31], [0.7, 0.22, 0, 0.08, 0.45, 0.42, 0x2a2e31],
     ]);
     this.benches = instanced(game.scene, bench, CROWD);
-    this._graph();
-    this._crosswalks();
+    this.at = new Map();           // node -> edges with pavements
+    this.cells = new Map();        // 64 m cell -> edges whose middle is here (spawning)
+    this.along = new Map();        // every cell an edge passes through, for finding the pavement nearby
+    this.kept = new Map();         // edge -> what to take back out of those when its region goes
+    this.walks = new Map();        // 64 m cell -> crosswalks with a kerb in it
+    this.tileWalks = new Map();
+    this.target = STREET;
+    this.fill = true;
+    game.city.on('region', ev => this._region(ev));
+    game.city.on('tile', ev => this._tile(ev));
     this._p = new Vector3(); this._q = { x: 0, z: 0, nx: 0, nz: 0 }; this._dir = new Vector3(); this._v = new Vector3();
     this.seed = 991;
     this.last = null; this.frame = 0; this.platT = 0;
@@ -193,60 +204,115 @@ export class People {
   rand() { this.seed = (this.seed * 16807) % 2147483647; return (this.seed - 1) / 2147483646; }
   pick(a) { return a[(this.rand() * a.length) | 0]; }
 
-  _graph() {
+  _region(ev) {
     const g = this.game.city.graph;
-    this.at = Array.from({ length: g.nx.length }, () => []);
-    this.cells = new Map();
-    this.along = new Map(); // every cell an edge passes through, for finding the pavement nearby
-    g.edges.forEach((e, i) => {
-      if (e.cls === 0 || e.cls === 1 || e.len < 8) return; // no pavements on motorways
-      this.at[e.a].push(i); this.at[e.b].push(i);
+    if (ev.type === 'remove') {
+      const gone = new Set(ev.edges);
+      for (const p of this.list) if (p.state && p.e >= 0 && gone.has(p.e)) this.remove(p);
+      for (const i of ev.edges) this._removeEdge(i);
+      return;
+    }
+    for (const i of ev.edges) {
+      const e = g.edges[i];
+      if (!e) continue;
+      this._removeEdge(i);
+      if (e.cls === 0 || e.cls === 1 || e.len < 8) continue; // no pavements on motorways
+      for (const n of [e.a, e.b]) { let list = this.at.get(n); if (!list) this.at.set(n, list = []); list.push(i); }
+      const cells = new Set();
       for (let k = 0; k + 3 < e.pts.length; k += 2) {
         const n = Math.ceil(Math.hypot(e.pts[k + 2] - e.pts[k], e.pts[k + 3] - e.pts[k + 1]) / 24) || 1;
-        for (let j = 0; j <= n; j++) {
-          const c = key(e.pts[k] + (e.pts[k + 2] - e.pts[k]) * j / n, e.pts[k + 1] + (e.pts[k + 3] - e.pts[k + 1]) * j / n);
-          let set = this.along.get(c);
-          if (!set) this.along.set(c, set = new Set());
-          set.add(i);
-        }
+        for (let j = 0; j <= n; j++) cells.add(key(e.pts[k] + (e.pts[k + 2] - e.pts[k]) * j / n, e.pts[k + 1] + (e.pts[k + 3] - e.pts[k + 1]) * j / n));
       }
-      const m = (e.pts.length >> 2) << 1, k = key(e.pts[m], e.pts[m + 1]);
-      if (!this.cells.has(k)) this.cells.set(k, []);
-      for (let j = 0; j < Math.ceil(Math.min(e.len, 200) / 50); j++) this.cells.get(k).push(i);
-    });
-    this.inset = new Float32Array(g.nx.length);
-    for (let n = 0; n < g.nx.length; n++) this.inset[n] = this.at[n].length > 1 ? Math.max(...this.at[n].map(i => g.edges[i].w)) / 2 + 2.5 : 0;
+      for (const c of cells) { let set = this.along.get(c); if (!set) this.along.set(c, set = new Set()); set.add(i); }
+      const m = (e.pts.length >> 2) << 1, home = key(e.pts[m], e.pts[m + 1]);
+      let cell = this.cells.get(home);
+      if (!cell) this.cells.set(home, cell = { list: [], supply: 0 });
+      const supply = Math.min(e.len, 300) * FOOT[e.cls] * (e.w < 6 ? 0.15 : 1); // alleys are mostly empty
+      cell.list.push(i); cell.supply += supply;
+      this.kept.set(i, { a: e.a, b: e.b, cells, home, supply });
+    }
   }
 
-  /** The crosswalks the road mesh paints at signalled intersections, with a kerb point at each end. */
-  _crosswalks() {
-    this.walks = new Map();
-    const roads = this.game.traffic?.roads, g = this.game.city.graph;
-    if (!roads) return;
-    for (const c of roads.crossings) {
-      const o = c.along(0, 0);
-      let node = -1, bd = Infinity;
-      for (let n = 0; n < g.nx.length; n++) {
-        if (roads.owner[n] < 0) continue;
-        const d = (g.nx[n] - o[0]) ** 2 + (g.nz[n] - o[1]) ** 2;
-        if (d < bd) { bd = d; node = n; }
+  _removeEdge(i) {
+    const k = this.kept.get(i);
+    if (!k) return;
+    for (const n of [k.a, k.b]) {
+      const list = this.at.get(n), j = list?.indexOf(i) ?? -1;
+      if (j >= 0) list.splice(j, 1);
+      if (list && !list.length) this.at.delete(n);
+    }
+    for (const c of k.cells) { const set = this.along.get(c); set.delete(i); if (!set.size) this.along.delete(c); }
+    const cell = this.cells.get(k.home);
+    cell.list.splice(cell.list.indexOf(i), 1); cell.supply -= k.supply;
+    if (!cell.list.length) this.cells.delete(k.home);
+    this.kept.delete(i);
+  }
+
+  /** The crosswalks a tile paints at its signalled intersections, with a kerb point at each end. */
+  _tile(ev) {
+    for (const w of this.tileWalks.get(ev.key) ?? []) {
+      for (const q of [w.a, w.b]) {
+        const k = key(q[0], q[1]), list = this.walks.get(k), j = list?.indexOf(w) ?? -1;
+        if (j >= 0) list.splice(j, 1);
+        if (list && !list.length) this.walks.delete(k);
       }
+      w.gone = true;
+    }
+    this.tileWalks.delete(ev.key);
+    if (ev.type !== 'add') return;
+    const mine = [];
+    for (const c of ev.crossings ?? []) {
+      const along = (d, lat) => [c.x + c.dx * d - c.dz * lat, c.z + c.dz * d + c.dx * lat];
       const kerb = (lat, out) => {
         for (let k = 1.1; k < 5; k += 0.6) {
-          const p = c.along(c.D + 1.4, lat + out * k);
+          const p = along(c.D + 1.4, lat + out * k);
           if (this._paved(p[0], p[1])) return p;
         }
         return null;
       };
       const a = kerb(c.lo, -1), b = kerb(c.hi, 1);
-      if (!a || !b || node < 0) continue;
-      const walk = { a, b, node };
+      if (!a || !b) continue;
+      const walk = { a, b, x: c.x, z: c.z, node: -1, gone: false };
       for (const p of [a, b]) {
         const k = key(p[0], p[1]);
         if (!this.walks.has(k)) this.walks.set(k, []);
         this.walks.get(k).push(walk);
       }
+      mine.push(walk);
     }
+    this.tileWalks.set(ev.key, mine);
+  }
+
+  /** The signalled node a crosswalk belongs to, or -1. */
+  _walkNode(w) {
+    const g = this.game.city.graph;
+    if (w.node >= 0 && g.owner[w.node] >= 0 && g.out[w.node].length) return w.node;
+    let best = -1, bd = 60 * 60;
+    for (let dx = -64; dx <= 64; dx += 64) for (let dz = -64; dz <= 64; dz += 64) {
+      for (const i of this.along.get(key(w.x + dx, w.z + dz)) ?? []) {
+        const e = g.edges[i];
+        for (let end = 0; end < 2; end++) {
+          const n = end ? e.b : e.a, d = (g.nx[n] - w.x) ** 2 + (g.nz[n] - w.z) ** 2;
+          if (d < bd && g.owner[n] >= 0) { bd = d; best = n; }
+        }
+      }
+    }
+    return w.node = best;
+  }
+
+  /** Room the pavement needs to keep clear of the junction at node n. */
+  _inset(n) {
+    const list = this.at.get(n);
+    if (!list || list.length < 2) return 0;
+    let w = 0;
+    for (const i of list) w = Math.max(w, this.game.city.graph.edges[i].w);
+    return w / 2 + 2.5;
+  }
+
+  _density(x, z) {
+    let sum = 0;
+    for (let dx = -128; dx <= 128; dx += 64) for (let dz = -128; dz <= 128; dz += 64) sum += this.cells.get(key(x + dx, z + dz))?.supply ?? 0;
+    return Math.min(STREET, Math.round(sum * PER_METRE));
   }
 
   /** Head for a crosswalk whose kerb is within r metres along the pavement. */
@@ -256,7 +322,7 @@ export class People {
       if (!list) continue;
       for (const w of list) for (let end = 0; end < 2; end++) {
         const q = end ? w.b : w.a;
-        if (Math.hypot(q[0] - p.x, q[1] - p.z) > r || this._roadOn(p.x, p.z, q[0], q[1]) > 1) continue;
+        if (Math.hypot(q[0] - p.x, q[1] - p.z) > r || this._roadOn(p.x, p.z, q[0], q[1]) > 1 || this._walkNode(w) < 0) continue;
         p.state = 'cross'; p.xw = w; p.end = end; p.leg = 0; p.t = 0; p.e = -1; p.crossing = true;
         return true;
       }
@@ -274,7 +340,7 @@ export class People {
       p.amp *= Math.exp(-8 * dt);
       p.yaw += wrap(Math.atan2(-dx, -dz) - p.yaw) * Math.min(1, dt * 5);
       // go with the parallel traffic, at the start of its green
-      const s = this.game.city.signal(w.node, dx, dz);
+      const node = w.gone ? -1 : this._walkNode(w), s = node < 0 ? 0 : this.game.city.signal(node, dx, dz);
       if (s === 0 && p.t > 0.5) p.leg = 2;
     } else if (this._walkTo(p, to[0], to[1], p.speed * 1.2, dt) < 0.2) {
       p.cool = 12;
@@ -354,13 +420,15 @@ export class People {
 
   _spawnStreet(fx, fz, cx, cz, anywhere) {
     const rx = fx + (this.rand() - 0.5) * 240, rz = fz + (this.rand() - 0.5) * 240;
-    const list = this.cells.get(key(rx, rz));
-    if (!list) return;
-    const ei = list[(this.rand() * list.length) | 0], g = this.game.city.graph, e = g.edges[ei];
+    const cell = this.cells.get(key(rx, rz));
+    if (!cell) return;
+    const ei = cell.list[(this.rand() * cell.list.length) | 0], g = this.game.city.graph, e = g.edges[ei];
+    if (this.rand() * 200 > Math.min(e.len, 200) * FOOT[e.cls] * (e.w < 6 ? 0.15 : 1)) return;
     const s = this.rand() * e.len, side = this.rand() < 0.5 ? -1 : 1;
     const q = this._walkPoint(e, s, side, this._q);
     const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
     if (d > 125 || d < 9 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
+    if (!ready(this.game, q.x, q.z)) return;
     const y = this._ground(q);
     if (y === null || this._crowded(q.x, q.z, 3.5)) return;
     const p = this._free();
@@ -425,15 +493,15 @@ export class People {
 
   _nextEdge(p) {
     const g = this.game.city.graph, e = g.edges[p.e], node = p.dir > 0 ? e.b : e.a;
-    const signed = (this.game.traffic?.roads?.owner[node] ?? -1) >= 0;
+    const signed = g.owner[node] >= 0;
     if (signed && p.cool <= 0 && this.rand() < 0.4 && this._useWalk(p, 12)) return;
-    const list = this.at[node];
+    const list = this.at.get(node) ?? [], inset = this._inset(node);
     const here = this._walkPoint(e, p.s, p.side, this._q), ex = here.dx, ez = here.dz;
     let count = 0, pick = -1, pickS = 0, pickSide = 1, pickRoad = 0;
     for (const ei of list) {
       if (ei === p.e) continue;
       const n = g.edges[ei], dir = n.a === node ? 1 : -1;
-      const s = dir > 0 ? Math.min(this.inset[node], n.len * 0.45) : Math.max(n.len - this.inset[node], n.len * 0.55);
+      const s = dir > 0 ? Math.min(inset, n.len * 0.45) : Math.max(n.len - inset, n.len * 0.55);
       for (let side = -1; side <= 1; side += 2) {
         const q = this._walkPoint(n, s, side, this._q), qx = q.x, qz = q.z;
         if (this._ground(q) === null) continue;
@@ -475,7 +543,7 @@ export class People {
     if (off < 0.5) {
       p.crossing = false;
       p.s += p.dir * p.speed * dt;
-      const inA = Math.min(this.inset[e.a], e.len * 0.4), inB = Math.min(this.inset[e.b], e.len * 0.4);
+      const inA = Math.min(this._inset(e.a), e.len * 0.4), inB = Math.min(this._inset(e.b), e.len * 0.4);
       if ((p.dir > 0 && p.s > e.len - inB) || (p.dir < 0 && p.s < inA)) { this._nextEdge(p); return; }
       q = this._walkPoint(e, p.s, p.side, this._q);
     }
@@ -621,7 +689,7 @@ export class People {
     if ((this.platT -= dt) <= 0) {
       this.platT = 0.4;
       for (const st of train.stations) {
-        if (Math.hypot(st.x - fx, st.z - fz) > 170) continue;
+        if (Math.hypot(st.x - fx, st.z - fz) > 170 || !ready(this.game, st.x, st.z)) continue;
         for (const plat of st.platforms) {
           let n = 0, total = 0;
           for (const p of this.list) { if (p.plat) { total++; if (p.plat === plat) n++; } }
@@ -686,20 +754,22 @@ export class People {
     const fx = focus.x, fz = focus.z;
     let cx = 0, cz = 0;
     if (game.camera) { game.camera.getWorldDirection(this._dir); const l = Math.hypot(this._dir.x, this._dir.z) || 1; cx = this._dir.x / l; cz = this._dir.z / l; }
-    let fill = false;
-    if (!this.last) { this.last = new Vector3(fx, 0, fz); fill = true; }
+    if (!this.last) this.last = new Vector3(fx, 0, fz);
     else if (Math.hypot(fx - this.last.x, fz - this.last.z) > 80) {
-      fill = true;
+      this.fill = true;
       for (const p of this.list) if (p.state && Math.hypot(p.x - fx, p.z - fz) > 130) this.remove(p);
     }
     this.last.set(fx, 0, fz);
     let street = 0;
     for (const p of this.list) if (p.state && !p.plat && p.state !== 'ride') street++;
-    for (let tries = fill ? 900 : 4; tries > 0 && street < 135; tries--) {
+    if (this.fill || this.frame % 20 === 0) this.target = this._density(fx, fz);
+    const all = this.fill && this.target > 0 && ready(game, fx, fz);
+    for (let tries = all ? 900 : 4; tries > 0 && street < this.target; tries--) {
       const before = this._free();
-      this._spawnStreet(fx, fz, cx, cz, fill);
+      this._spawnStreet(fx, fz, cx, cz, all);
       if (before?.state) street++;
     }
+    if (all) this.fill = false;
     this._stations(dt, fx, fz);
     const f = this.figures;
     for (let i = 0; i < CROWD; i++) {

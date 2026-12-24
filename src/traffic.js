@@ -1,9 +1,9 @@
 // Street traffic. Cars (and the CTA buses that bus.js adds) drive the road graph: right-hand lanes, Bezier turns,
 // signals, junction reservations and path look-ahead. No allocation per frame.
-import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, Vector3, Color } from 'three/webgpu';
+// The graph streams in and out by region (city.on), so everything indexed by node or edge id is kept in step here.
+import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, MeshLambertNodeMaterial, Vector3, Color } from 'three/webgpu';
 import * as body from './body.js';
-import { Buses } from './bus.js';
-import { prepareRoads } from './city.worker.js';
+import { Buses, boxes, instanced } from './bus.js';
 
 export const CARS = 140;
 // body.js convention: forward is -Z at yaw 0, so forward = (-sin yaw, -cos yaw).
@@ -41,6 +41,17 @@ export class Hash {
 const LIMIT = [17, 15, 13, 12, 11, 9, 9, 6];
 const PAINT = [0xc8382f, 0xe8e4da, 0x2b2e33, 0x3763a6, 0xb9bec4, 0x2f7a5a, 0xd9a32b, 0x7a2d3a, 0xf2c230, 0x59626e, 0xeae7df, 0x1d1f23];
 const BEZ = 8;
+// by class: motorway, trunk, primary, secondary, tertiary, residential, unclassified, living_street (and alleys)
+const BUSY = [1, 1, 1, 0.85, 0.55, 0.16, 0.12, 0.04];     // share of traffic a metre of lane attracts
+const TURN = [2, 2, 2, 2, 1.3, 0.45, 0.35, 0.1];          // preference at a junction
+const PER_SUPPLY = 1.65;                                  // cars per weighted 100 lane-metres within 300 m
+const PARKED = 520, PARK_R = 240;
+
+export const nodeKey = (x, z) => (Math.round(x * 10) + 4e6) * 1e7 + Math.round(z * 10) + 4e6;
+/** True where the ground is loaded (or there is nothing to load). */
+export const ready = (game, x, z) => game.city.ready?.(x, z) ?? true;
+/** Residential streets have cars parked along both kerbs. */
+const parking = e => (e.cls === 5 || e.cls === 6) && e.w >= 8;
 
 function makeCar() {
   return {
@@ -61,13 +72,28 @@ export class Traffic {
     this._v = new Vector3(); this._push = new Vector3();
     this._color = new Color();
     this._rand = 12345;
-    this._buildGraph(g);
-    // The same intersection grouping and stop-line offsets the worker paints with. Only the pole placement needs
-    // the tiles, so empty ones are enough here.
-    const empty = { layers: [[], [], [], [], [], []], buildings: [] };
-    this.roads = prepareRoads({ graph: g, NX: 7, NZ: 10, TILE: 512, X0: -1792, Z0: -2560, lLines: [], tiles: new Array(70).fill(empty) });
+    const cap = g.nx.length;
+    this.deg = new Uint8Array(cap);
+    this.trim = new Float32Array(cap);
+    this.nodeCount = new Int16Array(cap);
+    this.nodeIn = new Int32Array(cap);
+    this.nodeDx = new Float32Array(cap);
+    this.nodeDz = new Float32Array(cap);
+    this.nodeLeft = new Uint8Array(cap);
+    this.good = new Uint8Array(1 << 15);
+    this.cells = new Map();          // 128 m cell -> { list: edge ids, supply }
+    this.edgeCell = new Map();       // edge id -> [cell key, supply]
+    this.nodeAt = new Map();         // position -> node id, so stored routes can be found again
+    this.incident = Array.from({ length: cap }, () => []); // node -> edges (graph.out lists only the ways out)
+    this.marks = new Map();          // 64 m cell -> painted crossings (from the loaded full-detail tiles)
+    this.tileMarks = new Map();
+    this.lines = new Map();          // directed edge -> painted stop line
+    this.depth = new Map();
+    this.dirty = new Set();          // nodes whose edges changed
+    this.version = 0;
+    this.target = CARS;
     this._seen = new Int32Array(16);
-    this._depths();
+    this.parked = new Parked(this);
     this.buses = new Buses(game, this);
     const nb = this.buses.count;
     this.cars = [];
@@ -77,16 +103,14 @@ export class Traffic {
     this.statics = [];
     for (let i = 0; i < 64; i++) this.statics.push({ x: 0, z: 0, hx: 0, hz: 1, half: 2.3, v: 0 });
     this.nStatic = 0;
-    this.nodeCount = new Int16Array(g.nx.length);
-    this.nodeIn = new Int32Array(g.nx.length);
-    this.nodeDx = new Float32Array(g.nx.length);
-    this.nodeDz = new Float32Array(g.nx.length);
-    this.nodeLeft = new Uint8Array(g.nx.length);
     this.last = null;
+    this.fill = true;
     this.hitCool = 0;
     this.frame = 0;
     this._mesh();
     this.buses.attach(this.cars, CARS);
+    game.city.on('region', ev => this._region(ev));
+    game.city.on('tile', ev => this._tile(ev));
   }
 
   rand() { this._rand = (this._rand * 16807) % 2147483647; return (this._rand - 1) / 2147483646; }
@@ -104,51 +128,130 @@ export class Traffic {
   }
 
   // ---------- graph ----------
-  _buildGraph(g) {
-    const E = g.edges.length, N = g.nx.length;
-    const deg = this.deg = new Uint8Array(N), wmax = new Float32Array(N);
-    for (const e of g.edges) for (const n of [e.a, e.b]) { deg[n]++; wmax[n] = Math.max(wmax[n], e.w); }
-    this.trim = new Float32Array(N);
-    for (let n = 0; n < N; n++) this.trim[n] = deg[n] < 2 ? 0 : deg[n] === 2 ? 1.5 : wmax[n] * 0.5 + 2;
-    // prune directed edges that only lead to one-way dead ends
-    const good = this.good = new Uint8Array(E * 2);
-    for (let d = 0; d < E * 2; d++) good[d] = (d & 1) && g.edges[d >> 1].oneway ? 0 : 1;
-    for (let changed = true; changed;) {
-      changed = false;
-      for (let d = 0; d < E * 2; d++) {
-        if (!good[d]) continue;
-        const n = this.endNode(d);
-        let ok = false;
-        for (const o of g.out[n]) if (good[o] && (o >> 1) !== (d >> 1)) { ok = true; break; }
-        if (!ok && deg[n] === 1 && !g.edges[d >> 1].oneway) ok = true;
-        if (!ok) { good[d] = 0; changed = true; }
+  _region(ev) {
+    const g = this.graph;
+    this._flush(); // repairs owed from an earlier removal
+    if (ev.type === 'add') {
+      for (const n of ev.nodes) { this.nodeAt.set(nodeKey(g.nx[n], g.nz[n]), n); this.nodeCount[n] = 0; }
+      for (const i of ev.edges) {
+        const e = g.edges[i];
+        if (!e) continue;
+        this._forget(i);
+        this.dirty.add(e.a); this.dirty.add(e.b);
+        this.incident[e.a].push(i); this.incident[e.b].push(i);
+        if (e.len >= 14) {
+          const p = e.pts, m = (p.length >> 2) << 1, k = cellKey(p[m], p[m + 1]);
+          let cell = this.cells.get(k);
+          if (!cell) this.cells.set(k, cell = { list: [], supply: 0 });
+          const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) * 2) * BUSY[e.cls] / 100;
+          cell.list.push(i); cell.supply += supply;
+          this.edgeCell.set(i, [k, supply]);
+        }
       }
+      this._flush();
+    } else {
+      const gone = new Set(ev.edges), freed = new Set(ev.nodes);
+      this.buses.drop(gone);
+      for (let i = 0; i < CARS; i++) {
+        const c = this.cars[i];
+        if (c.active && (gone.has(c.d >> 1) || (c.next >= 0 && gone.has(c.next >> 1)) || (c.hold >= 0 && freed.has(c.hold)))) this.free(c, i);
+      }
+      for (const i of ev.edges) {
+        const e = g.edges[i];
+        if (!e) continue;
+        this._forget(i);
+        this.good[i * 2] = this.good[i * 2 + 1] = 0;
+        this.dirty.add(e.a); this.dirty.add(e.b); // repaired once the graph has dropped them
+        for (const n of [e.a, e.b]) { const list = this.incident[n], k = list.indexOf(i); if (k >= 0) list.splice(k, 1); }
+        const at = this.edgeCell.get(i);
+        if (!at) continue;
+        const cell = this.cells.get(at[0]);
+        cell.list.splice(cell.list.indexOf(i), 1); cell.supply -= at[1];
+        if (!cell.list.length) this.cells.delete(at[0]);
+        this.edgeCell.delete(i);
+      }
+      for (const n of ev.nodes) { this.incident[n].length = 0; this.nodeAt.delete(nodeKey(g.nx[n], g.nz[n])); this.nodeCount[n] = 0; }
     }
-    // spawn cells
-    this.cells = new Map();
-    for (let d = 0; d < E * 2; d++) {
-      const e = g.edges[d >> 1];
-      if (!good[d] || e.len < 14) continue;
-      const p = e.pts, m = (p.length >> 2) << 1;
-      const k = cellKey(p[m], p[m + 1]);
-      let list = this.cells.get(k);
-      if (!list) this.cells.set(k, list = []);
-      const weight = Math.ceil(Math.min(e.len, 150) / 40) * (e.cls <= 3 ? 2 : 1);
-      for (let i = 0; i < weight; i++) list.push(d);
-    }
+    this.version++;
   }
+
+  /** Drops everything cached for edge i. */
+  _forget(i) {
+    for (let k = i * 4; k < i * 4 + 4; k++) this.paths.delete(k);
+    this.lines.delete(i * 2); this.lines.delete(i * 2 + 1);
+    this.depth.delete(i * 2); this.depth.delete(i * 2 + 1);
+    this.parked.drop(i);
+    if (i * 2 + 2 > this.good.length) { const n = new Uint8Array(this.good.length * 2 + i * 2); n.set(this.good); this.good = n; }
+  }
+
+  /** Junction trims and dead-end pruning around the nodes that gained or lost edges. */
+  _flush() {
+    if (!this.dirty.size) return;
+    const g = this.graph, good = this.good, back = [], check = [];
+    for (const n of this.dirty) {
+      const list = this.incident[n];
+      let w = 0;
+      for (const e of list) w = Math.max(w, g.edges[e].w);
+      this.deg[n] = list.length;
+      this.trim[n] = list.length < 2 ? 0 : list.length === 2 ? 1.5 : w * 0.5 + 2;
+      for (const e of list) { this._forget(e); back.push(e * 2, e * 2 + 1); }
+    }
+    // the directed edges that end at node n
+    const into = (n, to) => { for (const e of this.incident[n]) { if (g.edges[e].b === n) to.push(e * 2); if (g.edges[e].a === n) to.push(e * 2 + 1); } };
+    // revive everything that may have gained a way out, then prune what still has none
+    while (back.length) {
+      const d = back.pop();
+      if (good[d] || ((d & 1) && g.edges[d >> 1].oneway)) continue;
+      good[d] = 1; check.push(d);
+      into(this.startNode(d), back);
+    }
+    for (const n of this.dirty) into(n, check);
+    while (check.length) {
+      const d = check.pop();
+      if (!good[d] || this._leadsOn(d)) continue;
+      good[d] = 0;
+      into(this.startNode(d), check);
+    }
+    this.dirty.clear();
+  }
+  _leadsOn(d) {
+    const n = this.endNode(d), list = this.graph.out[n];
+    for (let i = 0; i < list.length; i++) if (this.good[list[i]] && (list[i] >> 1) !== (d >> 1)) return true;
+    return this.deg[n] === 1 && !this.graph.edges[d >> 1].oneway;
+  }
+
+  _tile(ev) {
+    const old = this.tileMarks.get(ev.key);
+    if (old) {
+      for (const [k, c] of old) { const list = this.marks.get(k); list.splice(list.indexOf(c), 1); if (!list.length) this.marks.delete(k); }
+      this.tileMarks.delete(ev.key);
+    }
+    if (ev.type === 'add') {
+      const mine = [];
+      for (const c of ev.crossings ?? []) {
+        const k = markKey(c.x, c.z);
+        let list = this.marks.get(k);
+        if (!list) this.marks.set(k, list = []);
+        list.push(c); mine.push([k, c]);
+      }
+      this.tileMarks.set(ev.key, mine);
+    }
+    this.lines.clear(); this.depth.clear();
+  }
+
   startNode(d) { const e = this.graph.edges[d >> 1]; return d & 1 ? e.b : e.a; }
   endNode(d) { const e = this.graph.edges[d >> 1]; return d & 1 ? e.a : e.b; }
-  lanes(d) { const e = this.graph.edges[d >> 1]; return e.oneway ? (e.w >= 9 ? 2 : 1) : (e.w >= 13 ? 2 : 1); }
+  lanes(d) { const e = this.graph.edges[d >> 1]; return parking(e) ? 1 : e.oneway ? (e.w >= 9 ? 2 : 1) : (e.w >= 13 ? 2 : 1); }
   laneOffset(d, lane) {
     const e = this.graph.edges[d >> 1], n = this.lanes(d);
     if (e.oneway) return n === 1 ? 0 : (lane ? 1 : -1) * e.w * 0.25;
+    if (parking(e)) return 1.35; // inside the parked cars
     return n === 1 ? e.w * 0.25 : e.w * (lane ? 0.375 : 0.125);
   }
 
   /** Lane centre polyline of a directed edge (cached), mitred so offsets stay continuous at bends. */
   path(d, lane) {
-    const key = d * 2 + lane;
+    const key = d * 2 + lane; // edge * 4 + direction * 2 + lane
     let r = this.paths.get(key);
     if (r) return r;
     const e = this.graph.edges[d >> 1], src = e.pts, n = src.length >> 1, rev = d & 1;
@@ -204,7 +307,7 @@ export class Traffic {
         const u = this.sample(this.path(o, 0), Math.min(12, e.len * 0.5), this._pt2);
         const dot = tx * u.tx + tz * u.tz;
         if (dot < -0.75) continue;
-        const w = (dot > 0.8 ? 5 : 1) * (e.cls <= 3 ? 2 : 1);
+        const w = (dot > 0.8 ? 5 : 1) * TURN[e.cls];
         total += w;
         if (this.rand() * total < w) pick = o;
       }
@@ -290,9 +393,13 @@ export class Traffic {
   trySpawn(i, px, pz, fx, fz, anywhere) {
     const c = this.cars[i];
     const rx = px + (this.rand() - 0.5) * 520, rz = pz + (this.rand() - 0.5) * 520;
-    const list = this.cells.get(cellKey(rx, rz));
-    if (!list) return false;
-    const d = list[(this.rand() * list.length) | 0];
+    const cell = this.cells.get(cellKey(rx, rz));
+    if (!cell) return false;
+    const ei = cell.list[(this.rand() * cell.list.length) | 0], e = this.graph.edges[ei];
+    if (this.rand() * 150 > BUSY[e.cls] * Math.min(e.len, 150)) return false; // busy streets and long blocks first
+    let d = ei * 2 + (this.rand() < 0.5 ? 1 : 0);
+    if (!this.good[d]) d ^= 1;
+    if (!this.good[d]) return false;
     const lane = this.lanes(d) > 1 && this.rand() < 0.5 ? 1 : 0;
     const P = this.path(d, lane);
     const s = P.t0 + this.rand() * (P.len - P.t0 - P.t1);
@@ -300,7 +407,7 @@ export class Traffic {
     const dx = q.x - px, dz = q.z - pz, dist = Math.hypot(dx, dz);
     if (dist > 300 || dist < (anywhere ? 25 : 45)) return false;
     if (!anywhere && dist < 220 && dx * fx + dz * fz > -dist * 0.25) return false;
-    if (this._occupied(q.x, q.z, 10)) return false;
+    if (!ready(this.game, q.x, q.z) || this._occupied(q.x, q.z, 10)) return false;
     c.pace = 0.88 + this.rand() * 0.27;
     this.place(c, d, lane, s);
     c.v = LIMIT[this.graph.edges[d >> 1].cls] * 0.6;
@@ -323,6 +430,17 @@ export class Traffic {
     return false;
   }
   _ent(id) { return id < this.total ? this.cars[id] : this.statics[id - this.total]; }
+
+  /** How many cars the streets around (x, z) should carry. */
+  _density(x, z) {
+    let sum = 0;
+    const cx = Math.floor(x / 128), cz = Math.floor(z / 128);
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+      if (i * i + j * j > 6) continue;
+      sum += this.cells.get(cellKey((cx + i) * 128, (cz + j) * 128))?.supply ?? 0;
+    }
+    return Math.min(CARS, Math.round(sum * PER_SUPPLY));
+  }
 
   // ---------- look-ahead ----------
   /** Free distance along the planned path before something is in the way. Sets c.blocker (-2 = player). */
@@ -393,28 +511,41 @@ export class Traffic {
     return true;
   }
 
-  /** Per signalled approach (directed edge): metres from its stop line to the far side of the junction. */
-  _depths() {
-    const g = this.graph, R = this.roads, size = new Map(), at = [];
-    for (const c of R.crossings) {
-      const o = c.along(0, 0), k = `${Math.round(o[0])},${Math.round(o[1])}`;
-      size.set(k, Math.max(size.get(k) ?? 0, c.D));
-      at.push([o, k]);
-    }
-    this.depth = new Map();
-    for (let d = 0; d < g.edges.length * 2; d++) {
-      if (this.stopLine(d) < 0) continue;
-      const n = this.endNode(d);
-      let best = null, bd = Infinity;
-      for (const [o, k] of at) { const q = (o[0] - g.nx[n]) ** 2 + (o[1] - g.nz[n]) ** 2; if (q < bd) { bd = q; best = k; } }
-      this.depth.set(d, 2 * (size.get(best) ?? 8) + 8);
-    }
-  }
-
   /** Painted stop line of directed edge d: metres from its end node, or -1 if it has none. */
   stopLine(d) {
-    const t = this.roads.trims.get((d >> 1) * 2 + (d & 1 ? 0 : 1));
-    return t === undefined ? -1 : t - 1;
+    let v = this.lines.get(d);
+    if (v === undefined) this.lines.set(d, v = this._findLine(d));
+    return v;
+  }
+
+  _findLine(d) {
+    const g = this.graph, e = g.edges[d >> 1], n = this.endNode(d);
+    if (g.owner[n] < 0 || g.owner[this.startNode(d)] === g.owner[n] || e.cls === 0) return -1;
+    const p = e.pts, last = (p.length >> 1) - 1, rev = d & 1;
+    const px = i => p[(rev ? i : last - i) * 2], pz = i => p[(rev ? i : last - i) * 2 + 1]; // counted from the end node
+    // which way this approach leaves the junction
+    let ux = 0, uz = 0;
+    for (let i = 1; i <= last; i++) { ux = px(i) - px(0); uz = pz(i) - pz(0); if (ux * ux + uz * uz > 100) break; }
+    const ul = Math.hypot(ux, uz) || 1;
+    let best = null, bd = 45 * 45;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      for (const c of this.marks.get(markKey(px(0) + i * 64, pz(0) + j * 64)) ?? []) {
+        const q = (c.x - px(0)) ** 2 + (c.z - pz(0)) ** 2;
+        if (q < bd && (c.dx * ux + c.dz * uz) / ul > 0.75) { bd = q; best = c; }
+      }
+    }
+    // nothing painted here yet (the tile is not in full detail): stop clear of the junction
+    if (!best) return this.deg[n] > 2 ? this.trim[n] + 3 : -1;
+    this.depth.set(d, 2 * best.D + 8);
+    const want = best.D + 4.4;
+    let s = 0, a = (px(0) - best.x) * best.dx + (pz(0) - best.z) * best.dz;
+    if (a >= want) return 0;
+    for (let i = 1; i <= last; i++) {
+      const b = (px(i) - best.x) * best.dx + (pz(i) - best.z) * best.dz, l = Math.hypot(px(i) - px(i - 1), pz(i) - pz(i - 1));
+      if (b >= want) return s + l * (want - a) / (b - a);
+      s += l; a = b;
+    }
+    return s + want - a; // a very short approach: the line lies back on the edge before it
   }
 
   /** Metres from the front bumper to the next stop line on the route; sets this._appr to its edge. */
@@ -479,7 +610,7 @@ export class Traffic {
       if (c.turnV < target) target = Math.min(target, Math.sqrt(c.turnV * c.turnV + 4.4 * Math.max(0, rest)));
       const node = this.endNode(c.d);
       // unsignalled junctions take turns; signalled ones are ruled by their stop lines below
-      if (this.deg[node] > 2 && this.roads.owner[node] < 0) {
+      if (this.deg[node] > 2 && g.owner[node] < 0) {
         const reach = c.v * c.v / 6 + 5;
         const toLine = rest - c.half - 0.3;
         if (toLine < reach && c.hold !== node && !this._tryEnter(c, node, rest)) gap = Math.min(gap, Math.max(0, toLine));
@@ -491,7 +622,7 @@ export class Traffic {
     if (line > -1.5 && line < c.v * c.v / 6 + 8) {
       const d = this._appr, A = this.path(d, this._apprLane), t = this.sample(A, A.len - A.t1, this._pt2);
       const state = this.game.city.signal(this.endNode(d), t.tx, t.tz);
-      if (state === 2 || (state === 1 && line > c.v * c.v / 9) || (c.waited < 40 && line < c.v * c.v / 8 + 4 && this._noRoom(c, line, this.depth.get(d)))) {
+      if (state === 2 || (state === 1 && line > c.v * c.v / 9) || (c.waited < 40 && line < c.v * c.v / 8 + 4 && this._noRoom(c, line, this.depth.get(d) ?? 24))) {
         gap = Math.min(gap, Math.max(0, line));
         c.atLight = 1;
       }
@@ -524,7 +655,12 @@ export class Traffic {
     } else {
       c.s += step;
       if (c.s >= P.len - P.t1) {
-        if (c.next < 0) { this.free(c, i); return; }
+        if (c.next < 0) {
+          // the road ends here (edge of what is loaded): wait until nobody is looking, or a way on appears
+          if (this._unseen(c)) { this.free(c, i); return; }
+          c.s = P.len - P.t1; c.v = 0; this.chooseNext(c);
+          return;
+        }
         this._connector(c);
         c.conn = 1; c.u = Math.min(c.clen * 0.99, c.s - (P.len - P.t1));
       }
@@ -543,6 +679,12 @@ export class Traffic {
       c.honkT += dt;
       if (c.honkT > 1.6) { c.honkT = -3 - this.rand() * 4; this.game.audio?.honk?.(c.x, c.z); }
     } else if (c.honkT > 0) c.honkT = 0;
+  }
+
+  /** Far enough, or behind the camera, to remove without anyone seeing. */
+  _unseen(c) {
+    const dx = c.x - this._px, dz = c.z - this._pz, d2 = dx * dx + dz * dz;
+    return d2 > 250 * 250 || (d2 > 50 * 50 && dx * this._fx + dz * this._fz < -0.3 * Math.sqrt(d2));
   }
 
   _knocked(c, dt) {
@@ -565,7 +707,7 @@ export class Traffic {
   }
 
   _knock(c, vx, vz, spin) {
-    if (c.type === 1) return;
+    if (c.type) return;
     this._release(c);
     c.knocked = true; c.vx = vx; c.vz = vz; c.spin = spin; c.age = 0;
   }
@@ -587,7 +729,7 @@ export class Traffic {
         const rel = (c.vx - veh.vel.x) * nx + (c.vz - veh.vel.z) * nz; // closing speed
         at.x += nx * (2.1 - d); at.z += nz * (2.1 - d);
         if (rel > 0) {
-          const give = c.type === 1 ? 1.1 : 0.45;
+          const give = c.type === 1 ? 1.1 : c.type === 2 ? 1 : 0.45;
           veh.vel.x += nx * rel * give; veh.vel.z += nz * rel * give;
           if (rel > 2.5 && c.type === 0) {
             this._knock(c, c.vx - nx * rel * 0.8, c.vz - nz * rel * 0.8, (this.rand() - 0.5) * rel * 0.35);
@@ -622,10 +764,12 @@ export class Traffic {
     let fx = 0, fz = 0;
     if (cam) { cam.getWorldDirection(this._v); const l = Math.hypot(this._v.x, this._v.z) || 1; fx = this._v.x / l; fz = this._v.z / l; }
 
-    let fill = false;
-    if (!this.last) { this.last = new Vector3(px, 0, pz); fill = true; }
+    this._px = px; this._pz = pz; this._fx = fx; this._fz = fz;
+    this._flush();
+
+    if (!this.last) this.last = new Vector3(px, 0, pz);
     else if (Math.hypot(px - this.last.x, pz - this.last.z) > 120) {
-      fill = true;
+      this.fill = true;
       for (let i = 0; i < CARS; i++) if (this.cars[i].active) this.free(this.cars[i], i);
     }
     this.last.set(px, 0, pz);
@@ -648,14 +792,17 @@ export class Traffic {
     const onStreet = P.pos.y < 2 && P.pos.y > -1 && P.mode !== 'boat';
     pl.on = onStreet; pl.x = P.pos.x; pl.z = P.pos.z; pl.r = P.mode === 'car' ? 2.6 : 1.7;
 
-    // spawn
-    if (fill) {
-      let tries = 6000;
-      for (let i = 0; i < CARS && tries > 0; i++) if (!this.cars[i].active) while (tries-- > 0 && !this.trySpawn(i, px, pz, fx, fz, true));
-    } else {
-      let tries = 8;
-      for (let i = 0; i < CARS && tries > 0; i++) if (!this.cars[i].active) while (tries-- > 0 && !this.trySpawn(i, px, pz, fx, fz, false));
+    // spawn, as many as the streets here carry
+    if (this.fill || this.frame % 20 === 0) this.target = this._density(px, pz);
+    let live = 0;
+    for (let i = 0; i < CARS; i++) if (this.cars[i].active) live++;
+    const all = this.fill && this.target > 0 && ready(game, px, pz);
+    let tries = all ? 6000 : 8;
+    for (let i = 0; i < CARS && tries > 0 && live < this.target; i++) {
+      if (this.cars[i].active) continue;
+      while (tries-- > 0) if (this.trySpawn(i, px, pz, fx, fz, all)) { live++; break; }
     }
+    if (all) this.fill = false;
 
     for (let i = 0; i < this.total; i++) {
       const c = this.cars[i];
@@ -664,8 +811,9 @@ export class Traffic {
       c.age += dt;
       if (i < CARS) {
         const behind = dx * fx + dz * fz < -0.3 * Math.sqrt(dist2);
-        if (dist2 > 350 * 350 || (c.knocked && (dist2 > 220 * 220 || (c.age > 30 && behind && dist2 > 900)))
-          || (c.waited > 30 && !c.atLight && behind && dist2 > 2500) || (c.waited > 60 && dist2 > 6400)) { this.free(c, i); continue; }
+        if (dist2 > 480 * 480 || (dist2 > 350 * 350 && behind) || (c.knocked && behind && (dist2 > 220 * 220 || (c.age > 30 && dist2 > 900)))
+          || (c.waited > 30 && !c.atLight && behind && dist2 > 2500)
+          || (dist2 > 150 * 150 && ((this.frame + i) & 31) === 0 && !ready(game, c.x, c.z))) { this.free(c, i); continue; }
       }
       if (c.knocked) this._knocked(c, dt);
       else this._drive(c, i, dt, pl, dist2 < 8100);
@@ -675,6 +823,8 @@ export class Traffic {
     }
     this.mesh.instanceMatrix.needsUpdate = true;
     this.buses.update(dt);
+    this.parked.update(px, pz);
+    if (P.mode !== 'boat') this.parked.near(px, pz, 30, c => this._contact(c, P, dt));
   }
 
   /** Removes the nearest car within r of pos and describes it, so vehicles.js can make it drivable. */
@@ -687,6 +837,8 @@ export class Traffic {
       const d = (c.x - pos.x) ** 2 + (c.z - pos.z) ** 2;
       if (d < bd) { bd = d; best = i; }
     }
+    const kerb = this.parked.take(pos.x, pos.z, Math.sqrt(bd)); // one at the kerb that is nearer
+    if (kerb) return kerb;
     if (best < 0) return null;
     const c = this.cars[best];
     const res = { x: c.x, z: c.z, yaw: yawOf(c.hx, c.hz), color: c.color };
@@ -703,7 +855,132 @@ export class Traffic {
       const m = c.half - 1.1;
       for (let k = -m; k <= m + 0.01; k += c.type ? m / 2 : m * 2) fn(c.x + c.hx * k, c.z + c.hz * k, 1.15, c.vx, c.vz);
     }
+    this.parked.near(x, z, r + 3, c => { for (let k = -1.1; k <= 1.2; k += 2.2) fn(c.x + c.hx * k, c.z + c.hz * k, 1.1, 0, 0); });
   }
 }
 
+/** A car at the kerb in as few triangles as will do; the dark parts stay dark under any paint. */
+function parkedGeometry() {
+  const dark = 0x14161a, paint = 0xffffff, glass = 0x27333f;
+  return boxes([
+    [0, 0.62, 0, 1.86, 0.52, 4.4, paint], [0, 1.05, 0.25, 1.68, 0.36, 2.3, glass], [0, 1.27, 0.3, 1.6, 0.1, 1.8, paint],
+    [0, 0.33, -1.35, 1.94, 0.6, 0.66, dark], [0, 0.33, 1.4, 1.94, 0.6, 0.66, dark],
+    [0, 0.66, -2.21, 1.6, 0.14, 0.04, 0xf4f1d8], [0, 0.72, 2.21, 1.6, 0.14, 0.04, 0x8c1b14],
+  ]);
+}
+
+/**
+ * Cars parked along residential streets: not agents, only instances. Where they stand follows from the street
+ * itself, so they are the same every time you come back.
+ */
+class Parked {
+  constructor(traffic) {
+    this.traffic = traffic;
+    this.slots = new Map();            // edge id -> [x, z, hx, hz, paint] * n
+    this.taken = new Set();            // positions the player drove off from
+    this.pos = new Float32Array(PARKED * 4);
+    this.paint = new Int32Array(PARKED);
+    this.n = 0; this.x = 1e9; this.z = 1e9; this.version = -1;
+    this.car = { x: 0, z: 0, hx: 0, hz: 1, half: 2.25, vx: 0, vz: 0, v: 0, type: 2 };
+    this.mesh = instanced(traffic.game.scene, parkedGeometry(), PARKED, new MeshLambertNodeMaterial({ vertexColors: true }));
+    this.colour = new Color();
+    this.mesh.setColorAt(0, this.colour);
+  }
+
+  drop(i) { this.slots.delete(i); }
+
+  _edge(i) {
+    let a = this.slots.get(i);
+    if (a) return a;
+    const T = this.traffic, g = T.graph, e = g.edges[i], col = T.game.col, out = [];
+    if (parking(e)) {
+      const p = e.pts, off = e.w / 2 - 1.05;
+      const from = T.trim[e.a] + 5, to = e.len - T.trim[e.b] - 5;
+      let s0 = 0;
+      for (let k = 0; k + 3 < p.length; k += 2) {
+        const dx = p[k + 2] - p[k], dz = p[k + 3] - p[k + 1], l = Math.hypot(dx, dz) || 1, tx = dx / l, tz = dz / l;
+        for (let s = Math.max(2.6, from - s0); s < Math.min(l - 2.6, to - s0); s += 6.2) {
+          for (let side = -1; side <= 1; side += 2) {
+            const x = p[k] + tx * s - tz * off * side, z = p[k + 1] + tz * s + tx * off * side;
+            const h = hash(x, z);
+            if ((h & 7) > 3 || (col && !(Math.abs(col.floor(x, z, 0.6)) < 0.08))) continue; // half the spaces free; on the road only
+            const way = e.oneway ? 1 : side;
+            out.push(x, z, tx * way, tz * way, (h >>> 3) % PAINT.length);
+          }
+        }
+        s0 += l;
+      }
+    }
+    this.slots.set(i, a = Float32Array.from(out));
+    return a;
+  }
+
+  update(px, pz) {
+    const T = this.traffic;
+    if (Math.hypot(px - this.x, pz - this.z) < 25 && T.version === this.version) return;
+    if (!ready(T.game, px, pz)) return;
+    this.x = px; this.z = pz; this.version = T.version;
+    const cx = Math.floor(px / 128), cz = Math.floor(pz / 128), others = T.game.vehicles?.list ?? [];
+    let n = 0;
+    // nearest cells first, so the limit is spent close by
+    for (let ring = 0; ring <= 2; ring++) for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) {
+      if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
+      for (const e of T.cells.get(cellKey((cx + i) * 128, (cz + j) * 128))?.list ?? []) {
+        const mx = T.graph.edges[e].pts[0], mz = T.graph.edges[e].pts[1];
+        if (!ready(T.game, mx, mz)) continue;
+        const a = this._edge(e);
+        for (let k = 0; k < a.length && n < PARKED; k += 5) {
+          const x = a[k], z = a[k + 1];
+          if ((x - px) ** 2 + (z - pz) ** 2 > PARK_R * PARK_R || this.taken.has(nodeKey(x, z))) continue;
+          let clash = false;
+          for (let v = 0; v < others.length; v++) if ((others[v].pos.x - x) ** 2 + (others[v].pos.z - z) ** 2 < 20) { clash = true; break; }
+          if (clash) continue;
+          this.pos[n * 4] = x; this.pos[n * 4 + 1] = z; this.pos[n * 4 + 2] = a[k + 2]; this.pos[n * 4 + 3] = a[k + 3];
+          this.paint[n] = PAINT[a[k + 4]];
+          putMatrix(this.mesh.instanceMatrix.array, n, x, 0, z, a[k + 2] * FORWARD, a[k + 3] * FORWARD);
+          this.mesh.setColorAt(n, this.colour.setHex(PAINT[a[k + 4]]));
+          n++;
+        }
+      }
+    }
+    this.n = n;
+    this.mesh.count = Math.max(1, n);
+    if (!n) this.mesh.instanceMatrix.array.fill(0, 0, 16);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.instanceColor.needsUpdate = true;
+  }
+
+  near(x, z, r, fn) {
+    const p = this.pos, c = this.car;
+    for (let i = 0; i < this.n; i++) {
+      const dx = p[i * 4] - x, dz = p[i * 4 + 1] - z;
+      if (dx * dx + dz * dz > r * r) continue;
+      c.x = p[i * 4]; c.z = p[i * 4 + 1]; c.hx = p[i * 4 + 2]; c.hz = p[i * 4 + 3]; c.vx = c.vz = 0;
+      fn(c);
+    }
+  }
+
+  take(x, z, r) {
+    let best = -1, bd = r * r;
+    for (let i = 0; i < this.n; i++) {
+      const d = (this.pos[i * 4] - x) ** 2 + (this.pos[i * 4 + 1] - z) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    }
+    if (best < 0) return null;
+    const px = this.pos[best * 4], pz = this.pos[best * 4 + 1];
+    const res = { x: px, z: pz, yaw: yawOf(this.pos[best * 4 + 2], this.pos[best * 4 + 3]), color: this.paint[best] };
+    this.taken.add(nodeKey(px, pz));
+    this.version = -1;
+    this.pos[best * 4] = 1e9;
+    this.mesh.instanceMatrix.array.fill(0, best * 16, best * 16 + 16);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    return res;
+  }
+}
+
+function hash(x, z) {
+  const h = Math.imul(Math.round(x * 2) | 0, 73856093) ^ Math.imul(Math.round(z * 2) | 0, 19349663);
+  return Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0;
+}
+function markKey(x, z) { return (Math.floor(x / 64) + 4096) * 16384 + Math.floor(z / 64) + 4096; }
 function cellKey(x, z) { return (Math.floor(x / 128) + 512) * 4096 + Math.floor(z / 128) + 512; }

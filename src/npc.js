@@ -1,6 +1,6 @@
 // Named characters at fixed places: talk with F, pick a reply with 1-3, get missions and hints.
 import { Mesh, OctahedronGeometry, MeshBasicMaterial, Vector3 } from 'three/webgpu';
-import { addInteract } from './traffic.js';
+import { addInteract, ready } from './traffic.js';
 import { Figures, POSE } from './people.js';
 import { MISSIONS, at, fmt } from './missions.js';
 
@@ -125,10 +125,11 @@ export class Npc {
     if (!this.hooked && game.missions?.onResult) { game.missions.onResult(r => this.react(r)); this.hooked = true; }
     this.t += dt;
     this.near = null;
+    let snaps = 1; // finding a spot on the pavement is a search: one character a frame
     for (const n of this.list) {
       const d = Math.hypot(n.x - P.pos.x, n.z - P.pos.z);
-      // as soon as its tile is in, so nobody shifts when the player arrives
-      if (!n.snapped && game.col?.tiles?.some(t => n.x >= t.x0 && n.x <= t.x1 && n.z >= t.z0 && n.z <= t.z1)) n.snapped = this._snap(n);
+      // once the ground is in and before the player is close enough to see it move
+      if (!n.snapped && snaps > 0 && d < 300 && ready(game, n.x, n.z)) { n.snapped = this._snap(n); snaps--; }
       const facing = d < 8;
       if (facing) {
         const want = Math.atan2(-(P.pos.x - n.x), -(P.pos.z - n.z));
