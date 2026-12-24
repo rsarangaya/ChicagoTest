@@ -330,25 +330,83 @@ function stationBoards(labels, items) {
   }
 }
 
-/** Name boards of every station: one draw, only the near ones. Returns update(camera position). */
+// Board atlas: a few slots, repainted with whatever stations are near (10 names at most within RANGE).
+const BW = 1024, BH = 1024, SLOT_W = 448, SLOT_H = 100;
+
+/**
+ * Name boards of every station: one draw, only the near ones. Returns update(camera position), to be
+ * called each frame. Nothing is painted or uploaded until the game has drawn its first frame
+ * (window.__game.stats); painting is then spread over frames and the boards appear when it is done.
+ */
 export function stationSigns(scene) {
   const labels = [{ text: '', bg: '#3a3f44', w: 16, h: 16 }], list = [];
   stationBoards(labels, list);
   if (!list.length) return () => {};
   const items = Float32Array.from(list);
-  const atlas = makeTextAtlas(labels);
-  const boxes = new SignBoxes(atlas, 768);
+  const headless = typeof document === 'undefined'; // node tests: nothing is drawn, everything at once
+  const canvas = headless ? { width: 0, height: 0 } : document.createElement('canvas');
+  canvas.width = BW;
+  canvas.height = BH;
+  const ctx = canvas.getContext?.('2d');
+  // not a CanvasTexture: that one is uploaded, still empty, by the first material that compiles with it
+  const tex = new THREE.Texture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  const slots = Array.from({ length: Math.floor(BW / SLOT_W) * Math.floor(BH / SLOT_H) }, (_, i) => ({
+    x: (i % Math.floor(BW / SLOT_W)) * SLOT_W + PAD, y: Math.floor(i / Math.floor(BW / SLOT_W)) * SLOT_H + PAD,
+    label: -1, used: 0, rect: [0, 0, 0, 0],
+  }));
+  const slotOf = new Map();
+  const boxes = new SignBoxes({ texture: tex }, 768);
   boxes.mesh.visible = false;
-  atlas.ready.then(() => { boxes.mesh.visible = true; });
   scene.add(boxes.mesh);
-  let cell = '';
+
+  const paint = (label, stamp) => {
+    let slot = null;
+    for (const s of slots) if (s.used < stamp && (!slot || s.used < slot.used)) slot = s;
+    if (!slot) return;
+    slotOf.delete(slot.label);
+    slotOf.set(label, slot);
+    slot.label = label;
+    slot.used = stamp;
+    const { w, h } = labels[label], { x, y } = slot;
+    slot.rect = [(x + 0.5) / BW, 1 - (y + h - 0.5) / BH, (x + w - 0.5) / BW, 1 - (y + 0.5) / BH];
+    if (ctx) drawLabel(ctx, labels[label], { x, y, w, h });
+  };
+
+  let cell = '', mx = 0, mz = 0, stamp = 0, stale = false;
+  let shown = [], todo = null; // box offsets of this cell, and the labels it still needs painted
   return (at) => {
     const cx = Math.floor(at.x / CELL), cz = Math.floor(at.z / CELL), high = at.y > HIGH;
-    if (cell === `${cx},${cz},${high}`) return;
-    cell = `${cx},${cz},${high}`;
-    const mx = (cx + 0.5) * CELL, mz = (cz + 0.5) * CELL;
+    const key = `${cx},${cz},${high}`;
+    if (key !== cell) {
+      cell = key;
+      mx = (cx + 0.5) * CELL;
+      mz = (cz + 0.5) * CELL;
+      shown = [];
+      for (let o = 0; o < items.length && !high; o += 8) if (near(items, o, mx, mz)) shown.push(o);
+      stamp++;
+      todo = [];
+      for (const label of new Set(shown.map((o) => items[o + 7]))) {
+        const slot = slotOf.get(label);
+        if (slot) slot.used = stamp;
+        else todo.push(label);
+      }
+    }
+    if (!todo || (!headless && !window.__game?.stats)) return;
+    const t = performance.now();
+    while (todo.length && (headless || performance.now() - t < SLICE_MS)) {
+      paint(todo.pop(), stamp);
+      stale = true;
+    }
+    if (todo.length) return;
+    todo = null;
+    // instances and texture change in the same frame
     boxes.begin(mx, mz);
-    for (let o = 0; o < items.length && !high; o += 8) if (near(items, o, mx, mz)) boxes.add(items, o, atlas.uv(items[o + 7]));
+    for (const o of shown) boxes.add(items, o, (slotOf.get(items[o + 7]) || slots[0]).rect);
     boxes.end();
+    if (stale) { tex.needsUpdate = true; stale = false; }
+    boxes.mesh.visible = true;
   };
 }
