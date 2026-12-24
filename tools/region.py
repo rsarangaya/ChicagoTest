@@ -69,7 +69,7 @@ def build(rx, rz, cache, out):
     segs, lu, la, infra = load("seg"), load("landuse"), load("land"), load("infra")
 
     # ---------- ground ----------
-    surface, paths = [], []
+    surface, paths, aisles = [], [], []
     for s in segs:
         g, c = s["g"], s["class"]
         if s["subtype"] != "road" or g.geom_type != "LineString" or g.length < 0.5: continue
@@ -77,6 +77,7 @@ def build(rx, rz, cache, out):
             if not s["road_flags"] and not s["level_rules"] and s["subclass"] not in ("sidewalk", "crosswalk"): paths.append(g)
             continue
         if c not in WIDTH: continue
+        if s["subclass"] == "parking_aisle" and G.get("cta4c") and not s["level_rules"] and not s["road_flags"]: aisles.append(g.simplify(0.5))
         if s["subclass"] in ("driveway", "parking_aisle") and not g.intersects(DTB): continue
         ow = any(r["access_type"] == "denied" and (r.get("when") or {}).get("heading") for r in s["access_restrictions"] or [])
         for a, b, lv, p in pieces(s):
@@ -108,6 +109,26 @@ def build(rx, rz, cache, out):
     rail = inter(union([p.simplify(0.3).buffer(2.6, cap_style="flat") for p in G["grade"]]), rest); rest = diff(rest, rail)
     grass = diff(inter(green, rest), pave); rest = diff(rest, grass)
     walk = join(rest, diff(bridge, road))
+    # parking lots (4c): mapped parking areas and the ground along parking aisles, taken out of pavement and grass
+    lots, lot_src = Polygon(), []
+    if G.get("cta4c"):
+        lot_src = [shapely.make_valid(r["g"].simplify(0.5)) for r in infra if r["class"] == "parking" and isp(r) and r["g"].area > 60 and r["id"] not in G["garages"]]
+        lot_src = [g for g in lot_src if g.intersects(AREA)]
+        ways = [a.buffer(4.5, cap_style="flat", join_style="mitre") for a in aisles if a.distance(AREA) < 5]
+        if lot_src or ways:
+            paved = walk   # not out of parks and lawns: garages lie under them
+            lots = union([p for p in polys(inter(union(lot_src + ways), paved)) if p.area > 60])
+            walk = diff(walk, lots)
+    lot_tree = STRtree(lot_src) if lot_src else None
+    def bearing(p):   # direction of the longest side of the lot (degrees from east towards south, 0..179): stall rows follow it
+        if lot_tree is not None:
+            near = lot_tree.query(p, predicate="intersects")
+            if len(near): p = max((lot_src[j] for j in near), key=lambda g: g.intersection(p).area)
+        r = p.minimum_rotated_rectangle
+        if r.geom_type != "Polygon": return 0
+        c = list(r.exterior.coords)
+        a, b = max(((c[0], c[1]), (c[1], c[2])), key=lambda e: math.dist(*e))
+        return round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))) % 180
     LAYER = [road, walk, grass, sand, rail, bridge]
     shore = diff(AREA, water_in).boundary
     railings = shapely.intersection(bridge.boundary, water_in.buffer(-0.35))
@@ -158,6 +179,8 @@ def build(rx, rz, cache, out):
     shapely.prepare(trim)
     trim_low = G.get("trim_low", Polygon())
     shapely.prepare(trim_low)
+    flights = G.get("stairs4c", Polygon())   # 4c stairs: headroom up to the platforms
+    shapely.prepare(flights)
     boxes = collections.defaultdict(list)   # tile -> (lo, hi, apex, colour, style byte, ring)
     W = Writer(10, ox, oz)
     def put(lo, hi, apex, col, st, p):
@@ -190,9 +213,11 @@ def build(rx, rz, cache, out):
     def add(g, lo, hi, apex, col, st, tol):
         g = g.simplify(tol)
         if lo < 10.9 and hi > 6.2 and trim.intersects(g): g = shapely.make_valid(g.difference(trim))   # trains and platforms stay clear
-        if lo < 4 and hi > 0.5 and trim_low.intersects(g): g = shapely.make_valid(g.difference(trim_low))   # ground-level tracks, stairs
+        if lo < 4.5 and hi > 0.5 and trim_low.intersects(g): g = shapely.make_valid(g.difference(trim_low))   # ground-level tracks, stairs
+        if lo < 9.5 and hi > 0.5 and flights.intersects(g): g = shapely.make_valid(g.difference(flights))
         for p in polys(g):
-            if p.area >= 3: put(lo, hi, apex, col, st, p)
+            for q in (unholed(p) if G.get("cta4c") else (p,)):
+                if q.area >= 3: put(lo, hi, apex, col, st, q)
     for i, (r, nm, g, h, c, dt) in enumerate(raw):
         if dt:
             h = 10 if "Bridgehouse" in nm else h if nm in HEIGHT else sane(r, g, h)
@@ -257,7 +282,7 @@ def build(rx, rz, cache, out):
                 if mine(x, z) and r["g"].contains(Point(x, z)): trees.append(Point(x, z))
     trees = [t for t in trees if mine(t.x, t.y)]
     if trees:
-        bad = [road, water_in, L["stairs"].buffer(1.5), trim_low, Point(582.5, 1466).buffer(44), Point(220.5, 701.5).buffer(14), *[q[2] for q in raw]]
+        bad = [road, lots, water_in, L["stairs"].buffer(1.5), trim_low, Point(582.5, 1466).buffer(44), Point(220.5, 701.5).buffer(14), *[q[2] for q in raw]]
         pts = shapely.points([(t.x, t.y) for t in trees])
         inside = set(STRtree(bad).query(pts, predicate="within")[0].tolist())
         trees = [t for i, t in enumerate(trees) if i not in inside]
@@ -312,6 +337,13 @@ def build(rx, rz, cache, out):
     W.put(len(G["elev"]))
     for l in G["elev"]: W.ring(l.coords)
     W.put(0, 0)   # far land and far buildings live in far.json
+    if G.get("cta4c"):   # trailing section: parking lots, per tile in the same order: count, then (stall bearing, polygon)
+        for tz in range(4):
+            for tx in range(4):
+                cell = box(ox + tx * TILE, oz + tz * TILE, ox + (tx + 1) * TILE, oz + (tz + 1) * TILE)
+                ps = [p for p in polys(shapely.intersection(lots, cell, grid_size=0.1)) if p.area > 20]
+                W.put(len(ps)); stat["lots"] += len(ps)
+                for p in ps: W.put(bearing(p)); W.poly(p)
     data = W.data()
     names = sorted({e[6] for e in edges} - {""})
     nid = {n: i for i, n in enumerate(names)}

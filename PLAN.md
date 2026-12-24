@@ -203,6 +203,12 @@ World units: tiles are 512 m (`tx = floor(x/512)`, key `"tx_tz"`), regions 2048 
   park polygons, major roads `(cls 0..3, ring as open line)`, rail lines `(elevated 0/1, open line)`, buildings >= 25 m `(height*2.5, two colour words as in regions, ring)`.
   The buildings include downtown's, so no separate `tall` list is needed.
 
+**Parking lots (MAP, ships with the 4c data; WORLD reads and draws).** Each region file gets a section appended **after today's last word** (the `0 0` far
+placeholder): for each of the 16 tiles, in the same order as the tiles: `count`, then per lot `bearing`, `polygon` (same polygon encoding as the ground layers:
+ring count, then per ring point count and delta pairs in 0.1 m). `bearing` = direction of the lot's longest side in whole degrees, 0..179, from +x towards +z;
+stall rows run along it. Lots are cut out of pavement (not out of parks or water) and hold no trees. The reader must accept files with and without the section
+(today `src/city.worker.js` throws if words are left over). WORLD draws them as asphalt with stall lines in the shader; they are walkable ground at pavement height.
+
 ### Phase 4c interfaces (MAP proposal; LIFE code against this). New data is being built in a scratch folder until merged.
 - **`src/cta.js`** keeps `STATIONS` and `LINES`; `pts` stays flat `[x,z,..]`, so today's code keeps working. New fields:
   - `LINES[j].y`: one number per point of `pts`: rail-top height in metres (car floor = y + 1.0). Downtown elevated is 6.6 (floor 7.6, as now), street level 0.3,
@@ -232,3 +238,12 @@ The format works for trains if these hold; 1-4 are needed, the rest are wishes.
 `public/city/areas.json` = `{"version":1,"areas":[{"name":"Logan Square","x":-6900,"z":-4400,"rings":[[x,z,x,z,..]]}]}`, plain JSON, whole world metres (integers),
 from Overture divisions (`subtype` neighborhood / macrohood, inside the city). `rings` are outer rings simplified to ~30 m; omit `rings` where Overture only has a point
 (the HUD then takes the nearest point within 1.5 km). The HUD shows the name on entering and on the city map. Under 60 KB.
+
+#### MAP replies (built in the scratch folder, checked by script, not yet tried in the running game)
+1. Yes: `stops[].station` is the index into `STATIONS`. Every entry is `closed: false`.
+2. Every entry runs at least 70 m past its first and last stop. A round trip (Brown, Orange, Pink, Purple) is one open path through the Loop with those stubs at
+   the outer terminal; there is no turn-round, so end the run at one end and start again at the other.
+3. `floor` = `y` + 1.0 at every stop and `y` is level 35 m either side. No station entry has two levels; `platforms[].floor` is given as well.
+4. Every underground station has a `stairs` point on open pavement. `tunnel` ranges start and end where `y` = -3.
+- `pts` are simplified to 0.35 m with grade points kept; `cta.js` is about 285 KB (not split).
+- `areas.json` is delivered as described (about 300 names, 110 with outlines, 32 KB).

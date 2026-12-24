@@ -26,11 +26,11 @@ def split_layers(D, C, todo):
     cols = dict(building="id names class subtype height num_floors min_height is_underground facade_color roof_shape roof_height geometry bbox",
                 part="building_id height num_floors min_height min_floor is_underground facade_color roof_shape roof_height geometry bbox",
                 seg="id names class subclass subtype connectors road_flags rail_flags level_rules access_restrictions geometry bbox",
-                water="names class geometry bbox", landuse="class geometry bbox", land="id class geometry bbox", infra="class geometry bbox")
+                water="names class geometry bbox", landuse="class geometry bbox", land="id class geometry bbox", infra="id class geometry bbox" if NEXT else "class geometry bbox")
     for name, c in cols.items():
         t0 = time.time()
         extra = None
-        if name == "infra": extra = pc.field("class").isin(["pier", "traffic_signals", "runway", "taxiway", "apron"])
+        if name == "infra": extra = pc.field("class").isin(["pier", "traffic_signals", "runway", "taxiway", "apron"] + (["parking"] if NEXT else []))
         t = table(f"{D}/d_{name}.parquet", area, c.split(), extra)
         b = t.column("bbox").combine_chunks()
         f = {k: b.field(k).to_numpy(zero_copy_only=False) for k in ("xmin", "xmax", "ymin", "ymax")}
@@ -63,6 +63,13 @@ def shared(D, C, todo):
         import cta_city
         X = cta_city.build(D, segs, L, f"{NEXT}/src/cta.js")
         L = dict(L, boxes=L["boxes"] + X["boxes"], stairs=shapely.union(L["stairs"], X["stairs"]))
+    garages = set()   # "parking" that is not a lot on the ground: garages, underground, rooftops, bays along the street
+    if NEXT and os.path.exists(f"{D}/d_parking.parquet"):
+        for r in table(f"{D}/d_parking.parquet").to_pylist():
+            tags = dict(r.get("source_tags") or [])
+            if (r.get("level") or 0) or tags.get("building") not in (None, "no") or tags.get("covered") == "yes" or tags.get("layer", "0") != "0" \
+                    or tags.get("parking") in ("multi-storey", "underground", "rooftop", "lane", "street_side", "layby") or tags.get("location") == "underground":
+                garages.add(r["id"])
     BOX = box(*DT)
     buildings = rows(table(f"{D}/d_building.parquet", DT, ["class", "geometry", "bbox"], pc.field("class").isin(["shelter", "train_station", "roof"])))
     canopy = downtown.canopies(buildings, shapely.union_all([p for p in elev if p.intersects(BOX)]))
@@ -97,7 +104,7 @@ def shared(D, C, todo):
                  columns=[c for c in columns if rbox(*k)[0] <= c[0] < rbox(*k)[2] and rbox(*k)[1] <= c[1] < rbox(*k)[3]],
                  grade=[grade[i] for i in tree_g.query(A)],
                  elev=[q.simplify(0.2) for i in tree_e.query(R) for q in lines(elev[i].intersection(R)) if q.length > 0.3],
-                 downtown=L, trim=shapely.MultiPolygon([t for t, _ in parts if t.intersects(A)]), canopy=canopy,
+                 cta4c=bool(X), garages=garages, stairs4c=X["stairs"] if X else Polygon(), downtown=L, trim=shapely.MultiPolygon([t for t, _ in parts if t.intersects(A)]), canopy=canopy,
                  trim_low=shapely.MultiPolygon([t for t in low_parts if t.intersects(A)]),
                  loop=lp if (int(lc[0] // REGION), int(lc[1] // REGION)) == k else [])
         pickle.dump(G, open(f"{C}/r_{k[0]}_{k[1]}.pkl", "wb"))
@@ -146,6 +153,9 @@ def main():
     shapely.prepare(B)
     todo = only or [(rx, rz) for rz in range(int(z0 // REGION), int(z1 // REGION) + 1) for rx in range(int(x0 // REGION), int(x1 // REGION) + 1)
                     if B.intersects(box(*rbox(rx, rz)))]
+    if NEXT and not only:   # the lines run on to Oak Park, Cicero, Rosemont and Skokie
+        import cta_city
+        todo += sorted({(int((x + dx) // REGION), int((z + dz) // REGION)) for x, z in cta_city.corridor() for dx in (-500, 500) for dz in (-500, 500)} - set(todo))
     print(len(todo), "regions", flush=True)
     stamp = f"{C}/prepared.json"
     if not os.path.exists(stamp) or json.load(open(stamp)) != [list(k) for k in todo]:
@@ -158,5 +168,8 @@ def main():
             print(f"{i + 1}/{len(left)}", r, flush=True)
     index(B, C)
     far.build(D, C, B, OUT)
+    if NEXT and os.path.exists(f"{D}/d_hoodarea.parquet"):
+        import areas
+        areas.build(D, B, OUT)
 
 if __name__ == "__main__": main()

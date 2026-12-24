@@ -8,10 +8,12 @@ import pyarrow.compute as pc
 import shapely.ops
 from common import *
 from roads import CLS, WIDTH, pieces
+from downtown import is_water
 from cta import Tracks, STATIONS as DOWNTOWN
 from stations import strip, frame, IN, RUN
 
 GRADE, HIGH, LOW, DEEP = 0.045, 6.6, 0.3, -8.0
+MIDWAY = (-9283, 11361)
 EMBANK = [box(-4600, -14700, -2500, -10000),     # Red and Purple north of Bryn Mawr
           box(-15000, -60, -11000, 520),         # Green along the Union Pacific west of Laramie
           box(-8600, 4500, -1500, 10000)]        # Orange along the freight lines
@@ -103,6 +105,8 @@ def heights(E, stations):
     for (u, v), e in E.items():
         e.append(e[0] == "S" and zone.contains(Point(u)))
         if e[2]: e[0] = "E"
+    for (u, v), e in E.items():   # Midway is at street level; the data marks its road underpasses as tunnel
+        if e[0] == "T" and math.dist(u, MIDWAY) < 500: e[0] = "S"
     def parts():   # connected runs of one class
         par = {}
         def f(a):
@@ -141,8 +145,15 @@ def heights(E, stations):
     for s in stations:
         near = [keys[i] for i in tree.query(Point(s["x"], s["z"]).buffer(100), predicate="intersects")]
         if not near: continue
-        for group in ([n for n in near if y[n] > -3], [n for n in near if y[n] <= -3]):   # tracks of one level
-            if not group: continue
+        inside, groups = set(near), []
+        left = set(near)
+        while left:   # tracks that join within the station are one level
+            group = [left.pop()]
+            for n in group:
+                for m, _ in adj[n]:
+                    if m in left: left.remove(m); group.append(m)
+            groups.append(group)
+        for group in groups:
             h = float(np.median([y[n] for n in group]))
             h = HIGH if h > 4.6 else LOW if -1 < h < 1.8 else DEEP if h < -5 else h
             for n in group: fixed[n] = h; y[n] = h
@@ -238,6 +249,16 @@ def thin(pts, tol=0.12):   # Douglas-Peucker in x, z and (weighted) height
     return [p for p, k in zip(pts, keep) if k]
 
 
+def corridor():
+    """Points along every line, station to station: regions there are built even outside the city limits."""
+    out = []
+    for *_, seq in RUNS:
+        for (_, x0, z0), (_, x1, z1) in zip(seq, seq[1:]):
+            n = math.ceil(math.dist((x0, z0), (x1, z1)) / 100) + 1
+            out += [(x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n) for i in range(n + 1)]
+    return out
+
+
 def build(D, segs, L, out_js):
     """segs: all road and rail segments (rows), L: cta.build's result. Returns what region.build needs on top of L; writes out_js."""
     # ---------- stations ----------
@@ -269,7 +290,18 @@ def build(D, segs, L, out_js):
     done, lines, stops = {}, [], []
     for name, color, dest, ids in runs:
         q = R.route([(stations[i]["x"], stations[i]["z"]) for i in ids])
-        xyz = thin([(x, z, Y[x, z]) for x, z in q])
+        for end, i in ((0, ids[0]), (-1, ids[-1])):   # a train waits with its whole length at a terminal: track runs on 85 m past it
+            st_ = Point(stations[i]["x"], stations[i]["z"])
+            head = LineString(q[:60] if end == 0 else q[-60:])
+            have = head.project(st_) if end == 0 else head.length - head.project(st_)
+            want = 100 if end == 0 else 85   # the stop mark lies ahead of the station's middle
+            if have < want:
+                a, b = (q[min(3, len(q) - 1)], q[0]) if end == 0 else (q[max(-4, -len(q))], q[-1])
+                d = math.dist(a, b)
+                more = (b[0] + (b[0] - a[0]) / d * (want - have), b[1] + (b[1] - a[1]) / d * (want - have))
+                Y[more] = Y[b]
+                q = [more] + q if end == 0 else q + [more]
+        xyz = thin([(x, z, Y[x, z]) for x, z in q], 0.35)
         ln = LineString([(p[0], p[1]) for p in xyz])
         lines.append(dict(name=name, color=color, dest=dest, xyz=xyz, line=ln))
         s, mine = 0.0, []
@@ -320,28 +352,42 @@ def build(D, segs, L, out_js):
     def clear_ground(g):
         if len(houses_tree.query(g, predicate="intersects")): return False
         return not any(roads_[j][0].distance(g) < roads_[j][1] for j in road_tree.query(g.buffer(9), predicate="intersects"))
+    wet = [r["g"] for r in rows(table(f"{D}/d_water.parquet", columns=["names", "class", "geometry", "bbox"])) if is_water(r)]
+    hit = STRtree(wet).query([Point(s["x"], s["z"]).buffer(200) for s in stations], predicate="intersects")[1]
+    water = shapely.union_all([shapely.make_valid(wet[j]) for j in np.unique(hit)])
+    shapely.prepare(water)
     def spot(x, z, w, d, avoid):   # the free rectangle nearest to (x, z)
         for r in range(4, 90, 3):
             for a in range(0, 360, 30):
                 cx, cz = x + r * math.cos(math.radians(a)), z + r * math.sin(math.radians(a))
                 g = box(cx - w / 2, cz - d / 2, cx + w / 2, cz + d / 2)
-                if not avoid.intersects(g) and clear_ground(g): return cx, cz, g
+                if not avoid.intersects(g) and not water.intersects(g) and clear_ground(g): return cx, cz, g
         return x + 6, z + 6, box(x + 6 - w / 2, z + 6 - d / 2, x + 6 + w / 2, z + 6 + d / 2)
 
-    low = [LineString((u, v)) for u, v in E if E[u, v][0] != "T" and max(Y[u], Y[v]) > -4]
+    # what the trains really follow: the finished routes, in short pieces with their height
+    low, lowy, seen = [], [], set()
+    for l in lines:
+        a = l["xyz"]
+        for p, q in zip(a, a[1:]):
+            d = math.dist(p[:2], q[:2]); n = max(1, math.ceil(d / 8))
+            for k in range(n):
+                u, v = [(p[0] + (q[0] - p[0]) * j / n, p[1] + (q[1] - p[1]) * j / n) for j in (k, k + 1)]
+                y = p[2] + (q[2] - p[2]) * (k + .5) / n
+                key = (round(u[0]), round(u[1]), round(v[0]), round(v[1]), round(y))
+                if y > -4 and u != v and key not in seen: seen.add(key); low.append(LineString((u, v))); lowy.append(y)
     all_tracks = STRtree(low)
     def envelope(g, y0, y1):   # does g (between heights y0 and y1) meet a train?
         out = []
         for j in all_tracks.query(g.buffer(IN), predicate="intersects"):
-            (ax, az), (bx, bz) = low[j].coords
-            y = (Y[ax, az] + Y[bx, bz]) / 2
-            if y1 > y + 0.3 and y0 < y + 4.3: out.append(low[j].buffer(IN - 0.05, cap_style="flat"))
+            y = lowy[j]
+            if y1 > y + 0.3 and y0 < y + 4.3: out.append(low[j].buffer(IN - 0.02, quad_segs=2))
         return shapely.union_all(out) if out else None
 
     boxes, trim_hi, trim_lo, stair_g, missing = [], [], [], [], []
     def box_(lo, hi, col, g, st=0):
         for p in polys(g):
-            if p.area > 0.02: boxes.append((round(lo, 1), round(hi, 1), col, st, p))
+            for q in unholed(p):
+                if q.area > 0.02: boxes.append((round(lo, 1), round(hi, 1), col, st, q))
 
     # ---------- platforms ----------
     for i, st in enumerate(stations):
@@ -380,7 +426,7 @@ def build(D, segs, L, out_js):
             g_ = {1: gap(1), -1: gap(-1)}
             isl = [sd for sd in (-1, 1) if 5.6 <= g_[sd] <= 16]
             if isl:
-                side = min(isl, key=lambda sd: g_[sd]); w = min(9.0, g_[side] - 2 * IN); island = 1
+                side = min(isl, key=lambda sd: g_[sd]); w = min(12.8, g_[side] - 2 * IN); island = 1
             else:
                 side = 1 if g_[1] > 5.6 else -1; w = 3.2; island = 0
             length = 130
@@ -400,14 +446,16 @@ def build(D, segs, L, out_js):
             def at_(a, o, ln=ln, s=s, side=side):
                 x, z, tx, tz = frame(ln, max(0, min(ln.length, s + a)))
                 return (x - tz * o * side, z + tx * o * side)
-            def band(a0, a1, o0, o1, ln=ln, s=s, side=side): return strip(ln, s + a0, s + a1, side * o0, side * o1)
+            def band(a0, a1, o0, o1, ln=ln, s=s, side=side):
+                a0, a1 = max(a0, 0.2 - s), min(a1, ln.length - 0.2 - s)
+                return strip(ln, s + a0, s + a1, side * o0, side * o1) if a1 - a0 > 0.05 else Polygon()
             flights, taken, holes = [], [], []
-            N = math.ceil((F - 0.12) / 0.374)
+            N = math.ceil((F - 0.05) / 0.38)   # from road level (0): a foot may land on a street
             wd = min(2.2, w - 0.6)
             o0 = IN + (w - wd) / 2 if island else IN + 0.3
             def flight(a_top, e, o0, wd):   # treads from the floor at a_top down towards direction e
                 for n in range(N):
-                    h = round(0.12 + (F - 0.12) * (N - n) / N, 1)
+                    h = round(F * (N - n) / N, 1)
                     a0, a1 = sorted((a_top + e * RUN * n, a_top + e * RUN * (n + 1)))
                     box_(max(0, h - 0.5) if st["type"] == "elevated" and h > 1.3 else 0, h, 0x6E6A64, band(a0, a1, o0, o0 + wd))
                 a_foot = a_top + e * N * RUN
@@ -420,9 +468,10 @@ def build(D, segs, L, out_js):
                 if s + a_foot < 1 or s + a_foot > ln.length - 1: continue
                 whole = band(*sorted((a_end + e * 0.05, a_foot)), o0, o0 + wd)
                 hit = envelope(whole, 0, F)
-                if (hit is not None and hit.intersection(whole).area > 0.3) or whole.intersects(others.buffer(-0.3)): continue
+                if (hit is not None and hit.intersection(whole).area > 0.3) or whole.intersects(others.buffer(-0.3)) or water.intersects(whole.buffer(1.5)): continue
                 flight(a_end, e, o0, wd)
-                stair_g.append(whole); trim_lo.append(whole)
+                landing = band(*sorted((a_end - e * 0.2, a_foot + e * 2.0)), o0 - 0.4, o0 + wd + 0.4)   # and room to step off
+                stair_g.append(landing); trim_lo.append(landing); trim_hi.append(landing)
             if not flights:   # no room past the ends: the stair goes down through the platform instead
                 width = min(1.8, w - 1.1)
                 out_ = IN + (w - width) / 2 if island else IN + w - width - 0.1
@@ -434,24 +483,30 @@ def build(D, segs, L, out_js):
                     for o in (out_ - 0.14, out_ + width + 0.02) if island else (out_ - 0.14,):
                         box_(F + 0.7, F + 1.1, rail_col, band(*sorted((a_top + e * 0.6, e * half)), o, o + 0.12))
                     landing = band(*sorted((a_top, e * (half + 1.5))), out_, out_ + width)
-                    stair_g.append(landing); trim_lo.append(landing)
+                    stair_g.append(landing); trim_lo.append(landing); trim_hi.append(landing)
                     taken.append(sorted((round(a_top, 1), round(e * half, 1))))
                 if not flights: missing.append((st["name"], st["lines"]))
             slab = q["poly"]
             if holes: slab = shapely.make_valid(slab.difference(shapely.union_all(holes)))
             box_(solid_lo, F, floor_col, slab)
             rails = [] if island else [[-half, half]]
-            for a0, a1 in rails: box_(F + 0.7, F + 1.1, rail_col, band(a0, a1, IN + w - 0.14, IN + w))
+            for a0, a1 in rails:
+                rail = band(a0, a1, IN + w - 0.14, IN + w)
+                hit = envelope(rail, F + 0.7, F + 1.1)   # a track that turns off across the platform edge
+                box_(F + 0.7, F + 1.1, rail_col, rail if hit is None else rail.difference(hit))
             cover = half * (0.45 + 0.1 * (i % 5))
             mid_o = IN + w / 2
             a = -cover + 1.5
             while a < cover - 1:
-                box_(F, F + 3.6, rail_col, band(a - .12, a + .12, *((mid_o - .12, mid_o + .12))))
+                post = band(a - .12, a + .12, mid_o - .12, mid_o + .12)
+                if envelope(post, F, F + 3.6) is None: box_(F, F + 3.6, rail_col, post)
                 a += 9
             benches, breaks = [], []
             for share in (-0.66, 0.66): 
                 a = share * half; o = mid_o + (0.9 if island else w / 2 - 0.45)
-                benches.append(round(a, 1)); box_(F, F + 0.45, 0x8E9496, band(a - .9, a + .9, o - .22, o + .22))
+                seat = band(a - .9, a + .9, o - .22, o + .22)
+                if envelope(seat, F, F + 0.45) is not None: continue
+                benches.append(round(a, 1)); box_(F, F + 0.45, 0x8E9496, seat)
             signs = []
             for a in (-half * .55, -half * .1, half * .45):
                 o = mid_o + 0.7 if island else IN + w - 0.22
@@ -500,23 +555,30 @@ def build(D, segs, L, out_js):
             for cx in range(int(x0 // 256), int(x1 // 256) + 1):
                 for cz in range(int(z0 // 256), int(z1 // 256) + 1):
                     yield from polys(p.intersection(box(cx * 256, cz * 256, cx * 256 + 256, cz * 256 + 256)))
+    for seg, y in zip(low, lowy):
+        m = seg.interpolate(0.5, normalized=True)
+        if not in_dt(m.x, m.y): (trim_hi if y > 4 else trim_lo).append(seg.buffer(1.7))
     deck_tops = []
     for key, segs_ in groups.items():
         if key == "portal":
             u_ = shapely.union_all([s.buffer(2.6, cap_style="flat") for s in segs_])
             inner = shapely.union_all([s.buffer(2.3, cap_style="square") for s in segs_])
-            env = shapely.union_all([low[j].buffer(IN) for j in all_tracks.query(u_, predicate="intersects")
-                                     if min(Y[low[j].coords[0]], Y[low[j].coords[1]]) > -0.3])
-            for p in cells(u_.difference(inner).difference(env)): box_(0, 4.6, 0x8F8A80, p.simplify(0.2))
-            for p in cells(u_.simplify(0.3)): box_(4.4, 4.9, 0x77736C, p)
+            walls = u_.difference(inner).simplify(0.2)
+            env = envelope(walls, 0, 4.6)
+            if env is not None: walls = walls.difference(env)
+            for p in cells(walls): box_(0, 4.6, 0x8F8A80, p)
+            roof = u_.simplify(0.3)
+            high = envelope(roof, 4.4, 4.9)   # not over track that is already up
+            if high is not None: roof = roof.difference(high)
+            for p in cells(roof): box_(4.4, 4.9, 0x77736C, p)
             continue
         kind, h = key
-        g = shapely.union_all([s.buffer(2.3 if kind == "deck" else 2.7, quad_segs=2) for s in segs_])
+        g = shapely.union_all([s.buffer(2.3 if kind == "deck" else 2.7, quad_segs=2) for s in segs_]).simplify(0.3)
         if not stairs_all.is_empty: g = g.difference(stairs_all.buffer(0.05))
         # nothing may stand in the way of a train on another level
         env = envelope(g, 0 if kind == "bank" else h - 1, h)
         if env is not None: g = g.difference(env)
-        for p in cells(g.simplify(0.3)):
+        for p in cells(g):
             box_(0 if kind == "bank" else h - 1.0, h, 0x6E6858 if kind == "bank" else 0x5B4636, p)
         if kind == "deck" and h >= 2.5: deck_tops.append((h, g))
     road_nodes = collections.Counter(c["connector_id"] for s in segs if s["subtype"] == "road" and s["class"] in CLS for c in s["connectors"])
@@ -543,11 +605,14 @@ def build(D, segs, L, out_js):
     out += ["];", "export const LINES = ["]
     for k, (l, st) in enumerate(zip(lines, stops)):
         a = l["xyz"]
-        under, s, start = [], 0.0, None
-        for n, p in enumerate(a):
-            if n: s += math.dist(a[n - 1][:2], p[:2])
-            if p[2] < -3 and start is None: start = s
-            if p[2] >= -3 and start is not None: under.append([round(start), round(s)]); start = None
+        under, s, start = [], 0.0, 0.0 if a[0][2] < -3 else None
+        for q, p in zip(a, a[1:]):   # the ranges end where the height (linear between points) crosses -3
+            d = math.dist(q[:2], p[:2])
+            if (q[2] < -3) != (p[2] < -3):
+                c = s + d * (-3 - q[2]) / (p[2] - q[2])
+                if start is None: start = c
+                else: under.append([round(start), round(c)]); start = None
+            s += d
         if start is not None: under.append([round(start), round(s)])
         out.append("  " + json.dumps(dict(name=l["name"], color=l["color"], dest=l["dest"], closed=False,
                    pts=[round(v, 1) for p in a for v in p[:2]], y=[round(p[2], 2) for p in a], tunnel=under,

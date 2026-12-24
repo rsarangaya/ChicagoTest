@@ -39,6 +39,12 @@ def polys(g):
     if g.is_empty: return []
     if g.geom_type == "Polygon": return [g]
     return [p for h in getattr(g, "geoms", []) for p in polys(h)]
+def unholed(p):   # a box is one outline: a hole in its middle means cutting it in two
+    if not p.interiors: yield p; return
+    x = p.interiors[0].centroid.x
+    x0, z0, x1, z1 = p.bounds
+    for half in (box(x0, z0, x, z1), box(x, z0, x1, z1)):
+        for q in polys(p.intersection(half)): yield from unholed(q)
 def lines(g):
     if g.is_empty: return []
     if g.geom_type in ("LineString", "LinearRing"): return [g]
