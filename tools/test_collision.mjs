@@ -131,7 +131,7 @@ console.log(`floor+push ${fp.toFixed(1)} us, ray(60 m) ${((performance.now() - t
 // ---- station stairs climb to their platforms (flood fill with the player's 0.45 m step)
 {
   const { STATIONS } = await import('../src/cta.js');
-  const downtown = STATIONS.filter((s) => Math.abs(s.x) < 1800 && Math.abs(s.z) < 2600);
+  const downtown = STATIONS.filter((s) => !s.gen && Math.abs(s.x) < 1800 && Math.abs(s.z) < 2600);   // the rest: test_cta, chk
   let total = 0, climbed = 0;
   const problems = [];
   for (const s of downtown) {

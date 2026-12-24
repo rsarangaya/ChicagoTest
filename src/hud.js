@@ -21,7 +21,10 @@ function paintRegion(region) {
     g.fillStyle = g.strokeStyle = color; g.lineWidth = 1;
     for (const t of tiles) for (const poly of t.layers[layer]) { g.beginPath(); poly.forEach(trace); g.fill('evenodd'); g.stroke(); }
   };
-  fill(1, '#b7a993'); fill(2, '#7d9a5c'); fill(3, '#d8c28c'); fill(4, '#8d8577');
+  fill(1, '#b7a993');
+  g.fillStyle = '#a39887';   // parking lots
+  for (const t of tiles) for (const [, poly] of t.lots ?? []) { g.beginPath(); poly.forEach(trace); g.fill('evenodd'); }
+  fill(2, '#7d9a5c'); fill(3, '#d8c28c'); fill(4, '#8d8577');
   g.fillStyle = '#988a76';
   g.beginPath();
   for (const t of tiles) for (const b of t.buildings) if (b.hi > 4 && b.lo < 1) trace(b.ring);
@@ -107,8 +110,32 @@ const PLACES = [
   place('University of Chicago', -87.5987, 41.7886, 250), place('Chinatown Gate', -87.6320, 41.8534),
   place('Logan Square', -87.7087, 41.9286), place('Humboldt Park', -87.7025, 41.9058, 250), place('Uptown', -87.6598, 41.9692, 200),
   place('Pullman', -87.6090, 41.6940, 250), place('Midway Airport', -87.7522, 41.7868, 400), place("O'Hare Airport", -87.9048, 41.9786, 700),
-  ...STATIONS.map(s => ({ name: s.name, x: s.x, z: s.z, r: 45, kind: 'station' })),
+  // five stations are called Western: after the first of a name, the line tells them apart
+  ...STATIONS.map((s, i) => ({
+    name: STATIONS.findIndex(o => o.name === s.name) === i ? s.name : `${s.name} (${s.lines.join(', ')})`,
+    x: s.x, z: s.z, r: s.underground ? 12 : 45, kind: 'station',
+  })),
 ];
+
+/** The neighbourhood at (x, z): the one whose outline holds it, else the nearest named point within 1.5 km. */
+export function areaAt(areas, x, z) {
+  let best = null, bd = 1500;
+  for (const a of areas) {
+    if (!a.rings) {
+      const d = Math.hypot(a.x - x, a.z - z);
+      if (d < bd) { bd = d; best = a; }
+      continue;
+    }
+    for (const r of a.rings) {
+      let inside = false;
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        if ((r[i + 1] > z) !== (r[j + 1] > z) && x < (r[j] - r[i]) * (z - r[i + 1]) / (r[j + 1] - r[i + 1]) + r[i]) inside = !inside;
+      }
+      if (inside) return a.name;
+    }
+  }
+  return best?.name ?? null;
+}
 
 // ---------------------------------------------------------------- overlay
 const CSS = `
@@ -189,6 +216,14 @@ export class Hud {
     this.visited = new Set();
     try { for (const n of JSON.parse(localStorage.getItem('chicago.visited') ?? '[]')) this.visited.add(n); } catch { /* private mode */ }
     this.lookT = 0; this.tick = 0;
+    this.areas = []; this.area = undefined; this.areaNext = null; this.areaT = 0;
+    this.paths = LINES.map(l => {
+      const path = new Path2D(), p = l.pts;
+      path.moveTo(p[0], p[1]);
+      for (let i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
+      return path;
+    });
+    fetch(new URL('city/areas.json', document.baseURI)).then(r => r.ok ? r.json() : null).then(j => { if (j) this.areas = j.areas; }).catch(() => {});
     this.base = document.createElement('canvas');
     this._map();
     this._mouse();
@@ -305,6 +340,16 @@ export class Hud {
     this.el.fade.style.opacity = to;
   }
 
+  /** Says which neighbourhood the player has come into, once they are properly in it. */
+  _enter(pos) {
+    if (!this.areas.length) return;
+    const now = areaAt(this.areas, pos.x, pos.z);
+    if (now !== this.areaNext) { this.areaNext = now; this.areaT = 0; return; }
+    if (++this.areaT < 3 || now === this.area) return;
+    this.area = now;
+    if (now) this.toast(`Entering ${now}`);
+  }
+
   _discover(pos) {
     for (const p of PLACES) {
       if (this.visited.has(p.name) || (p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > p.r * p.r) continue;
@@ -333,6 +378,7 @@ export class Hud {
 
   /** Nothing left over from the run that ends here. */
   reset() {
+    this.area = undefined;
     this._open(false);
     for (const t of this.toasts) t.el.remove();
     this.toasts.length = 0;
@@ -417,7 +463,7 @@ export class Hud {
     }
     if (game.input?.hit('KeyM')) { this._open(!this.full); this.acc = 1; }
     if (this.full && game.input?.hit('KeyC')) { const v = this.view; v.x = P.pos.x; v.z = P.pos.z; v.dirty = true; }
-    if ((this.lookT += dt) > 0.5) { this.lookT = 0; if (P.pos.y < 12) this._discover(P.pos); }
+    if ((this.lookT += dt) > 0.5) { this.lookT = 0; if (P.pos.y < 12) { this._discover(P.pos); this._enter(P.pos); } }
     this.tick++;
     if ((this.acc += dt) >= (this.full ? 0 : 1 / 30)) {
       this.acc = 0;
@@ -484,11 +530,8 @@ export class Hud {
   /** CTA lines and stations, in world coordinates. k: metres of width per unit. */
   _lines(g, k) {
     g.lineCap = g.lineJoin = 'round';
-    for (let pass = 0; pass < 2; pass++) for (const l of LINES) {
-      const p = l.pts;
-      g.beginPath(); g.moveTo(p[0], p[1]);
-      for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]);
-      g.lineWidth = (pass ? 19 : 27) * k; g.strokeStyle = pass ? l.color : '#22170f'; g.stroke();
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < LINES.length; i++) {
+      g.lineWidth = (pass ? 19 : 27) * k; g.strokeStyle = pass ? LINES[i].color : '#22170f'; g.stroke(this.paths[i]);
     }
     g.fillStyle = '#fff8ea'; g.strokeStyle = '#22170f'; g.lineWidth = 6 * k;
     for (const s of STATIONS) { g.beginPath(); g.arc(s.x, s.z, 15 * k, 0, 7); g.fill(); g.stroke(); }
@@ -561,6 +604,18 @@ export class Hud {
       if (!seen) { if (!station && v.k > 0.05) this._dot(g, x, y, 3, '#9a948a'); continue; }
       this._dot(g, x, y, p === over ? 8 : 5, station ? '#fff8ea' : '#e8503a');
       if (!station || v.k > 0.3 || p === over) this._label(g, p.name, x + 10, y + 4);
+    }
+    if (v.k < 0.2) {   // neighbourhood names over the whole city
+      g.textAlign = 'center';
+      const taken = [];
+      for (const a of this.areas) {
+        if (!a.rings) continue;
+        const x = X(a.x), y = Y(a.z);
+        if (x < 0 || y < 0 || x > v.w || y > v.h || taken.some(t => Math.abs(t[0] - x) < 110 && Math.abs(t[1] - y) < 20)) continue;
+        taken.push([x, y]);
+        this._label(g, a.name, x, y);
+      }
+      g.textAlign = 'left';
     }
     for (const m of game.missions?.list ?? []) {
       if (game.missions?.active !== null) break;

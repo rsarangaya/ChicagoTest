@@ -15,11 +15,14 @@ Same audits before and after: camera cutting through walls 160 -> 0 of 1,350; ca
 trees through facades 2,491 -> 0; walls you could walk through 6,818 -> 2; porches in other buildings 16,183 -> 27. Character limbs now animate.
 Left: rotor tips can graze pitched roofs, hands and feet can poke into walls in a jump or slide, and 4,776 buildings stand in roads in the map data (fixed with the CTA map build).
 
-## Now: all eight CTA lines
-Done in a separate worktree: trains ride end to end in all 14 directions, 136 stations, subway tunnels, parking lots, neighbourhood names, startup unchanged.
-**Not released:** stations outside downtown need another pass. Mapped station buildings are drawn as shops around platforms (95th, Howard, Conservatory, IIT, 54th/Cermak),
-some station houses are blank boxes, and the well-known ones must be compared with photos.
-Known limits: no Evanston stations on Purple, underground stations stay shut, buildings standing in roads are not fixed yet.
+## All eight CTA lines (released 2026-12-24)
+Trains ride end to end in all 14 directions; 136 stations, subway tunnels, parking lots, neighbourhood names. 251 mapped station parts removed, 113 became
+station houses, 50 canopies (docs/station-buildings.tsv). Station designs compared with photos; every platform outside downtown can be reached from the street.
+Streaming frame time p99.9 2.5-2.6 ms (2.3-2.5 before) when timed alone; run test_life by itself, it is timing-sensitive.
+Known limits: Purple ends at Howard and Yellow at Oakton-Skokie, underground stations stay shut, Belmont and Fullerton are plain from the street,
+Howard's roof braces look crooked, O'Hare is only an entrance.
+
+**Next:** 4,776 buildings standing in roads, 32 in water, 1,992 overlapping (map data).
 
 ## After that, in the owner's order
 | Piece | Owner | State |

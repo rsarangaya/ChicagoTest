@@ -534,7 +534,7 @@ export class Player {
       -(wx * this.wallX + wz * this.wallZ) > 0.5 * wish) this._tryMantle(wx / wish, wz / wish, 0.55);
 
     // into the water
-    if (p.y <= WATER_Y - 0.9 && !(this._floor(p.x, p.z, p.y + 0.5) >= WATER_Y)) {
+    if (p.y <= WATER_Y - 0.9 && !this.riding && !(this._floor(p.x, p.z, p.y + 0.5) >= WATER_Y)) {
       this.state = 'swim'; this.grounded = false; this.riding = false;
       this.dust(10, 2.5);
       v.y *= 0.35;
@@ -686,7 +686,7 @@ export class Player {
     const was = this.grounded;
     const tall = this.state === 'slide' ? 1.0 : TALL;
     // head against an overhang
-    if (!was && p.y > oldY && this.game.col) {
+    if (!was && p.y > oldY && this.game.col && !(this.riding && p.y < -0.3)) {
       const from = oldY + 0.9, len = p.y + tall - from;
       const hit = this.game.col.ray(p.x, from, p.z, 0, 1, 0, len);
       if (hit < len) { p.y = Math.max(oldY, from + hit - tall - 0.02); v.y = 0; }
@@ -698,14 +698,16 @@ export class Player {
     const yMax = Math.max(oldY, p.y) + step;
     const gc = this.game.col ? this.game.col.floor(p.x, p.z, yMax) : 0;
     const gt = train?.floorAt?.(p.x, p.z, yMax) ?? -Infinity;
-    const g = gt > gc ? gt : gc;
+    // a rider keeps to the car floor even where the street above, or the river bed, is higher
+    const aboard = this.riding && gt > -Infinity && p.y - gt < 1.5;
+    const g = aboard || gt > gc ? gt : gc;
     let onTrain = false;
 
-    if (was && v.y <= 0 && g >= p.y - STEP && (g >= WATER_Y)) {
+    if (was && v.y <= 0 && g >= p.y - STEP && (g >= WATER_Y || g === gt)) {
       // follow the ground: steps up and small ledges down, hidden by the visual offset
       if (Math.abs(g - p.y) > 0.015) this.stepOff = clamp(this.stepOff + oldY - g, -0.5, 0.5);
       p.y = g; this.grounded = true;
-    } else if (v.y <= 0 && g >= p.y && g >= WATER_Y) {
+    } else if (v.y <= 0 && g >= p.y && (g >= WATER_Y || g === gt)) {
       const impact = -v.y;
       p.y = g; v.y = 0; this.grounded = true;
       if (!was) {
@@ -724,7 +726,7 @@ export class Player {
       if (was && v.y <= 0) { this.coyote = 0.1; if (this.state === 'ground' || this.state === 'slide') this.state = 'air'; }
     }
     if (this.grounded) {
-      onTrain = gt > -Infinity && gt >= gc - 0.02;
+      onTrain = gt > -Infinity && (aboard || gt >= gc - 0.02);
       this.coyote = 0.1; this.airJumps = 1; this.airDashes = 1; this.lastWallX = this.lastWallZ = 0;
       if (this.state === 'air') this.state = 'ground';
       if (!onTrain && g >= -0.5) this.safe.copy(p);
@@ -755,7 +757,9 @@ export class Player {
   }
 
   _collide(y0, y1) {
-    const col = this.game.col, train = this.game.train, p = this.p, v = this.v;
+    const train = this.game.train, p = this.p, v = this.v;
+    // below ground the car walls are the only walls: river walls and foundations do not reach into the subway
+    const col = this.riding && p.y < -0.3 ? null : this.game.col;
     let ax = 0, az = 0;
     for (let i = 0; i < 4; i++) {
       const x = p.x, z = p.z;

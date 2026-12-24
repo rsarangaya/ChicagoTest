@@ -274,6 +274,7 @@ export class StreetSigns {
 const hex = (c) => css(c, '#888888');
 // appends boards to items / labels: names on the platforms and at the foot of each stair
 function stationBoards(labels, items) {
+  const cta = labels.push({ text: 'cta', bg: '#00458c', fg: '#ffffff', w: 130, h: 92 }) - 1;
   const colours = new Map(LINES.map((l) => [l.name, hex(l.color)]));
   const add = (x, y, z, yaw, w, h, d, l) => items.push(x, y, z, yaw, w, h, d, l);
   for (const st of STATIONS) {
@@ -286,12 +287,34 @@ function stationBoards(labels, items) {
       if (!spots?.length) spots = [-0.3, 0, 0.3].map((f) => ({ x: pl.x + dx * f * pl.len - dz * 1.2, z: pl.z + dz * f * pl.len + dx * 1.2 }));
       for (const sp of spots) {
         // yaw: front normal (sin yaw, cos yaw), so the board runs along (cos yaw, -sin yaw)
-        const x = sp.x, z = sp.z, y = sp.y ?? 9.75, yaw = sp.yaw ?? Math.atan2(-dz, dx);
+        const floor = pl.floor ?? 7.6, x = sp.x, z = sp.z, y = sp.y ?? floor + 2.15, yaw = sp.yaw ?? Math.atan2(-dz, dx);
         add(x, y, z, yaw, 2.4, 0.5, 0.06, big);
-        for (const side of [-1.05, 1.05]) add(x + Math.cos(yaw) * side, (y - 0.25 + 7.6) / 2, z - Math.sin(yaw) * side, yaw, 0.07, y - 0.25 - 7.6, 0.07, 0);
+        for (const side of [-1.05, 1.05]) add(x + Math.cos(yaw) * side, (y - 0.25 + floor) / 2, z - Math.sin(yaw) * side, yaw, 0.07, y - 0.25 - floor, 0.07, 0);
       }
     }
+    for (const h of st.houses) {   // on each station house: the CTA mark and the name over the doors (stations.js)
+      if (!h.ring) continue;
+      const r = h.ring, n = r.length / 2;
+      let longest = 0, x = 0, z = 0, ux = 1, uz = 0;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, l = Math.hypot(r[j * 2] - r[i * 2], r[j * 2 + 1] - r[i * 2 + 1]);
+        if (l <= longest) continue;
+        longest = l; ux = (r[j * 2] - r[i * 2]) / l; uz = (r[j * 2 + 1] - r[i * 2 + 1]) / l;
+        x = (r[i * 2] + r[j * 2]) / 2; z = (r[i * 2 + 1] + r[j * 2 + 1]) / 2;
+      }
+      const y = h.y0 ? h.y1 - 0.45 : Math.max(3.0, Math.min(3.35, h.y1 - 0.45)), yaw = Math.atan2(uz, -ux), out = 0.16;
+      const w = Math.min(3.6, longest - 0.9);
+      if (w < 1.4) continue;
+      add(x + uz * out + ux * 0.45, y, z - ux * out + uz * 0.45, yaw, w - 0.9, 0.52, 0.06, big);
+      add(x + uz * out - ux * (w / 2), y, z - ux * out - uz * (w / 2), yaw, 0.75, 0.52, 0.07, cta);
+    }
     for (const foot of st.stairs) {
+      if (!st.platforms.length) {   // a subway entrance: the name beside its kiosk
+        const yaw = st.entrance?.yaw ?? 0;
+        add(foot.x, 2.95, foot.z, yaw, 2.2, 0.46, 0.07, big);
+        add(foot.x, 1.42, foot.z, yaw, 0.09, 2.6, 0.09, 0);
+        continue;
+      }
       // nearest platform gives the way the stair runs
       let pl = st.platforms[0], best = Infinity;
       for (const c of st.platforms) {

@@ -236,7 +236,7 @@ function cloudGate() {
   return mesh;
 }
 
-export function addLandmarks(scene) {
+export function addLandmarks(scene, camera) {
   const m = new Shapes();
   hancock(m);
   marina(m, -260.2, 115.8);
@@ -256,6 +256,6 @@ export function addLandmarks(scene) {
   const bean = cloudGate();
   bean.castShadow = true;
   scene.add(still, bean, wheel());
-  addStations(scene);
+  addStations(scene, camera);
   return { update() {} };   // the wheel turns on the GPU clock
 }
