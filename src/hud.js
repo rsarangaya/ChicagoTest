@@ -256,8 +256,10 @@ export class Hud {
     take('mousemove', e => {
       const px = v.cx, py = v.cy;
       at(e);
+      if (v.drag && !(e.buttons & 1)) v.drag = false; // let go while the game was paused
       if (!v.drag) return;
-      v.moved += Math.abs(v.cx - px) + Math.abs(v.cy - py);
+      // the mouse's own travel counts too: a locked cursor held at the edge does not move on the map
+      v.moved += Math.max(Math.abs(v.cx - px) + Math.abs(v.cy - py), Math.abs(e.movementX) + Math.abs(e.movementY));
       v.x -= (v.cx - px) / v.k; v.z -= (v.cy - py) / v.k; v.dirty = true;
     });
     take('mousedown', e => { if (e.button === 0) { if (!document.pointerLockElement) at(e); v.drag = true; v.moved = 0; } });

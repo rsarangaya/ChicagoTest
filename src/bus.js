@@ -137,7 +137,7 @@ export class Buses {
   constructor(game, traffic) {
     this.game = game; this.traffic = traffic;
     // a route is found over the streets the first time they are all loaded, and kept by position from then on
-    this.routes = ROUTES.map(r => ({ ...r, edges: null, stops: [], keys: null, cum: null, job: null, total: 0, turn: 0, live: false, prog: null, version: -1 }));
+    this.routes = ROUTES.map(r => ({ ...r, edges: null, stops: [], keys: null, cum: null, busy: false, token: 0, total: 0, turn: 0, live: false, prog: null, version: -1 }));
     this.count = this.routes.reduce((n, r) => n + r.per, 0);
     this.shown = 0;
     this.riding = null;
@@ -147,11 +147,12 @@ export class Buses {
     addInteract(game, p => this._interact(p));
   }
 
-  _nearNode(x, z) {
+  *_nearNode(x, z) {
     const g = this.traffic.graph;
-    let best = -1, bd = Infinity;
-    for (let n = 0; n < g.out.length; n++) {
-      if (!g.out[n]?.length) continue;
+    let best = -1, bd = Infinity, k = 0;
+    for (const n of this.traffic.nodeAt.values()) {
+      if ((++k & 511) === 0) yield;
+      if (!g.out[n].length) continue;
       const d = (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2;
       // only nodes on a real street, so routes can pass through
       if (d < bd && g.out[n].some(o => this.traffic.good[o] && g.edges[o >> 1].cls >= 2 && g.edges[o >> 1].cls <= 5)) { bd = d; best = n; }
@@ -164,7 +165,8 @@ export class Buses {
     const T = this.traffic, g = T.graph;
     // keep to the route's own street(s); side streets only where a turn-around needs them
     const off = !on ? () => 1 : e => on.test(e.name ?? '') ? 1 : 4;
-    const nodes = via.map(([x, z]) => this._nearNode(x, z)).filter(n => n >= 0);
+    const nodes = [];
+    for (const [x, z] of via) { const n = yield* this._nearNode(x, z); if (n >= 0) nodes.push(n); }
     if (nodes.length < 2) return null;
     const first = g.out[nodes[0]].find(o => T.good[o]);
     if (first === undefined) return null;
@@ -175,7 +177,7 @@ export class Buses {
       const dist = new Map([[start, 0]]), prev = new Map(), heap = [[0, start]];
       while (heap.length) {
         const [d, u] = pop(heap);
-        if ((++popped & 255) === 0) yield;
+        if ((++popped & 127) === 0) yield;
         if (d > dist.get(u)) continue;
         if (goalTest(u, start)) {
           const path = [];
@@ -184,7 +186,7 @@ export class Buses {
           return true;
         }
         for (const o of g.out[T.endNode(u)]) {
-          if (!T.good[o] || (o >> 1) === (u >> 1)) continue;
+          if (!T.good[o] || (o >> 1) === (u >> 1) || !T.known(o >> 1)) continue;
           const e = g.edges[o >> 1];
           const nd = d + e.len * (e.cls >= 2 && e.cls <= 4 ? 1 : 2.5) * off(e) + 8;
           if (nd < (dist.get(o) ?? Infinity)) { dist.set(o, nd); prev.set(o, u); push(heap, [nd, o]); }
@@ -198,11 +200,14 @@ export class Buses {
     return route;
   }
 
-  _stops(edges) {
+  *_stops(edges) {
     const T = this.traffic, stops = [];
     let since = 150;
     for (let ri = 0; ri < edges.length; ri++) {
-      const d = edges[ri], lane = T.lanes(d) - 1, P = T.path(d, lane);
+      if ((ri & 7) === 7) yield;
+      const d = edges[ri];
+      if (!T.known(d >> 1)) return [];
+      const lane = T.lanes(d) - 1, P = T.path(d, lane);
       since += P.len;
       if (since < 260 || P.len - P.t0 - P.t1 < 22) continue;
       // short of the stop line, never on a crosswalk or inside a junction
@@ -235,54 +240,65 @@ export class Buses {
   }
 
   /** The streets at every waypoint of the route are in the graph. */
-  _loaded(r) {
+  *_loaded(r) {
     const g = this.traffic.graph;
-    return r.via.every(([x, z]) => { const n = this._nearNode(x, z); return n >= 0 && (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2 < 150 * 150; });
+    for (const [x, z] of r.via) {
+      const n = yield* this._nearNode(x, z);
+      if (n < 0 || (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2 > 150 * 150) return false;
+    }
+    return true;
   }
 
-  /** First time: find the way (a few ms each frame), its stops, and where on it each node lies. */
-  _build(r) {
+  /** First time: find the way, its stops, and where on it each node lies. */
+  *_build(r) {
     const T = this.traffic, g = T.graph;
-    if (!r.job) {
-      if (r.version === T.version || !this._loaded(r)) { r.version = T.version; return false; }
-      r.version = T.version;
-      r.job = this._route(r.via, r.on);
-    }
-    const step = r.job.next();
-    if (!step.done) return false;
-    r.job = null;
-    const edges = step.value;
-    if (!edges || edges.length < 4 || edges.some(d => !g.edges[d >> 1])) return false;
-    r.edges = Int32Array.from(edges);
-    r.stops = this._stops(edges);
-    if (!r.stops.length) { r.edges = null; return false; }
-    r.keys = new Float64Array(edges.length * 3);
-    r.cum = new Float32Array(edges.length + 1);
+    if (!(yield* this._loaded(r))) return false;
+    const edges = yield* this._route(r.via, r.on);
+    if (!edges || edges.length < 4 || edges.some(d => !T.known(d >> 1))) return false;
+    const stops = yield* this._stops(edges);
+    if (!stops.length) return false;
+    const keys = new Float64Array(edges.length * 3), cum = new Float32Array(edges.length + 1);
     let best = -Infinity;
-    edges.forEach((d, i) => {
+    for (let i = 0; i < edges.length; i++) {
+      const d = edges[i];
+      if (!T.known(d >> 1)) return false;
       const a = T.startNode(d), b = T.endNode(d), e = g.edges[d >> 1], v = r.far(g.nx[b], g.nz[b]);
-      r.keys[i * 3] = nodeKey(g.nx[a], g.nz[a]); r.keys[i * 3 + 1] = nodeKey(g.nx[b], g.nz[b]); r.keys[i * 3 + 2] = e.len;
-      r.cum[i + 1] = r.cum[i] + e.len;
+      keys[i * 3] = nodeKey(g.nx[a], g.nz[a]); keys[i * 3 + 1] = nodeKey(g.nx[b], g.nz[b]); keys[i * 3 + 2] = e.len;
+      cum[i + 1] = cum[i] + e.len;
       if (v > best) { best = v; r.turn = i; }
-    });
-    r.total = r.cum[edges.length];
+    }
+    r.edges = Int32Array.from(edges); r.stops = stops; r.keys = keys; r.cum = cum;
+    r.total = cum[edges.length];
     r.prog = Array.from({ length: r.per }, (_, j) => (j + 0.37) / r.per * r.total);
     this._shelters(r);
     return true;
   }
 
   /** Looks the stored way up again in the graph; false until all of it is loaded. */
-  _resolve(r) {
+  *_resolve(r) {
     const T = this.traffic, g = T.graph;
     for (let i = 0; i < r.edges.length; i++) {
+      if ((i & 31) === 31) yield;
       const a = T.nodeAt.get(r.keys[i * 3]), b = T.nodeAt.get(r.keys[i * 3 + 1]);
       if (a === undefined || b === undefined) return false;
       let found = -1;
-      for (const o of g.out[a]) if (T.good[o] && T.endNode(o) === b && Math.abs(g.edges[o >> 1].len - r.keys[i * 3 + 2]) < 0.5) found = o;
+      for (const o of g.out[a]) if (T.good[o] && T.known(o >> 1) && T.endNode(o) === b && Math.abs(g.edges[o >> 1].len - r.keys[i * 3 + 2]) < 0.5) found = o;
       if (found < 0) return false;
       r.edges[i] = found;
     }
     return true;
+  }
+
+  /** Finds (or finds again) a route's way and puts its buses on it, unless streets are removed meanwhile. */
+  *_wakeJob(r) {
+    const token = r.token, inner = r.edges ? this._resolve(r) : this._build(r);
+    for (;;) {
+      const step = inner.next();
+      if (token !== r.token) break;
+      if (step.done) { if (step.value) this._wake(r); break; }
+      yield;
+    }
+    r.busy = false;
   }
 
   /** Puts the route's buses on the road where they have got to. */
@@ -306,7 +322,7 @@ export class Buses {
   /** Called while the edges `gone` are still readable: routes using them leave the road but keep time. */
   drop(gone) {
     for (const r of this.routes) {
-      r.job = null; // a search half done may hold edges that are going
+      r.token++; // a search half done may hold edges that are going
       if (!r.live || !r.edges.some(d => gone.has(d >> 1))) continue;
       let j = 0;
       for (const c of this.agents) {
@@ -330,18 +346,15 @@ export class Buses {
     if (this.near === c) this.near = null;
   }
 
-  // one route a frame at most: finding one is the dear part
   _routes(dt) {
     const T = this.traffic;
-    let worked = false;
     for (const r of this.routes) {
       if (r.live) continue;
       if (r.prog) for (let j = 0; j < r.prog.length; j++) r.prog[j] = (r.prog[j] + ASLEEP * dt) % r.total;
-      if (worked || (!r.job && r.version === T.version)) continue;
-      worked = true;
-      if (!r.edges) { if (this._build(r)) this._wake(r); continue; }
+      if (r.busy || r.version === T.version) continue;
       r.version = T.version;
-      if (this._resolve(r)) this._wake(r);
+      r.busy = true;
+      T.jobs.add(this._wakeJob(r));
     }
   }
 

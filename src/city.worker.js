@@ -1,15 +1,18 @@
-// Fetches, decodes and meshes the city. Also importable from Node (tools/test_collision.mjs):
+// Decodes and meshes the city. Also importable from Node (tools/test_collision.mjs):
 // the pure functions are exported and the message handler only installs itself inside a worker.
 import earcut from 'three/src/extras/lib/earcut.js';
+import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey } from './regions.js';
 
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
 export const S = {
   plain: 0, roof: 6, asphalt: 7, walk: 8, grass: 9, sand: 10, ballast: 11,
-  stone: 12, paint: 13, metal: 14, wood: 15, under: 16,
+  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18,
 };
+// building style bytes 6 (house) and 7 (industrial) of the map data
+const HOUSE = 6, INDUSTRIAL = 7;
 const WALK_Y = 0.12, UNDER_Y = -0.9, RIVER_BOTTOM = -8;
-const BAY = [3.0, 2.6, 1.6, 3.0, 4.0, 2.4];
-const FLOOR = [3.6, 3.5, 3.9, 3.7, 3.4, 3.7];
+const BAY = [3.0, 2.6, 1.6, 3.0, 4.0, 2.4, 2.7, 5.0];
+const FLOOR = [3.6, 3.5, 3.9, 3.7, 3.4, 3.7, 3.0, 4.5];
 
 // ---------------------------------------------------------------- decode
 export function decode(buf) {
@@ -75,7 +78,7 @@ export function decode(buf) {
     const h = i16() * 0.4, a = n(), b = n();
     return { lo: 0, hi: h, apex: 0, r: a >> 8, g: a & 255, b: b >> 8, style: b & 255, ring: ring(0.4) };
   });
-  if (i !== u.length) throw new Error(`city.json: read ${i} of ${u.length} words`);
+  if (i !== u.length) throw new Error(`map file: read ${i} of ${u.length} words`);
   return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, sig, edges, out }, loop, lLines, farLand, farBuildings };
 }
 
@@ -138,11 +141,22 @@ export class Mesh {
     this.flat(c, null, y1, 1, r, g, b, st, col);
     if (bottom) this.flat(c, null, y0, -1, r, g, b, st, null);
   }
-  arrays() {
-    const tint = new Uint8Array(this.t);
+  // positions come out relative to (ox, oz), so coordinates far from the origin stay precise on the GPU
+  arrays(ox = 0, oz = 0) {
+    const position = new Float32Array(this.p.length);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < this.p.length; i += 3) {
+      const x = this.p[i] - ox, y = this.p[i + 1], z = this.p[i + 2] - oz;
+      position[i] = x; position[i + 1] = y; position[i + 2] = z;
+      if (x < lo[0]) lo[0] = x; if (x > hi[0]) hi[0] = x; if (y < lo[1]) lo[1] = y; if (y > hi[1]) hi[1] = y;
+      if (z < lo[2]) lo[2] = z; if (z > hi[2]) hi[2] = z;
+    }
+    const sphere = this.count
+      ? [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2]
+      : [0, 0, 0, 0];
     return {
-      position: new Float32Array(this.p), normal: new Float32Array(this.n), uv: new Float32Array(this.uv), tint,
-      index: this.count > 65535 ? new Uint32Array(this.ix) : new Uint16Array(this.ix),
+      position, normal: new Float32Array(this.n), uv: new Float32Array(this.uv), tint: new Uint8Array(this.t),
+      index: this.count > 65535 ? new Uint32Array(this.ix) : new Uint16Array(this.ix), sphere,
     };
   }
 }
@@ -245,9 +259,9 @@ function concat(rings) {
   }
   return { coords, holes };
 }
-const onBorder = (ax, az, bx, bz, x0, z0, x1, z1) =>
-  (Math.abs(ax - bx) < 0.05 && (Math.abs(ax - x0) < 0.15 || Math.abs(ax - x1) < 0.15)) ||
-  (Math.abs(az - bz) < 0.05 && (Math.abs(az - z0) < 0.15 || Math.abs(az - z1) < 0.15));
+// an edge lying along a tile line is a cut, not a real kerb, shore or railing
+const onGrid = (v) => Math.abs(v - Math.round(v / 256) * 256) < 0.15;
+const onBorder = (ax, az, bx, bz) => (Math.abs(ax - bx) < 0.05 && onGrid(ax)) || (Math.abs(az - bz) < 0.05 && onGrid(az));
 
 // ---------------------------------------------------------------- buildings
 function building(m, col, b, rnd, details) {
@@ -335,6 +349,207 @@ function building(m, col, b, rnd, details) {
   }
 }
 
+// ---------------------------------------------------------------- houses and industry
+// Oriented box of a footprint along its longest edge: centre, long axis (ux, uz), half length, half width, fill.
+function footprint(ring) {
+  const n = ring.length / 2;
+  let ux = 1, uz = 0, best = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, dx = ring[j * 2] - ring[i * 2], dz = ring[j * 2 + 1] - ring[i * 2 + 1], l = Math.hypot(dx, dz);
+    if (l > best) { best = l; ux = dx / l; uz = dz / l; }
+  }
+  let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i * 2] * ux + ring[i * 2 + 1] * uz, b = -ring[i * 2] * uz + ring[i * 2 + 1] * ux;
+    a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+  }
+  const am = (a0 + a1) / 2, bm = (b0 + b1) / 2;
+  const f = {
+    cx: am * ux - bm * uz, cz: am * uz + bm * ux, ux, uz, hl: (a1 - a0) / 2, hw: (b1 - b0) / 2,
+    area: Math.abs(ringArea(ring)),
+  };
+  if (f.hw > f.hl) { const t = f.hl; f.hl = f.hw; f.hw = t; f.ux = -uz; f.uz = ux; }
+  f.fill = f.area / Math.max(1, f.hl * f.hw * 4);
+  return f;
+}
+
+// unit vector from (x, z) towards the nearest street
+function streetSide(city, x, z) {
+  let best = 80 * 80, dx = 0, dz = 1;
+  for (const e of city.graph.edges) {
+    if (!e || e.cls < 2) continue;
+    const p = e.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], ex = p[i + 2] - ax, ez = p[i + 3] - az, l2 = ex * ex + ez * ez;
+      let s = l2 > 0 ? ((x - ax) * ex + (z - az) * ez) / l2 : 0;
+      s = s < 0 ? 0 : s > 1 ? 1 : s;
+      const qx = ax + ex * s - x, qz = az + ez * s - z, d = qx * qx + qz * qz;
+      if (d < best && d > 1) { best = d; const l = Math.sqrt(d); dx = qx / l; dz = qz / l; }
+    }
+  }
+  return [dx, dz];
+}
+
+// a triangle facing away from the point inside
+function face(m, a, b, c, inside, r, g, bl, st, col) {
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+  let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+  if (nx * (a[0] - inside[0]) + ny * (a[1] - inside[1]) + nz * (a[2] - inside[2]) < 0) { const s = b; b = c; c = s; nx = -nx; ny = -ny; nz = -nz; }
+  const l = Math.hypot(nx, ny, nz) || 1;
+  nx /= l; ny /= l; nz /= l;
+  const k = m.vert(a[0], a[1], a[2], nx, ny, nz, a[0], a[2], r, g, bl, st);
+  m.vert(b[0], b[1], b[2], nx, ny, nz, b[0], b[2], r, g, bl, st);
+  m.vert(c[0], c[1], c[2], nx, ny, nz, c[0], c[2], r, g, bl, st);
+  m.ix.push(k, k + 1, k + 2);
+  col.tri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+}
+
+function walls(m, col, b, style) {
+  const { lo, hi, ring } = b, n = ring.length / 2;
+  const floors = Math.max(1, Math.round((hi - lo) / FLOOR[b.style]));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.05) continue;
+    const bays = len < 1.8 ? 0 : Math.max(1, Math.round(len / BAY[b.style]));
+    m.wall(ax, az, bx, bz, lo, hi, 0, bays, 0, floors, b.r, b.g, b.b, style);
+    if (hi - lo > 0.3) col.wall(ax, az, bx, bz, lo, hi);
+  }
+}
+
+const SHINGLES = [[78, 72, 70], [106, 74, 58], [122, 66, 54], [72, 82, 76], [92, 88, 86]];
+// pitched roof over the oriented box; hip = share of the half length the ridge is pulled in at each end
+function pitched(m, col, b, f, hip, rise, shingle) {
+  const { ux, uz } = f, vx = -uz, vz = ux, eave = 0.25, y = b.hi;
+  const at = (a, s, h) => [f.cx + ux * a + vx * s, h, f.cz + uz * a + vz * s];
+  const L = f.hl + eave, W = f.hw + eave, R = L - hip * (f.hw + eave);
+  const c0 = at(-L, -W, y - 0.05), c1 = at(L, -W, y - 0.05), c2 = at(L, W, y - 0.05), c3 = at(-L, W, y - 0.05);
+  const r0 = at(-R, 0, y + rise), r1 = at(R, 0, y + rise), inside = [f.cx, y - 2, f.cz];
+  const [r, g, bl] = shingle;
+  face(m, c0, c1, r1, inside, r, g, bl, S.roof, col);
+  face(m, c0, r1, r0, inside, r, g, bl, S.roof, col);
+  face(m, c2, c3, r0, inside, r, g, bl, S.roof, col);
+  face(m, c2, r0, r1, inside, r, g, bl, S.roof, col);
+  if (hip > 0) {
+    face(m, c1, c2, r1, inside, r, g, bl, S.roof, col);
+    face(m, c3, c0, r0, inside, r, g, bl, S.roof, col);
+  } else {
+    // gable ends in the wall material
+    for (const k of [-1, 1]) face(m, at(k * f.hl, -f.hw, y), at(k * f.hl, f.hw, y), at(k * f.hl, 0, y + rise * f.hw / W), inside, b.r, b.g, b.b, S.plain, col);
+  }
+}
+
+function house(m, col, b, rnd, simple, city, poles, t) {
+  const f = footprint(b.ring), h = b.hi - b.lo;
+  // the map's roof: apex > 0 gable, < 0 hip, 0 flat; hi is the eave and |apex| the rise
+  const pitch = Math.abs(b.apex) > 0.05, hip = b.apex < 0, rise = Math.abs(b.apex);
+  const garage = f.area < 70 && h <= 4.05; // no flag in the data: small and low
+  if (garage && simple) return;
+  walls(m, col, b, garage ? S.plain : S.house);
+  const shingle = SHINGLES[(rnd() * SHINGLES.length) | 0];
+  if (pitch && f.fill > 0.6) pitched(m, col, b, f, hip ? 0.8 : 0, rise, shingle);
+  else if (pitch) {
+    // too irregular for a ridge: rise to a point from the footprint itself
+    const n = b.ring.length / 2;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      face(m, [b.ring[i * 2], b.hi, b.ring[i * 2 + 1]], [b.ring[j * 2], b.hi, b.ring[j * 2 + 1]], [f.cx, b.hi + rise, f.cz],
+        [f.cx, b.hi - 4, f.cz], shingle[0], shingle[1], shingle[2], S.roof, col);
+    }
+  } else m.flat(b.ring, null, b.hi, 1, 92 + rnd() * 30, 88 + rnd() * 30, 86 + rnd() * 28, S.roof, col);
+  if (simple || b.lo > 0.5) return;
+  const [sx, sz] = streetSide(city, f.cx, f.cz);
+  // the side of the box that faces the street
+  const along = sx * f.ux + sz * f.uz, across = -sx * f.uz + sz * f.ux;
+  const end = Math.abs(along) >= Math.abs(across);
+  const nx = end ? f.ux * Math.sign(along) : -f.uz * Math.sign(across), nz = end ? f.uz * Math.sign(along) : f.ux * Math.sign(across);
+  const depth = end ? f.hl : f.hw, width = end ? f.hw : f.hl, px = -nz, pz = nx;
+  const at = (out, side) => [f.cx + nx * (depth + out) + px * side, f.cz + nz * (depth + out) + pz * side];
+  if (garage) {
+    // overhead door on the alley side
+    const w = Math.min(2.4, width - 0.3);
+    const [ax, az] = [f.cx - nx * (depth + 0.04) - px * w, f.cz - nz * (depth + 0.04) - pz * w];
+    const [bx, bz] = [f.cx - nx * (depth + 0.04) + px * w, f.cz - nz * (depth + 0.04) + pz * w];
+    m.wall(ax, az, bx, bz, 0.15, Math.min(2.4, b.hi - 0.3), 0, 0, 0, 0, 205, 200, 190, S.paint);
+    m.wall(bx, bz, ax, az, 0.15, Math.min(2.4, b.hi - 0.3), 0, 0, 0, 0, 205, 200, 190, S.paint);
+    return;
+  }
+  if (!pitch) {
+    // limestone coping, taller across the front
+    for (const [out, y1] of [[0.12, b.hi + 0.55]]) {
+      const [cx, cz] = at(out - 0.2, 0);
+      m.box(cx, cz, b.hi - 0.15, y1, width + 0.08, 0.2, px, pz, 196, 188, 172, S.plain, null, false);
+    }
+  }
+  // stoop: steps up to the front door, off centre
+  const side = (rnd() < 0.5 ? -1 : 1) * Math.max(0, width - 1.3) * 0.7;
+  const stoop = [168, 160, 148];
+  for (let k = 0; k < 3; k++) {
+    const [cx, cz] = at((3 - k) * 0.42 - 0.2, side);
+    m.box(cx, cz, 0, 0.3 * (k + 1), 0.8, 0.22, px, pz, stoop[0], stoop[1], stoop[2], S.plain, col, false);
+  }
+  const [dx0, dz0] = at(0.04, side - 0.55), [dx1, dz1] = at(0.04, side + 0.55);
+  m.wall(dx1, dz1, dx0, dz0, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
+  m.wall(dx0, dz0, dx1, dz1, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
+  if (h < 6.6 && rnd() < 0.5) {
+    // bungalow porch roof on two posts
+    const [cx, cz] = at(0.8, side * 0.4), w = Math.min(width - 0.2, 2.6);
+    m.box(cx, cz, 3.15, 3.35, w, 0.85, px, pz, shingle[0], shingle[1], shingle[2], S.plain, col, true);
+    for (const k of [-1, 1]) m.box(cx + px * k * (w - 0.15) + nx * 0.7, cz + pz * k * (w - 0.15) + nz * 0.7, 0, 3.15, 0.08, 0.08, px, pz, 214, 208, 196, S.wood, col, false);
+  } else if (!pitch && h > 6) {
+    // wooden back porches of a flat building
+    const w = Math.min(2, width - 0.2);
+    for (let y = 3; y < b.hi - 1; y += 3) {
+      const cx = f.cx - nx * (depth + 0.8), cz = f.cz - nz * (depth + 0.8);
+      m.box(cx, cz, y, y + 0.14, w, 0.8, px, pz, 122, 100, 76, S.wood, col, true);
+      m.box(cx - nx * 0.75, cz - nz * 0.75, y + 0.9, y + 1.0, w, 0.05, px, pz, 122, 100, 76, S.wood, null, false);
+    }
+    for (const k of [-1, 1]) m.box(f.cx - nx * (depth + 1.5) + px * k * w, f.cz - nz * (depth + 1.5) + pz * k * w, 0, b.hi - 1, 0.09, 0.09, px, pz, 110, 90, 68, S.wood, col, false);
+  }
+  // a wooden utility pole behind the house, one per stretch of alley
+  const qx = f.cx - nx * (depth + 2.6) + px * width, qz = f.cz - nz * (depth + 2.6) + pz * width;
+  if (poles.some(([x, z]) => Math.abs(x - qx) < 30 && Math.abs(z - qz) < 30)) return;
+  if (t.buildings.some((o) => inRing(o.ring, qx, qz))) return;
+  m.box(qx, qz, 0, 9.2, 0.13, 0.13, px, pz, 96, 74, 54, S.wood, col, false);
+  m.box(qx, qz, 8.6, 8.74, 0.9, 0.06, nx, nz, 96, 74, 54, S.wood, null, true);
+  // wires to the previous pole down the same alley
+  const last = poles.find(([x, z]) => Math.hypot(x - qx, z - qz) < 55 && Math.abs((x - qx) * nx + (z - qz) * nz) < 6);
+  if (last) {
+    const len = Math.hypot(last[0] - qx, last[1] - qz);
+    for (const s of [-0.75, 0.75]) {
+      m.box((qx + last[0]) / 2 + nx * s, (qz + last[1]) / 2 + nz * s, 8.74, 8.77, len / 2, 0.012, (last[0] - qx) / len, (last[1] - qz) / len, 40, 40, 42, S.metal, null, true);
+    }
+  }
+  poles.push([qx, qz]);
+}
+
+function industrial(m, col, b, rnd, simple, city) {
+  walls(m, col, b, S.industrial);
+  const grey = 120 + rnd() * 60;
+  m.flat(b.ring, null, b.hi, 1, grey, grey - 2, grey - 6, S.roof, col);
+  if (simple) return;
+  const f = footprint(b.ring);
+  if (f.area < 300) return;
+  for (let k = 0; k < Math.min(4, 1 + f.area / 900); k++) {
+    const a = (rnd() - 0.5) * f.hl, s = (rnd() - 0.5) * f.hw;
+    const x = f.cx + f.ux * a - f.uz * s, z = f.cz + f.uz * a + f.ux * s;
+    if (inRing(b.ring, x, z)) m.box(x, z, b.hi, b.hi + 1 + rnd(), 1.5 + rnd() * 2, 1 + rnd(), f.ux, f.uz, 150, 150, 148, S.plain, col, false);
+  }
+  // loading doors on the street front
+  const [sx, sz] = streetSide(city, f.cx, f.cz), n = b.ring.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, ax = b.ring[i * 2], az = b.ring[i * 2 + 1], ex = b.ring[j * 2] - ax, ez = b.ring[j * 2 + 1] - az;
+    const len = Math.hypot(ex, ez);
+    if (len < 9 || (ez * sx - ex * sz) / len < 0.7) continue;
+    const ox = ez / len * 0.05, oz = -ex / len * 0.05;
+    for (let d = 3; d + 4 < len; d += 9) {
+      m.wall(ax + ex * d / len + ox, az + ez * d / len + oz, ax + ex * (d + 3.2) / len + ox, az + ez * (d + 3.2) / len + oz,
+        0.15, Math.min(3.6, b.hi - 0.5), 0, 0, 0, 0, 92, 100, 106, S.paint);
+    }
+  }
+}
+
 function tank(m, col, x, z, y, rad) {
   const y0 = y + 2.4, y1 = y0 + rad * 1.7;
   for (let a = 0; a < 4; a++) {
@@ -373,10 +588,20 @@ function pieces(line, max, fn) {
   }
 }
 
-export function meshTile(t, city) {
-  const m = new Mesh(), col = new ColBuilder();
-  const rnd = rand(t.tx * 73856093 ^ t.tz * 19349663);
-  for (const b of t.buildings) building(m, col, b, rnd, true);
+const NO_COL = { wall() {}, tri() {} };
+// the same building looks the same wherever and whenever it is meshed
+const seedOf = (b) => Math.imul(Math.round(b.ring[0] * 10), 73856093) ^ Math.imul(Math.round(b.ring[1] * 10), 19349663) ^ Math.round(b.hi * 10);
+
+/** simple: shell only (no roof detail, kerbs, garages or collision). ox, oz: origin of the returned positions. */
+export function meshTile(t, city, { simple = false, ox = 0, oz = 0 } = {}) {
+  const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
+  const poles = [];
+  for (const b of t.buildings) {
+    if (b.style === HOUSE || b.style === INDUSTRIAL) {
+      if (b.style === HOUSE) house(m, col, b, rand(seedOf(b)), simple, city, poles, t);
+      else industrial(m, col, b, rand(seedOf(b)), simple, city);
+    } else building(m, col, b, rand(seedOf(b)), !simple);
+  }
   // ground
   for (let l = 0; l < 6; l++) {
     const [y, st, r, g, b] = LAYER_STYLE[l];
@@ -386,18 +611,17 @@ export function meshTile(t, city) {
     }
   }
   // curbs: face from the road up to the pavement
-  for (const p of t.layers[0]) for (const r of p) {
+  if (!simple) for (const p of t.layers[0]) for (const r of p) {
     const n = r.length / 2;
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n, ax = r[i * 2], az = r[i * 2 + 1], bx = r[j * 2], bz = r[j * 2 + 1];
-      if (onBorder(ax, az, bx, bz, t.x0, t.z0, t.x1, t.z1)) continue;
+      if (onBorder(ax, az, bx, bz)) continue;
       m.wall(bx, bz, ax, az, 0, WALK_Y, 0, 0, 0, 0, 205, 200, 190, S.plain);
     }
   }
   // river walls, visible from both sides
-  const X1 = city.X0 + city.NX * city.TILE, Z1 = city.Z0 + city.NZ * city.TILE;
   for (const line of t.shore) pieces(line, 6, (ax, az, bx, bz) => {
-    if (onBorder(ax, az, bx, bz, city.X0, city.Z0, X1, Z1)) return;
+    if (onBorder(ax, az, bx, bz)) return;
     const l = Math.hypot(bx - ax, bz - az);
     if (l < 0.05) return;
     const mx = (ax + bx) / 2, mz = (az + bz) / 2, ox = (bz - az) / l * 0.4, oz = -(bx - ax) / l * 0.4;
@@ -408,10 +632,10 @@ export function meshTile(t, city) {
     col.wall(ax, az, bx, bz, RIVER_BOTTOM, top);
   });
   // bridge deck sides and parapets
-  for (const line of t.rails) {
+  for (const line of simple ? [] : t.rails) {
     let acc = 1.2;
     pieces(line, 30, (ax, az, bx, bz) => {
-      if (onBorder(ax, az, bx, bz, city.X0, city.Z0, X1, Z1)) return;
+      if (onBorder(ax, az, bx, bz)) return;
       const l = Math.hypot(bx - ax, bz - az);
       if (l < 0.05) return;
       const ux = (bx - ax) / l, uz = (bz - az) / l;
@@ -427,7 +651,7 @@ export function meshTile(t, city) {
       col.wall(ax, az, bx, bz, UNDER_Y, 1.12);
     });
   }
-  return { mesh: m.arrays(), col: col.build() };
+  return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }
 
 // ---------------------------------------------------------------- road markings and L rails
@@ -560,7 +784,7 @@ function intersections(city, at, tileOf) {
         }
       }
       const along = (d, lat) => [c.cx + dx * d + px * lat, c.cz + dz * d + pz * lat];
-      crossings.push({ along, D, lo, hi, stops, ti: tileOf(...along(D, (lo + hi) / 2)) });
+      crossings.push({ along, cx: c.cx, cz: c.cz, dx, dz, D, lo, hi, stops, ti: tileOf(...along(D, (lo + hi) / 2)) });
       if (inLo === Infinity) continue;
       // one pole, on the pavement at the corner to the right of arriving traffic
       let found = null;
@@ -590,6 +814,7 @@ export function prepareRoads(city) {
   const deg = new Uint8Array(nx.length), halfW = new Float32Array(nx.length);
   const at = Array.from({ length: nx.length }, () => []);
   edges.forEach((e, i) => {
+    if (!e) return; // free slot of the streamed graph
     for (const [node, end] of [[e.a, 0], [e.b, 1]]) {
       deg[node]++;
       halfW[node] = Math.max(halfW[node], e.w / 2);
@@ -599,6 +824,7 @@ export function prepareRoads(city) {
   const tileOf = (x, z) => Math.min(NZ - 1, Math.max(0, Math.floor((z - Z0) / TILE))) * NX + Math.min(NX - 1, Math.max(0, Math.floor((x - X0) / TILE)));
   const edgeTiles = Array.from({ length: NX * NZ }, () => []);
   edges.forEach((e, i) => {
+    if (!e) return;
     const k = e.pts.length >> 2;
     edgeTiles[tileOf(e.pts[k * 2], e.pts[k * 2 + 1])].push(i);
   });
@@ -626,7 +852,7 @@ export function prepareRoads(city) {
 }
 
 const WHITE = [225, 225, 218], YELLOW = [222, 170, 40];
-export function meshMarks(city, roads, ti) {
+export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
   const m = new Mesh();
   const { edges } = city.graph;
   const quad = (ax, az, bx, bz, off, half, y, c) => {
@@ -744,7 +970,7 @@ export function meshMarks(city, roads, ti) {
     }
     for (let s = 0.4; s < l; s += 1.2) quad(ax + ux * s, az + uz * s, ax + ux * (s + 0.3), az + uz * (s + 0.3), 0, 1.1, 6.64, [62, 44, 32]);
   }
-  return m.arrays();
+  return m.arrays(ox, oz);
 }
 
 // ---------------------------------------------------------------- street signs
@@ -795,7 +1021,7 @@ export function gridNumber(name, x, z, ns, origin) {
 }
 
 // Boxes for every blade, post and arm: x, y, z, yaw, width, height, depth, label.
-export function streetSigns(city, roads, names, ids) {
+export function streetSigns(city, roads, names, ids, own = () => true) {
   const { nx, nz, edges } = city.graph;
   const GREEN = '#00694e';
   const labels = [{ text: '', bg: '#3a3f44', w: 16, h: 16 }];
@@ -863,6 +1089,7 @@ export function streetSigns(city, roads, names, ids) {
   });
   for (const m of roads.mounts) {
     const c = roads.clusters[m.cluster], list = streets[m.cluster];
+    if (!own(c.cx, c.cz)) continue;
     list.forEach((s, j) => {
       const y = 3.5 + j * 0.46;
       const [x, z] = clear(m.x, m.z, y, s.dx, s.dz, 1.2);
@@ -879,12 +1106,12 @@ export function streetSigns(city, roads, names, ids) {
     push(m.x + px * 2.5, 5.82, m.z + pz * 2.5, Math.atan2(-pz, px), 5, 0.09, 0.09, 0);
     blade(m.x + px * 3, 5.42, m.z + pz * 3, px, pz, 0.6, cross, [c.cx, c.cz], 0.06);
   }
-  roads.clusters.forEach((c, k) => report.push({ x: c.cx, z: c.cz, signal: true, names: streets[k].map((s) => short[s.id]) }));
+  roads.clusters.forEach((c, k) => own(c.cx, c.cz) && report.push({ x: c.cx, z: c.cz, signal: true, names: streets[k].map((s) => short[s.id]) }));
 
   // other corners of named streets get their own post
   const done = roads.clusters.map((c) => [c.cx, c.cz, c.R + 25]);
   for (let n = 0; n < nx.length; n++) {
-    if (roads.owner[n] >= 0 || roads.at[n].length < 3) continue;
+    if (roads.owner[n] >= 0 || roads.at[n].length < 3 || !own(nx[n], nz[n])) continue;
     if (done.some(([x, z, r]) => Math.hypot(nx[n] - x, nz[n] - z) < r)) continue;
     const near = [];
     for (let m = 0; m < nx.length; m++) if (Math.hypot(nx[m] - nx[n], nz[m] - nz[n]) < 22) near.push(m);
@@ -915,67 +1142,94 @@ export function streetSigns(city, roads, names, ids) {
 // ---------------------------------------------------------------- street lamps and trees
 export function placeProps(t, city, roads) {
   const trees = [];
-  const rnd = rand(t.tx * 83492791 ^ t.tz * 2971215073);
+  const seed = Math.imul(t.x0 | 0, 83492791) ^ Math.imul(t.z0 | 0, 2971215073);
+  const rnd = rand(seed);
   for (let i = 0; i < t.trees.length; i += 2) trees.push(t.trees[i], t.trees[i + 1], 0.75 + rnd() * 0.55, rnd());
   const lamps = [];
   const ti = t.tz * city.NX + t.tx;
   const road = t.layers[0], walk = [...t.layers[1], ...t.layers[2]];
+  let houses = 0;
+  for (const b of t.buildings) if (b.style === HOUSE) houses++;
+  const free = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1 && !inPolys(road, x, z) && inPolys(walk, x, z);
   for (const i of roads.edgeTiles[ti]) {
     const e = city.graph.edges[i];
     if (e.cls === 0 && e.oneway) continue;
-    let side = i & 1 ? 1 : -1;
+    const m = e.pts.length >> 2 << 1;
+    let side = (Math.round(e.pts[m]) + Math.round(e.pts[m + 1])) & 1 ? 1 : -1;
     for (let s = roads.trim(e, 0, i) + 8; s < e.len - roads.trim(e, 1, i) - 4; s += 28, side = -side) {
       const [x, z, dx, dz] = sample(e.pts, s);
       const off = e.w / 2 + 0.7, px = -dz * side, pz = dx * side;
       const lx = x + px * off, lz = z + pz * off;
       // lamps stand on pavement, never on another road
-      if (lx < t.x0 || lx >= t.x1 || lz < t.z0 || lz >= t.z1) continue;
-      if (inPolys(road, lx, lz) || !inPolys(walk, lx, lz)) continue;
+      if (!free(lx, lz)) continue;
       lamps.push(lx, lz, Math.atan2(px, pz)); // arm points back to the road
+    }
+    // parkway trees along residential streets
+    if (houses < 25 || e.cls < 4) continue;
+    for (let s = roads.trim(e, 0, i) + 6; s < e.len - roads.trim(e, 1, i) - 4; s += 11) {
+      const [x, z, dx, dz] = sample(e.pts, s);
+      for (const k of [-1, 1]) {
+        const off = e.w / 2 + 1.3, tx = x - dz * k * off + dx * (rnd() - 0.5) * 3, tz = z + dx * k * off + dz * (rnd() - 0.5) * 3;
+        if (rnd() < 0.75 && free(tx, tz) && !t.buildings.some((b) => inRing(b.ring, tx, tz))) trees.push(tx, tz, 0.8 + rnd() * 0.5, rnd());
+      }
     }
   }
   return { trees: new Float32Array(trees), lamps: new Float32Array(lamps) };
 }
 
 // ---------------------------------------------------------------- far ring
-export function meshFar(city) {
-  const m = new Mesh(), col = { wall() {}, tri() {} };
-  const { X0, Z0, NX, NZ, TILE } = city;
-  const X1 = X0 + NX * TILE, Z1 = Z0 + NZ * TILE;
+export function meshFar(city, ox = 0, oz = 0) {
+  const m = new Mesh();
+  // home = tile of the building a vertex belongs to; the land never hides
+  const home = [];
+  const mark = (x, z) => { while (home.length < m.count * 2) home.push(x, z); };
   const rnd = rand(9);
+  const LAND = -0.6; // under the streamed ground, above the water
   for (const p of city.farLand) {
     const { coords, holes } = concat(p);
-    m.flat(coords, holes, -0.03, 1, 128, 134, 108, S.walk, null);
+    m.flat(coords, holes, LAND, 1, 128, 134, 108, S.walk, null);
     for (const r of p) {
       const n = r.length / 2;
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n, ax = r[i * 2], az = r[i * 2 + 1], bx = r[j * 2], bz = r[j * 2 + 1];
-        const inner = (x, z) => x >= X0 - 1 && x <= X1 + 1 && z >= Z0 - 1 && z <= Z1 + 1;
-        if (inner(ax, az) && inner(bx, bz)) continue;
-        m.wall(ax, az, bx, bz, -6, -0.03, 0, 0, 0, 0, 150, 140, 122, S.stone);
-        m.wall(bx, bz, ax, az, -6, -0.03, 0, 0, 0, 0, 150, 140, 122, S.stone);
+        m.wall(ax, az, bx, bz, -6, LAND, 0, 0, 0, 0, 150, 140, 122, S.stone);
+        m.wall(bx, bz, ax, az, -6, LAND, 0, 0, 0, 0, 150, 140, 122, S.stone);
       }
     }
   }
+  for (const p of city.parks || []) {
+    const { coords, holes } = concat(p);
+    m.flat(coords, holes, LAND + 0.05, 1, 104, 142, 66, S.grass, null);
+  }
+  // major roads and rail lines as flat strips
+  for (const [list, y, colour, width] of [[city.roads || [], LAND + 0.1, [96, 92, 88], [28, 24, 18, 14]], [city.rails || [], LAND + 0.15, [112, 94, 82], [8, 8]]]) {
+    for (const { cls, pts } of list) for (let i = 0; i + 3 < pts.length; i += 2) {
+      const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3], l = Math.hypot(bx - ax, bz - az);
+      if (l < 1) continue;
+      const w = (width[cls] || 14) / 2, px = -(bz - az) / l * w, pz = (bx - ax) / l * w;
+      m.tri([ax - px, y, az - pz], [bx - px, y, bz - pz], [bx + px, y, bz + pz], ...colour, S.asphalt);
+      m.tri([ax - px, y, az - pz], [bx + px, y, bz + pz], [ax + px, y, az + pz], ...colour, S.asphalt);
+    }
+  }
+  mark(9999, 9999);
   for (const b of city.farBuildings) {
     // far rings come with unspecified winding
-    if (ringArea(b.ring) < 0) {
-      const r = b.ring, o = new Float32Array(r.length);
-      for (let i = 0; i < r.length; i += 2) { o[i] = r[r.length - 2 - i]; o[i + 1] = r[r.length - 1 - i]; }
-      b.ring = o;
+    let ring = b.ring;
+    if (ringArea(ring) < 0) {
+      const o = new Float32Array(ring.length);
+      for (let i = 0; i < ring.length; i += 2) { o[i] = ring[ring.length - 2 - i]; o[i + 1] = ring[ring.length - 1 - i]; }
+      ring = o;
     }
-    building(m, col, b, rnd, false);
+    building(m, NO_COL, { ...b, ring }, rnd, false);
+    let x = 0, z = 0;
+    for (let i = 0; i < ring.length; i += 2) { x += ring[i]; z += ring[i + 1]; }
+    mark(Math.floor(x * 2 / ring.length / 512), Math.floor(z * 2 / ring.length / 512));
   }
-  return m.arrays();
+  return { ...m.arrays(ox, oz), home: new Float32Array(home) };
 }
 
 // ---------------------------------------------------------------- worker entry
-export function tileOrder(city, x, z) {
-  const d = (t) => Math.hypot(Math.max(t.x0 - x, 0, x - t.x1), Math.max(t.z0 - z, 0, z - t.z1)) + Math.hypot((t.x0 + t.x1) / 2 - x, (t.z0 + t.z1) / 2 - z) * 0.01;
-  return city.tiles.slice().sort((a, b) => d(a) - d(b));
-}
-
-/** city.json (the gzipped map as base64, then optional street names) to the raw map bytes. Takes the text or the parsed array. */
+/** A map file (the gzipped data as base64, then optional extras) to the raw bytes. Takes the text or the parsed array. */
 export async function unpackCity(json) {
   const b64 = (typeof json === 'string' ? JSON.parse(json) : json)[0];
   let gz = Uint8Array.fromBase64?.(b64);
@@ -987,24 +1241,6 @@ export async function unpackCity(json) {
   return new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
 
-/** Downloads and unpacks the map inside a worker. */
-export async function fetchCity(url, onProgress, init) {
-  const res = await fetch(url, init);
-  if (!res.ok) throw new Error(`city.json: HTTP ${res.status}`);
-  const total = +res.headers.get('content-length') || 0;
-  const reader = res.body.getReader(), chunks = [];
-  let loaded = 0, last = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value); loaded += value.length;
-    if (onProgress && performance.now() - last > 60) { last = performance.now(); onProgress(loaded, total); }
-  }
-  onProgress?.(loaded, loaded);
-  const data = JSON.parse(await new Blob(chunks).text());
-  return { buffer: await unpackCity(data), bytes: loaded, extra: data[1] || null };
-}
-
 const buffers = (o, list = []) => {
   for (const k in o) {
     const v = o[k];
@@ -1014,39 +1250,61 @@ const buffers = (o, list = []) => {
   return list;
 };
 
-async function run({ url, x, z }) {
-  const t0 = performance.now();
-  const { buffer, bytes, extra } = await fetchCity(url, (loaded, total) => self.postMessage({ type: 'progress', loaded, total }));
-  const t1 = performance.now();
-  const city = decode(buffer);
-  const roads = prepareRoads(city);
-  const { posts, offsets } = roads;
-  const names = extra?.names || [], edgeName = Int16Array.from(extra?.edges || city.graph.edges.map(() => -1));
-  const signs = names.length ? streetSigns(city, roads, names, edgeName) : null;
-  const t2 = performance.now();
-  const { nx, nz, sig, edges, out } = city.graph;
-  self.postMessage({
-    type: 'meta', graph: { nx, nz, sig, edges, out }, loop: city.loop, lLines: city.lLines, posts: posts.slice(), offsets: offsets.slice(), names: names.map(shortName), edgeName, signs,
-    grid: { NX: city.NX, NZ: city.NZ, TILE: city.TILE, X0: city.X0, Z0: city.Z0 },
-    timing: { fetch: t1 - t0, decode: t2 - t1, bytes },
-  });
-  const order = tileOrder(city, x, z);
-  let sent = 0;
-  for (const t of order) {
-    const { mesh, col } = meshTile(t, city);
-    const marks = meshMarks(city, roads, t.tz * city.NX + t.tx);
-    const props = placeProps(t, city, roads);
-    const msg = { type: 'tile', tx: t.tx, tz: t.tz, x0: t.x0, z0: t.z0, x1: t.x1, z1: t.z1, mesh, marks, col, props };
-    self.postMessage(msg, buffers(msg));
-    if (++sent === 4) {
-      const far = meshFar(city);
-      self.postMessage({ type: 'far', mesh: far }, buffers(far));
-    }
-    await new Promise((r) => setTimeout(r, 0));
+// The streaming worker: {type: 'init', base}, then {type: 'region'|'tile'|'far', ...} jobs, answered in order.
+const CACHE = 24; // region files kept decoded
+let source = null;
+const cache = new Map(); // key -> promise of a region, oldest first
+
+function region(rx, rz) {
+  const key = regionKey(rx, rz);
+  let p = cache.get(key);
+  if (p) cache.delete(key);
+  else {
+    p = source.get(rx, rz);
+    p.catch(() => cache.delete(key));
   }
-  self.postMessage({ type: 'done', mesh: performance.now() - t2 });
+  cache.set(key, p);
+  if (cache.size > CACHE) cache.delete(cache.keys().next().value);
+  return p;
+}
+
+async function handle(msg) {
+  const t0 = performance.now();
+  if (msg.type === 'init') {
+    source = await openSource(msg.base);
+    const has = [];
+    for (let rz = Math.floor(source.bounds.z0 / 2048); rz * 2048 < source.bounds.z1; rz++) {
+      for (let rx = Math.floor(source.bounds.x0 / 2048); rx * 2048 < source.bounds.x1; rx++) if (source.has(rx, rz)) has.push(regionKey(rx, rz));
+    }
+    self.postMessage({ type: 'index', bounds: source.bounds, regions: has, ms: performance.now() - t0 });
+  } else if (msg.type === 'region') {
+    const r = await region(msg.rx, msg.rz);
+    const data = regionJob(r);
+    const out = { type: 'region', key: regionKey(msg.rx, msg.rz), data };
+    // the source keeps its own arrays; only the fresh copies move
+    self.postMessage(out, buffers({ ...data, lLines: null }));
+  } else if (msg.type === 'tile') {
+    const wanted = regionsFor(msg.tx, msg.tz);
+    const loaded = await Promise.all(wanted.map(([rx, rz]) => region(rx, rz)));
+    const regions = new Map();
+    loaded.forEach((r) => r && regions.set(regionKey(r.rx, r.rz), r));
+    const t1 = performance.now();
+    const data = tileJob(regions, msg.tx, msg.tz, msg.lod);
+    self.postMessage({ type: 'tile', key: msg.key, data, ms: performance.now() - t1 }, buffers(data));
+  } else if (msg.type === 'far') {
+    const far = await source.far();
+    const chunks = far ? farJob(far) : [];
+    self.postMessage({ type: 'far', chunks }, buffers(chunks));
+  }
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
-  self.onmessage = (e) => run(e.data).catch((err) => self.postMessage({ type: 'error', message: String(err && err.stack || err) }));
+  let chain = Promise.resolve();
+  self.onmessage = (e) => {
+    const msg = e.data;
+    if (!msg?.type) return; // hud.js runs its own jobs on the functions above
+    chain = chain.then(() => handle(msg)).catch((err) => {
+      self.postMessage({ type: 'error', job: msg, message: String(err && err.stack || err) });
+    });
+  };
 }

@@ -115,18 +115,21 @@ export class Missions {
     this._p.set(x, y, z);
     return col.push(this._p, 1.2, y + 0.4, y + 1.8) ? null : y;
   }
-  _spiral(p, test, max) {
+  *_spiral(p, test, max) {
+    let tried = 0;
     for (let r = 0; r <= max; r += 4) {
       const n = r ? Math.ceil(r * 1.6) : 1;
       for (let i = 0; i < n; i++) {
         const a = i / n * Math.PI * 2, x = p.x + Math.cos(a) * r, z = p.z + Math.sin(a) * r;
+        if ((++tried & 15) === 0) yield;
         const y = test(x, z);
         if (y !== null) { p.x = x; p.z = z; return y; }
       }
     }
     return null;
   }
-  _snap(p) {
+  _snap(p) { const job = this._snapSteps(p); while (!job.next().done); }
+  *_snapSteps(p) {
     const graph = this.game.city?.graph;
     // unloaded ground reads as open water and empty road: leave the point alone until it is in
     if (!ready(this.game, p.x, p.z)) return;
@@ -142,18 +145,19 @@ export class Missions {
     } else if (p.t === 'boat') {
       p.y = -5;
       const open = (x, z) => this._isWater(x, z) && this._isWater(x + 8, z) && this._isWater(x - 8, z) && this._isWater(x, z + 8) && this._isWater(x, z - 8) ? -5 : null;
-      this._spiral(p, open, 90);
+      yield* this._spiral(p, open, 90);
     } else if (p.t === 'foot') {
-      const y = this._spiral(p, (x, z) => this._walkable(x, z), 70);
+      const y = yield* this._spiral(p, (x, z) => this._walkable(x, z), 70);
       p.y = y ?? 0.12;
     }
   }
 
   // put a mission start and its beam on real floor, once; its character stands relative to it
-  settle(i) {
+  settle(i) { const job = this.settleSteps(i); while (!job.next().done); }
+  *settleSteps(i) {
     const s = MISSIONS[i].start;
     if (s.t !== 'foot' || s.final || !ready(this.game, s.x, s.z)) return;
-    this._snap(s); s.final = true;
+    yield* this._snapSteps(s); s.final = true;
     this.markers[i].position.set(s.x, s.y, s.z);
   }
 
@@ -295,7 +299,8 @@ export class Missions {
         this.refresh = 2;
         for (let i = 0; i < MISSIONS.length; i++) {
           const s = MISSIONS[i].start;
-          if (Math.hypot(s.x - pos.x, s.z - pos.z) < 250) this.settle(i);
+          if (s.final || s.t !== 'foot' || Math.hypot(s.x - pos.x, s.z - pos.z) >= 250) continue;
+          if (game.jobs) game.jobs.add(this.settleSteps(i)); else this.settle(i);
         }
       }
       for (let i = 0; i < MISSIONS.length; i++) {

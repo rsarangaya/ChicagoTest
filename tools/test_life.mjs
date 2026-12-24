@@ -1,5 +1,6 @@
 // Headless checks for the LIFE systems on the real map: node tools/test_life.mjs
 // The world is streamed with the game's own graph stitching (City) and tile jobs (regions.js).
+import { Npc } from '../src/npc.js';
 import fs from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { Vector3, Scene, PerspectiveCamera } from 'three/webgpu';
@@ -395,6 +396,24 @@ async function streaming() {
   const gone = people.remove.bind(people);
   people.remove = p => { if (!streaming && p.state && p.state !== 'ride' && p.state !== 'leave' && inView(p)) seenPeople++; gone(p); };
 
+  game.npcs = new Npc(game);
+  // every millisecond LIFE takes in a frame: the streaming event handlers as well as the updates
+  let spent = 0, spans = [];
+  const cpu = () => { const c = process.threadCpuUsage(); return (c.user + c.system) / 1000; }; // not counting time the machine gave to others
+  let ran = 0;
+  const timed = fn => (...args) => { const c = cpu(), t = performance.now(); try { return fn(...args); } finally { const u = performance.now(); spent += u - t; ran += cpu() - c; spans.push(t, u); } };
+  for (const set of [game.city._listeners.region, game.city._listeners.tile]) {
+    const own = [...set];
+    set.clear();
+    for (const fn of own) set.add(timed(fn));
+  }
+  const gcs = [], watch = new PerformanceObserver(l => { for (const e of l.getEntries()) gcs.push(e.startTime, e.startTime + e.duration); });
+  watch.observe({ entryTypes: ['gc'] });
+  const frameCost = [];
+  const step = timed(() => { tr.update(dt); people.update(dt); game.train.update(dt); game.npcs.update(dt); game.missions.update(dt); });
+  const endFrame = warm => { if (warm) frameCost.push({ spent, ran, spans }); spent = 0; ran = 0; spans = []; };
+  let busy = 0, cacheChecks = 0;
+
   let at = 1, x = 120, z = 60, bad = 0, stale = 0, overlaps = 0, worstOverlap = 0, stuck = 0, samples = 0, ms = 0, worst = 0, cars = 0, walkers = 0, parked = 0, driven = 0, built = false, slept = false;
   const regionsSeen = new Set(), peak = { paths: 0, cells: 0, kept: 0, nodes: 0, marks: 0, slots: 0 };
   for (let f = 0; f < frames; f++) {
@@ -409,13 +428,10 @@ async function streaming() {
     if (f % 10 === 0) { streaming = true; await world.move(x, z, 550, 1100, 2); streaming = false; }
     for (const key of game.city.regions.keys()) regionsSeen.add(key);
     game.time += dt;
-    const t0 = performance.now();
-    tr.update(dt);
-    people.update(dt);
-    game.train.update(dt);
-    const el = performance.now() - t0;
-    game.missions.update(dt);
-    if (f > 100) { ms += el; worst = Math.max(worst, el); }
+    step();
+    if (f > 200) ms += spans[spans.length - 1] - spans[spans.length - 2];
+    endFrame(f > 200);
+    if (!tr.jobs.idle) busy++;
     if (f % 40) continue;
     const live = tr.cars.filter(c => c.active);
     samples++;
@@ -435,6 +451,8 @@ async function streaming() {
       if (![p.x, p.y, p.z, p.yaw].every(Number.isFinite)) bad++;
       if (p.e >= 0 && (p.state === 'walk' || p.state === 'chat') && !G.edges[p.e]) stale++;
     }
+    if (!tr.jobs.idle) continue; // what is only cached for a removed road is dropped by the queue
+    cacheChecks++;
     for (const k of tr.paths.keys()) if (!G.edges[Math.floor(k / 4)]) stale++;
     for (const cell of tr.cells.values()) for (const i of cell.list) if (!G.edges[i]) stale++;
     for (const i of people.kept.keys()) if (!G.edges[i]) stale++;
@@ -445,7 +463,8 @@ async function streaming() {
   const live = G.edges.filter(Boolean).length, nodes = new Set(G.edges.filter(Boolean).flatMap(e => [e.a, e.b])).size;
   check(world.added > 8 && world.removed > 4, 'regions come and go', `${regionsSeen.size} visited, ${world.added} added, ${world.removed} removed, ${full ? 'real city' : 'downtown repeated'}`);
   check(bad === 0, 'no NaN');
-  check(stale === 0, 'nothing refers to a removed edge', `${stale}`);
+  check(stale === 0 && cacheChecks > samples * 0.5, 'nothing refers to a removed edge', `${stale}; caches checked in ${cacheChecks} of ${samples} samples, queue busy in ${(busy / frames * 100).toFixed(1)}% of frames`);
+  tr.jobs.flush();
   check(tr.nodeAt.size === nodes && tr.edgeCell.size <= live && people.kept.size <= live && tr.parked.slots.size <= live && tr.paths.size <= live * 4,
     'no leaks', `now ${live} edges: ${tr.paths.size} paths, ${people.kept.size} pavements, ${tr.parked.slots.size} kerbs, ${tr.nodeAt.size}/${nodes} nodes; peaks ${JSON.stringify(peak)}`);
   check(stuck < samples * 0.5, 'no stuck cars', `${stuck} car samples standing over a minute near the player, of ${samples} samples`);
@@ -455,13 +474,25 @@ async function streaming() {
   check(unready === 0, 'cars appear only on ready ground', `${unready}`);
   check(cars / driven > 40 && walkers / driven > 30, 'streets stay busy', `while driving: mean ${(cars / driven).toFixed(0)} cars, ${(walkers / driven).toFixed(0)} people, ${(parked / driven).toFixed(0)} parked`);
   check(built && slept, 'bus routes are built, then sleep when their streets unload');
-  check(ms / (frames - 100) < 2, 'update time', `mean ${(ms / (frames - 100)).toFixed(2)} ms, max ${worst.toFixed(1)} ms`);
+  check(ms / (frames - 201) < 2, 'update time', `mean ${(ms / (frames - 201)).toFixed(2)} ms`);
 
   // back downtown in one jump: buses return to their routes, apart from one another
   streaming = true;
   P.pos.set(120, 30, 60);
   await world.move(120, 60);
-  for (let f = 0; f < 400; f++) { game.time += dt; tr.update(dt); people.update(dt); }
+  endFrame(true);
+  for (let f = 0; f < 400; f++) { game.time += dt; step(); endFrame(true); }
+  await new Promise(done => setTimeout(done, 50));
+  watch.disconnect();
+  // worst frame, garbage collection pauses taken out (they are reported alongside)
+  let worstRaw = 0;
+  for (const c of frameCost) {
+    let gc = 0;
+    for (let i = 0; i < c.spans.length; i += 2) for (let j = 0; j < gcs.length; j += 2) gc += Math.max(0, Math.min(c.spans[i + 1], gcs[j + 1]) - Math.max(c.spans[i], gcs[j]));
+    worstRaw = Math.max(worstRaw, c.spent);
+    worst = Math.max(worst, Math.min(c.ran, c.spent - gc)); // the lower: one leaves out collection, the other preemption
+  }
+  check(worst < 3, 'worst frame, region events included', `${worst.toFixed(1)} ms (${worstRaw.toFixed(1)} wall clock), ${frameCost.filter(c => c.spent > 3).length} of ${frameCost.length} frames over 3 ms with them`);
   const buses = tr.buses.agents.filter(c => c.active);
   let together = 0;
   for (let i = 0; i < buses.length; i++) for (let j = i + 1; j < buses.length; j++) if (Math.hypot(buses[i].x - buses[j].x, buses[i].z - buses[j].z) < 12) together++;

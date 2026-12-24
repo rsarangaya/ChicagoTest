@@ -69,43 +69,53 @@ const hazeNode = () => {
   return fog(hazeColor(v.div(max(d, 1e-3))), float(1).sub(exp(max(d.sub(120), 0).mul(k).negate())));
 };
 
-// ---------------------------------------------------------------- whole-city shadow map
-const FAR_SIZE = 4096;
+// ---------------------------------------------------------------- far shadow map (follows the player)
+const RADIUS = 2200; // m of ground covered around the player
+const HEIGHT = [-8, 460];
+const MAP_W = 3072, MAP_H = 2176; // about 1.4 m a texel
+const MOVE = 500; // m the player goes before the map is re-centred
+const SLICE_TRIS = 260000; // triangles drawn into it per frame while rebuilding
+const FW = RADIUS * 2, FH = RADIUS * 2 * SUN_DIR.y + (HEIGHT[1] - HEIGHT[0]) * Math.hypot(SUN_DIR.x, SUN_DIR.z);
+const FD = RADIUS * 2 * Math.hypot(SUN_DIR.x, SUN_DIR.z) + (HEIGHT[1] - HEIGHT[0]) * SUN_DIR.y;
+
 export class FarShadow {
   constructor() {
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    const p = new THREE.Vector3();
-    for (const x of [-1850, 1850]) for (const y of [-8, 460]) for (const z of [-2620, 2620]) {
-      p.set(x, y, z);
-      [p.dot(LR), p.dot(LU), p.dot(LF)].forEach((v, i) => { lo[i] = Math.min(lo[i], v); hi[i] = Math.max(hi[i], v); });
-    }
-    const w = hi[0] - lo[0], h = hi[1] - lo[1], depth = hi[2] - lo[2];
-    this.target = new THREE.RenderTarget(FAR_SIZE, FAR_SIZE, {
+    const target = () => new THREE.RenderTarget(MAP_W, MAP_H, {
       type: THREE.FloatType, format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
       generateMipmaps: false, depthBuffer: true,
     });
-    const cam = new THREE.OrthographicCamera(-w / 2, w / 2, h / 2, -h / 2, 1, depth + 20);
-    cam.position.set(0, 0, 0)
-      .addScaledVector(LR, (lo[0] + hi[0]) / 2).addScaledVector(LU, (lo[1] + hi[1]) / 2).addScaledVector(LF, lo[2] - 10);
+    // drawn into the back target over several frames, then swapped with the one being sampled
+    this.target = target();
+    this.back = target();
+    const cam = new THREE.OrthographicCamera(-FW / 2, FW / 2, FH / 2, -FH / 2, 1, FD + 20);
     cam.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(LR, LU, SUN_DIR));
-    cam.updateMatrixWorld();
     this.camera = cam;
     this.scene = new THREE.Scene();
     this.material = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide, fog: false });
-    this.material.colorNode = vec4(vec3(dot(positionWorld, vF).sub(lo[2]).div(depth)), 1);
+    const drawLo = uniform(0);
+    this.material.colorNode = vec4(vec3(dot(positionWorld, vF).sub(drawLo).div(FD)), 1);
+    this._drawLo = drawLo;
     this.dirty = false;
     this.last = -1e9;
+    this.centre = new THREE.Vector3(1e9, 0, 0);
+    this._next = new THREE.Vector3();
+    this._lo = new THREE.Vector3(); // of the map being drawn
+    this._queue = null;
     this._clear = new THREE.Color();
     this.renders = 0;
 
-    const tex = this.target.texture;
-    const bias = 1.3 / depth;
+    const lo = uniform(new THREE.Vector3(1e9, 1e9, 0)); // light space corner of the sampled map
+    const map = texture(this.target.texture);
+    this._shown = lo;
+    this._map = map;
+    const bias = 1.3 / FD;
     // 1 = lit, 0 = shadowed
     this.lit = (wp) => {
-      const st = vec2(dot(wp, vR).sub(lo[0]).div(w), float(1).sub(dot(wp, vU).sub(lo[1]).div(h)));
-      const tc = st.mul(FAR_SIZE).sub(0.5), i = floor(tc).add(0.5), f = fract(tc);
-      const z = dot(wp, vF).sub(lo[2]).div(depth).sub(bias);
-      const tap = (x, y) => texture(tex, i.add(vec2(x, y)).div(FAR_SIZE)).level(0).x.greaterThanEqual(z).toFloat();
+      const st = vec2(dot(wp, vR).sub(lo.x).div(FW), float(1).sub(dot(wp, vU).sub(lo.y).div(FH)));
+      const size = vec2(MAP_W, MAP_H);
+      const tc = st.mul(size).sub(0.5), i = floor(tc).add(0.5), f = fract(tc);
+      const z = dot(wp, vF).sub(lo.z).div(FD).sub(bias);
+      const tap = (x, y) => map.sample(i.add(vec2(x, y)).div(size)).level(0).x.greaterThanEqual(z).toFloat();
       const s = mix(mix(tap(0, 0), tap(1, 0), f.x), mix(tap(0, 1), tap(1, 1), f.x), f.y);
       const inside = st.x.greaterThan(0).and(st.x.lessThan(1)).and(st.y.greaterThan(0)).and(st.y.lessThan(1));
       return inside.select(s, float(1));
@@ -115,24 +125,76 @@ export class FarShadow {
   addCaster(geometry, matrixWorld) {
     const m = new THREE.Mesh(geometry, this.material);
     if (matrixWorld) { m.matrixAutoUpdate = false; m.matrix.copy(matrixWorld); }
+    m.visible = false;
     this.scene.add(m);
+    this.dirty = true;
+    return m;
+  }
+
+  removeCaster(mesh) {
+    this.scene.remove(mesh);
+    if (this._queue) {
+      const i = this._queue.indexOf(mesh);
+      if (i >= 0) this._queue.splice(i, 1);
+    }
     this.dirty = true;
   }
 
-  // render in batches while tiles stream in
-  update(renderer, now, force) {
-    if (!this.dirty || (!force && now - this.last < 1200)) return;
+  _start(focus) {
+    // whole texels, so shadow edges do not crawl between two centres
+    const tu = FW / MAP_W, tv = FH / MAP_H, mid = (HEIGHT[0] + HEIGHT[1]) / 2;
+    const r = Math.round((focus.x * LR.x + focus.z * LR.z) / tu) * tu;
+    const u = Math.round((focus.x * LU.x + mid * LU.y + focus.z * LU.z) / tv) * tv;
+    const f = focus.x * LF.x + mid * LF.y + focus.z * LF.z;
+    this._lo.set(r - FW / 2, u - FH / 2, f - FD / 2);
+    this._drawLo.value = this._lo.z;
+    this.camera.position.set(0, 0, 0).addScaledVector(LR, r).addScaledVector(LU, u).addScaledVector(LF, this._lo.z - 10);
+    this.camera.updateMatrixWorld();
+    this._next.copy(focus);
+    this._queue = this.scene.children.slice();
+    this._first = true;
     this.dirty = false;
-    this.last = now;
-    this.renders++;
-    const prev = renderer.getRenderTarget();
+  }
+
+  // start a rebuild when casters changed or the player moved far; draw a slice of it. force: all of it now
+  update(renderer, now, focus, force) {
+    if (!this._queue) {
+      const moved = Math.hypot(focus.x - this.centre.x, focus.z - this.centre.z) > MOVE;
+      if (!force && !moved && (!this.dirty || now - this.last < 1500)) return;
+      this._start(focus);
+    } else if (force) this._start(focus);
+    const queue = this._queue;
+    let tris = 0;
+    const slice = [];
+    while (queue.length && (force || tris < SLICE_TRIS)) {
+      const m = queue.pop();
+      m.visible = true;
+      slice.push(m);
+      tris += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3;
+    }
+    const prev = renderer.getRenderTarget(), auto = renderer.autoClear;
     renderer.getClearColor(this._clear);
     const alpha = renderer.getClearAlpha();
     renderer.setClearColor(0xffffff, 1);
-    renderer.setRenderTarget(this.target);
+    renderer.autoClear = this._first;
+    renderer.setRenderTarget(this.back);
     renderer.render(this.scene, this.camera);
     renderer.setRenderTarget(prev);
+    renderer.autoClear = auto;
     renderer.setClearColor(this._clear, alpha);
+    this._first = false;
+    for (const m of slice) m.visible = false;
+    if (queue.length) return;
+    // done: show it
+    const t = this.target;
+    this.target = this.back;
+    this.back = t;
+    this._map.value = this.target.texture;
+    this._shown.value.copy(this._lo);
+    this.centre.copy(this._next);
+    this._queue = null;
+    this.last = now;
+    this.renders++;
   }
 }
 
@@ -271,6 +333,34 @@ const surface = Fn(() => {
     const V = normalize(cameraPosition.sub(P));
     const fres = pow(float(1).sub(max(dot(normalWorld, V), 0)), 5);
     refl.assign(F0.add(float(1).sub(F0).mul(fres).mul(0.7)).mul(win));
+  }).ElseIf(st.greaterThan(16.5), () => { // houses (17) and industry (18)
+    const u = q.x, v = q.y, wu = fq.x, wv = fq.y;
+    const vis = float(1).sub(smoothstep(0.2, 0.6, max(wu, wv)));
+    const rnd = hash(vec2(floor(u).add(floor(v).mul(37)), id3.x.mul(7).add(id3.y.mul(3))));
+    const win = float(0).toVar();
+    const wall = base.toVar();
+    const glass = vec3(0.04, 0.06, 0.085).toVar();
+    If(st.lessThan(17.5), () => { // brick house: stone sills and lintels, a basement course
+      const brick = fnoise(vec2(u.mul(6), v.mul(12)), max(wu.mul(6), wv.mul(12)));
+      wall.assign(base.mul(brick.mul(0.24).add(1)));
+      const trim = max(pulse(v, 0.2, 0.28, wv).mul(pulse(u, 0.2, 0.8, wu)), pulse(v, 0.8, 0.87, wv).mul(pulse(u, 0.2, 0.8, wu)));
+      wall.assign(mix(wall, vec3(0.52, 0.48, 0.4), trim));
+      win.assign(pulse(u, 0.26, 0.74, wu).mul(pulse(v, 0.28, 0.8, wv)));
+      glass.assign(mix(glass, vec3(0.55, 0.52, 0.46), max(pulse(v, 0.52, 0.57, wv), pulse(u, 0.48, 0.52, wu))));
+      // limestone base with small basement windows
+      const low = clamp(float(0.24).sub(v).div(max(wv, 1e-4)).add(0.5), 0, 1);
+      wall.assign(mix(wall, vec3(0.34, 0.31, 0.26).mul(brick.mul(0.1).add(1)), low));
+      win.assign(mix(win, pulse(u, 0.34, 0.66, wu).mul(pulse(v, 0.07, 0.17, wv)), low));
+      glass.assign(mix(glass, vec3(0.34, 0.3, 0.23), smoothstep(0.65, 0.67, rnd).mul(vis).mul(0.7)));
+    }).Else(() => { // warehouse: ribbed panels and a high strip of windows
+      const rib = pulse(u.mul(7), 0, 0.35, wu.mul(7));
+      wall.assign(base.mul(float(1.05).sub(rib.mul(0.14))));
+      win.assign(pulse(u, 0.08, 0.92, wu).mul(pulse(v, 0.66, 0.86, wv)));
+    });
+    col.assign(mix(wall, glass, win));
+    const V = normalize(cameraPosition.sub(P));
+    const fres = pow(float(1).sub(max(dot(normalWorld, V), 0)), 5);
+    refl.assign(float(0.1).add(fres.mul(0.5)).mul(win));
   }).ElseIf(st.lessThan(0.5), () => { // plain: roof structures, trim, steel decks
     col.assign(base.mul(float(1).sub(pulse(P.y.div(3.5), 0, 0.05, fp.y.div(3.5)).mul(0.18))));
   }).ElseIf(st.lessThan(6.5), () => { // roofs
@@ -315,7 +405,7 @@ const surface = Fn(() => {
 
   // street canyons: walls darken towards the ground
   const vertical = float(1).sub(abs(normalWorld.y));
-  const ao = mix(float(1), smoothstep(0, 22, P.y).mul(0.3).add(0.7), vertical.mul(st.lessThan(11.5).select(float(1), float(0))));
+  const ao = mix(float(1), smoothstep(0, 22, P.y).mul(0.3).add(0.7), vertical.mul(st.lessThan(11.5).or(st.greaterThan(16.5)).select(float(1), float(0))));
   return vec4(col.mul(ao).mul(float(1).sub(refl)), refl);
 });
 
@@ -339,7 +429,26 @@ const mirrored = Fn(() => {
 
 const lambert = (opts) => new THREE.MeshLambertNodeMaterial(opts);
 
+// the far layer drops a building (and nothing else) while the streamed tile holding it is on screen
+export const FAR_MASK = 128; // tiles each way around the origin
+function farMaterial(far, mask) {
+  const m = lambert();
+  const home = attribute('home', 'vec2');
+  const on = (tile) => texture(mask, tile.add(FAR_MASK / 2 + 0.5).div(FAR_MASK)).level(0).x.greaterThan(0.5);
+  const ground = home.x.greaterThan(9000);
+  m.positionNode = on(home).and(ground.not()).select(vec3(0), positionLocal);
+  // the coarse ground must not show through the river or past the kerbs of a loaded tile
+  m.opacityNode = ground.and(on(floor(positionWorld.xz.div(512)))).select(float(0), float(1));
+  m.alphaTest = 0.5;
+  const surf = surface();
+  m.colorNode = surf.xyz;
+  m.emissiveNode = mirrored().mul(surf.w);
+  return joinFarShadow(m, far);
+}
+
 export function createMaterials(far) {
+  const mask = new THREE.DataTexture(new Uint8Array(FAR_MASK * FAR_MASK), FAR_MASK, FAR_MASK, THREE.RedFormat);
+  mask.needsUpdate = true;
   const surf = surface();
   const city = lambert();
   city.colorNode = surf.xyz;
@@ -354,7 +463,7 @@ export function createMaterials(far) {
   marks.polygonOffsetUnits = -4;
   joinFarShadow(marks, far);
 
-  return { city, marks, water: waterMaterial(far), tree: treeMaterial(far), lamp: joinFarShadow(lambert({ vertexColors: true }), far), signal: signalMaterial(far) };
+  return { city, marks, mask, farLayer: farMaterial(far, mask), water: waterMaterial(far), tree: treeMaterial(far), lamp: joinFarShadow(lambert({ vertexColors: true }), far), signal: signalMaterial(far) };
 }
 
 function treeMaterial(far) {

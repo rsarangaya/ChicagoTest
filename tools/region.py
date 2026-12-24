@@ -156,6 +156,8 @@ def build(rx, rz, cache, out):
     L = G["downtown"]
     trim = G["trim"]
     shapely.prepare(trim)
+    trim_low = G.get("trim_low", Polygon())
+    shapely.prepare(trim_low)
     boxes = collections.defaultdict(list)   # tile -> (lo, hi, apex, colour, style byte, ring)
     W = Writer(10, ox, oz)
     def put(lo, hi, apex, col, st, p):
@@ -188,6 +190,7 @@ def build(rx, rz, cache, out):
     def add(g, lo, hi, apex, col, st, tol):
         g = g.simplify(tol)
         if lo < 10.9 and hi > 6.2 and trim.intersects(g): g = shapely.make_valid(g.difference(trim))   # trains and platforms stay clear
+        if lo < 4 and hi > 0.5 and trim_low.intersects(g): g = shapely.make_valid(g.difference(trim_low))   # ground-level tracks, stairs
         for p in polys(g):
             if p.area >= 3: put(lo, hi, apex, col, st, p)
     for i, (r, nm, g, h, c, dt) in enumerate(raw):
@@ -254,7 +257,7 @@ def build(rx, rz, cache, out):
                 if mine(x, z) and r["g"].contains(Point(x, z)): trees.append(Point(x, z))
     trees = [t for t in trees if mine(t.x, t.y)]
     if trees:
-        bad = [road, water_in, L["stairs"].buffer(1.5), Point(582.5, 1466).buffer(44), Point(220.5, 701.5).buffer(14), *[q[2] for q in raw]]
+        bad = [road, water_in, L["stairs"].buffer(1.5), trim_low, Point(582.5, 1466).buffer(44), Point(220.5, 701.5).buffer(14), *[q[2] for q in raw]]
         pts = shapely.points([(t.x, t.y) for t in trees])
         inside = set(STRtree(bad).query(pts, predicate="within")[0].tolist())
         trees = [t for i, t in enumerate(trees) if i not in inside]

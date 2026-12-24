@@ -55,13 +55,14 @@ export class Npc {
     this.near = null;
   }
 
-  _snap(n) {
+  *_snap(n) {
     const col = this.game.col;
     if (!col) return true;
-    let job = null;
-    if (n.mission !== undefined) { this.game.missions?.settle?.(n.mission); job = MISSIONS[n.mission].start; n.x = job.x + n.dx; n.z = job.z + n.dz; }
+    let job = null, tried = 0;
+    if (n.mission !== undefined) { if (this.game.missions?.settleSteps) yield* this.game.missions.settleSteps(n.mission); job = MISSIONS[n.mission].start; n.x = job.x + n.dx; n.z = job.z + n.dz; }
     for (let r = 0; r <= 24; r += 2) for (let k = 0; k < (r ? 12 : 1); k++) {
       const x = n.x + Math.cos(k / 12 * 6.283) * r, z = n.z + Math.sin(k / 12 * 6.283) * r;
+      if ((++tried & 7) === 0) yield;
       // clear of the mission ring, or walking up to talk would start the job
       if (job && Math.hypot(x - job.x, z - job.z) < 4.6) continue;
       const y = col.floor(x, z, 1.2);
@@ -73,6 +74,8 @@ export class Npc {
     }
     return true;
   }
+
+  *_snapJob(n) { n.snapped = yield* this._snap(n); n.snapping = false; }
 
   react(result) {
     const i = MISSIONS.findIndex(m => m.id === result.id), n = this.list.find(n => n.mission === i);
@@ -125,11 +128,14 @@ export class Npc {
     if (!this.hooked && game.missions?.onResult) { game.missions.onResult(r => this.react(r)); this.hooked = true; }
     this.t += dt;
     this.near = null;
-    let snaps = 1; // finding a spot on the pavement is a search: one character a frame
     for (const n of this.list) {
       const d = Math.hypot(n.x - P.pos.x, n.z - P.pos.z);
       // once the ground is in and before the player is close enough to see it move
-      if (!n.snapped && snaps > 0 && d < 300 && ready(game, n.x, n.z)) { n.snapped = this._snap(n); snaps--; }
+      if (!n.snapped && !n.snapping && d < 300 && ready(game, n.x, n.z)) {
+        n.snapping = true;
+        const job = this._snapJob(n);
+        if (game.jobs) game.jobs.add(job); else while (!job.next().done);
+      }
       const facing = d < 8;
       if (facing) {
         const want = Math.atan2(-(P.pos.x - n.x), -(P.pos.z - n.z));

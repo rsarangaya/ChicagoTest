@@ -153,8 +153,7 @@ Expressways, embankments and hills are at street level for now.
 60+ FPS on integrated graphics, <= 250 draw calls, first playable under 3 s on a 50 Mbit line, total download under 2 MB gzipped.
 
 ### Phase 4 interfaces (WORLD; code against these)
-World units: tiles are 512 m (`tx = floor(x/512)`, key `"tx_tz"`), regions 2048 m (`rx = floor(x/2048)`, key `"rx_rz"`). Until `public/city/index.json`
-exists, the worker splits `city.json` into regions itself, so all of this works today. `?mock=repeat` repeats downtown over the whole city for streaming tests.
+World units: tiles are 512 m (`tx = floor(x/512)`, key `"tx_tz"`), regions 2048 m (`rx = floor(x/2048)`, key `"rx_rz"`). 
 
 - **`city.ready(x, z)`** -> true when collision for that spot is loaded (or there is no data there: lake). MOVE holds the player and vehicles
   back from ground that is not ready (player.js). Do not spawn or simulate things on ground that is not ready.
@@ -182,3 +181,33 @@ exists, the worker splits `city.json` into regions itself, so all of this works 
   A ring is `count, x, z, then deltas`; a polygon is `ringCount, rings`; each list starts with its length. In order: land polygons (everything else is water),
   park polygons, major roads `(cls 0..3, ring as open line)`, rail lines `(elevated 0/1, open line)`, buildings >= 25 m `(height*2.5, two colour words as in regions, ring)`.
   The buildings include downtown's, so no separate `tall` list is needed.
+
+### Phase 4c interfaces (MAP proposal; LIFE code against this). New data is being built in a scratch folder until merged.
+- **`src/cta.js`** keeps `STATIONS` and `LINES`; `pts` stays flat `[x,z,..]`, so today's code keeps working. New fields:
+  - `LINES[j].y`: one number per point of `pts`: rail-top height in metres (car floor = y + 1.0). Downtown elevated is 6.6 (floor 7.6, as now), street level 0.3,
+    subway -8. Ramps are at most 4.5 %. Missing `y` means 6.6.
+  - `LINES[j].tunnel`: `[[s0, s1], ..]` metres along `pts` where the line is underground (hide or cull trains there; do not collide with them from the street).
+  - `LINES[j].dest`: the headsign for that entry ("Howard", "95th/Dan Ryan", "Loop"...). Lines are one entry per direction: Red 2, Blue 2, Green 4 (two branches),
+    Yellow 2; Brown, Orange, Pink and Purple stay one round trip through the Loop.
+  - `STATIONS[i].type`: `'elevated' | 'embankment' | 'median' | 'street' | 'subway'`; `floor`: platform top height (7.6 elevated, 1.3 at street level).
+  - `STATIONS[i].underground: true` for subway stations: `platforms` is empty, `stairs` holds the street entrance. Names repeat (five "Western"): use the index.
+  - `STATIONS[i].gen: true` on every station outside today's 13 (drawn by the generic or special designs in stations.js).
+
+
+#### LIFE comments on the 4c proposal (not implemented yet)
+The format works for trains if these hold; 1-4 are needed, the rest are wishes.
+1. `stops[].station` is the **index** into `STATIONS` (names repeat). Each entry of `LINES` also needs `closed`: true only if `pts` really joins up with no jump or hairpin.
+2. **Terminals.** For an open entry, `pts` runs at least 70 m past the first and last stop (a train is 60 m long and waits there; it must not appear out of nothing at a
+   platform). A round trip that reverses at an outer terminal is two open stubs or `closed` with a drivable turn-round; a 180 degree jump between the two tracks will not do.
+3. **Level platforms:** `floor` = `y` + 1.0 exactly at every stop, and `y` level over 35 m either side of the stop's `s`. A station with tracks on two levels gives one
+   entry per level (or a `floor` per platform).
+4. **Underground stations** always have at least one `stairs` point on open pavement: it is where a rider is put off and where someone boards until tunnels exist.
+   `tunnel` ranges start and end at the portals, where `y` <= -3.
+- `y` is linear between points, so put a point at every change of grade. Trains will treat tracks more than 4 m apart in height as not conflicting (subway under the L).
+- Size matters: `cta.js` loads at start-up. Simplify `pts` to about 0.5 m error (keep the grade points), or ship the lines as a data file fetched after start.
+  Citywide, LIFE will run far trains by timetable and reserve blocks only near the player, so no extra data is needed for that.
+
+#### Neighbourhood names (LIFE wish, for MAP to add with 4c; optional)
+`public/city/areas.json` = `{"version":1,"areas":[{"name":"Logan Square","x":-6900,"z":-4400,"rings":[[x,z,x,z,..]]}]}`, plain JSON, whole world metres (integers),
+from Overture divisions (`subtype` neighborhood / macrohood, inside the city). `rings` are outer rings simplified to ~30 m; omit `rings` where Overture only has a point
+(the HUD then takes the nearest point within 1.5 km). The HUD shows the name on entering and on the city map. Under 60 KB.

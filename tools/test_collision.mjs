@@ -1,4 +1,4 @@
-// node tools/test_collision.mjs : collision queries on a synthetic tile and on the real city.json
+// node tools/test_collision.mjs : collision queries on a synthetic tile and on the region files, and streaming
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { Collision } from '../src/collision.js';
@@ -58,59 +58,186 @@ const near = (a, b, msg, eps = 1e-3) => ok(Math.abs(a - b) < eps, `${msg}: ${a} 
   near(col.ray(-30, 4, 25, 1, 0, 0, 100), 50, 'ray starting outside the tile');
 }
 
-// ---- the real map
-const file = new URL('../public/city.json', import.meta.url);
-if (existsSync(file)) {
-  const raw = await W.unpackCity(readFileSync(file, 'utf8'));
-  let t = performance.now();
-  const city = W.decode(raw);
-  const decodeMs = performance.now() - t;
-  const roads = W.prepareRoads(city);
-  const col = new Collision();
-  const sum = { verts: 0, tris: 0, marks: 0, floors: 0, walls: 0, lamps: 0, trees: 0, bytes: 0 };
-  t = performance.now();
-  for (const tile of city.tiles) {
-    const { mesh, col: c } = W.meshTile(tile, city);
-    const marks = W.meshMarks(city, roads, tile.tz * city.NX + tile.tx);
-    const props = W.placeProps(tile, city, roads);
-    ok(mesh.position.every(Number.isFinite), 'finite positions');
-    col.addTile(c);
-    sum.verts += mesh.position.length / 3; sum.tris += mesh.index.length / 3; sum.marks += marks.index.length / 3;
-    sum.floors += c.tris.length / 9; sum.walls += c.walls.length / 6;
-    sum.lamps += props.lamps.length / 3; sum.trees += props.trees.length / 4;
-    for (const a of [...Object.values(mesh), ...Object.values(marks)]) sum.bytes += a.byteLength;
-  }
-  const meshMs = performance.now() - t;
-  const far = W.meshFar(city);
-  console.log(`decode ${decodeMs.toFixed(0)} ms, mesh ${meshMs.toFixed(0)} ms, far ${far.index.length / 3} tris`, sum,
-    `graph ${city.graph.nx.length} nodes ${city.graph.edges.length} edges, signals ${city.graph.sig.reduce((a, b) => a + b, 0)}`);
-  ok(col.floor(120, 60, 2) >= 0, 'spawn has ground');
-  // random walkers on the streets must never end up inside a building
-  const inside = (x, z) => city.tiles.some((tl) => tl.buildings.some((b) => b.lo < 0.5 && b.hi > 3 && b.ring.length > 8 && W.inRing(b.ring, x, z)));
-  let seed = 1;
-  const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
-  let walked = 0, bad = 0;
-  for (let n = 0; n < 60; n++) {
-    const p = { x: -600 + rnd() * 1200, z: -100 + rnd() * 1200 };
-    if (col.floor(p.x, p.z, 0.5) < 0 || inside(p.x, p.z)) continue;
-    col.push(p, 0.4, 0.3, 1.9);
-    let a = rnd() * 6.28;
-    for (let s = 0; s < 150; s++) {
-      if (rnd() < 0.04) a = rnd() * 6.28;
-      p.x += Math.cos(a) * 0.35; p.z += Math.sin(a) * 0.35;
-      col.push(p, 0.4, 0.3, 1.9);
+// ---- the real map: public/city, through the same jobs the worker runs
+const R = await import('../src/regions.js');
+const dir = new URL('../public/city/', import.meta.url);
+// openSource() fetches; here the page is the public folder
+globalThis.fetch = async (url) => {
+  const u = new URL(url);
+  if (!existsSync(u)) return { ok: false, status: 404 };
+  const text = readFileSync(u, 'utf8');
+  return { ok: true, status: 200, json: async () => JSON.parse(text) };
+};
+const source = await R.openSource(new URL('../public/', import.meta.url).href);
+const cache = new Map();
+const region = async (rx, rz) => {
+  const k = R.regionKey(rx, rz);
+  if (!cache.has(k)) cache.set(k, await source.get(rx, rz));
+  return cache.get(k);
+};
+const tileJob = async (tx, tz, lod) => {
+  const near = new Map();
+  for (const [rx, rz] of R.regionsFor(tx, tz)) { const r = await region(rx, rz); if (r) near.set(R.regionKey(rx, rz), r); }
+  return { near, out: R.tileJob(near, tx, tz, lod) };
+};
+
+const col = new Collision();
+const tiles = new Map(); // "tx_tz" -> source tile, for the tiles whose collision is in
+const need = async (x, z, reach) => {
+  for (let tz = Math.floor((z - reach) / 512); tz * 512 <= z + reach; tz++) {
+    for (let tx = Math.floor((x - reach) / 512); tx * 512 <= x + reach; tx++) {
+      const key = `${tx}_${tz}`;
+      if (tiles.has(key) || !source.has(tx >> 2, tz >> 2)) continue;
+      const { near, out } = await tileJob(tx, tz, 0);
+      for (const a of [...Object.values(out.mesh), ...Object.values(out.marks)]) if (a.BYTES_PER_ELEMENT === 4 && a instanceof Float32Array) ok(a.every(Number.isFinite), 'finite mesh');
+      tiles.set(key, near.get(R.regionKey(tx >> 2, tz >> 2)).tiles.get(key) || { buildings: [] });
+      col.addTile(out.col);
     }
-    walked++;
-    if (inside(p.x, p.z)) bad++;
   }
-  console.log(`walkers ${walked}, ended inside a footprint: ${bad}`);
-  // speed
-  const q = { x: 0, z: 0 };
-  t = performance.now();
-  for (let i = 0; i < 20000; i++) { q.x = -800 + (i % 1600); q.z = 300 + (i % 700); col.floor(q.x, q.z, 3); col.push(q, 0.4, 0.3, 1.9); }
-  const fp = (performance.now() - t) / 20000 * 1000;
-  t = performance.now();
-  for (let i = 0; i < 2000; i++) col.ray(-800 + (i % 1600), 3, 300 + (i % 700), 0.8, -0.05, 0.598, 60);
-  console.log(`floor+push ${fp.toFixed(1)} us, ray(60 m) ${((performance.now() - t) / 2000 * 1000).toFixed(1)} us`);
+};
+let t = performance.now();
+await need(0, 500, 1500);
+console.log(`downtown: ${tiles.size} tiles in ${((performance.now() - t) / 1000).toFixed(1)} s`);
+ok(col.floor(120, 60, 2) >= 0, 'spawn has ground');
+
+// random walkers on the streets must never end up inside a building
+const inside = (x, z) => [...tiles.values()].some((tl) => tl.buildings.some((b) => b.lo < 0.5 && b.hi > 3 && b.ring.length > 8 && W.inRing(b.ring, x, z)));
+let seed = 1;
+const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+let walked = 0, bad = 0;
+for (let n = 0; n < 60; n++) {
+  const p = { x: -600 + rnd() * 1200, z: -100 + rnd() * 1200 };
+  if (col.floor(p.x, p.z, 0.5) < 0 || inside(p.x, p.z)) continue;
+  col.push(p, 0.4, 0.3, 1.9);
+  let a = rnd() * 6.28;
+  for (let s = 0; s < 150; s++) {
+    if (rnd() < 0.04) a = rnd() * 6.28;
+    p.x += Math.cos(a) * 0.35; p.z += Math.sin(a) * 0.35;
+    col.push(p, 0.4, 0.3, 1.9);
+  }
+  walked++;
+  if (inside(p.x, p.z)) bad++;
 }
+console.log(`walkers ${walked}, ended inside a footprint: ${bad}`);
+ok(bad === 0, 'walkers stay out of buildings');
+const q = { x: 0, z: 0 };
+t = performance.now();
+for (let i = 0; i < 20000; i++) { q.x = -800 + (i % 1600); q.z = 300 + (i % 700); col.floor(q.x, q.z, 3); col.push(q, 0.4, 0.3, 1.9); }
+const fp = (performance.now() - t) / 20000 * 1000;
+t = performance.now();
+for (let i = 0; i < 2000; i++) col.ray(-800 + (i % 1600), 3, 300 + (i % 700), 0.8, -0.05, 0.598, 60);
+console.log(`floor+push ${fp.toFixed(1)} us, ray(60 m) ${((performance.now() - t) / 2000 * 1000).toFixed(1)} us`);
+
+// ---- station stairs climb to their platforms (flood fill with the player's 0.45 m step)
+{
+  const { STATIONS } = await import('../src/cta.js');
+  const downtown = STATIONS.filter((s) => Math.abs(s.x) < 1800 && Math.abs(s.z) < 2600);
+  let total = 0, climbed = 0;
+  const problems = [];
+  for (const s of downtown) {
+    await need(s.x, s.z, 160);
+    for (const st of s.stairs) {
+      total++;
+      const seen = new Set(), queue = [[0, 0, col.floor(st.x, st.z, 1)]];
+      let top = 0;
+      while (queue.length && top < 7.55 && seen.size < 40000) {
+        const [i, j, y] = queue.pop();
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const x = i + a, z = j + b, k = `${x},${z}`;
+          if (seen.has(k) || Math.abs(x) > 200 || Math.abs(z) > 200) continue;
+          const wx = st.x + x * 0.25, wz = st.z + z * 0.25;
+          const ny = col.floor(wx, wz, y + 0.45);
+          if (ny < y - 0.6 || ny < 0) continue;
+          const p = { x: wx, z: wz };
+          col.push(p, 0.2, ny + 0.5, ny + 1.8);
+          if (Math.hypot(p.x - wx, p.z - wz) > 0.05) continue;
+          seen.add(k);
+          top = Math.max(top, ny);
+          if (ny > 0.5) queue.push([x, z, ny]); else queue.unshift([x, z, ny]);
+        }
+      }
+      if (top >= 7.55) climbed++; else problems.push(`${s.name} stair ${st.x},${st.z} reaches ${top.toFixed(2)}`);
+    }
+  }
+  console.log(`stairs: ${climbed} / ${total} climb to platform height (${downtown.length} downtown stations)`);
+  if (problems.length) console.log(problems.join('\n'));
+  ok(climbed === total, 'downtown stairs');
+}
+
+// ---- streaming: tiles and road graph come and go around a moving point (the worker's jobs run here, in step)
+{
+  const THREE = await import('three/webgpu');
+  const { City } = await import('../src/city.js');
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const game = { scene, camera, col: new Collision(), time: 0 };
+  const casters = new Set();
+  const materials = { tree: null, lamp: null, signal: null, city: null, marks: null, farLayer: null, mask: { image: { data: new Uint8Array(128 * 128) } } };
+  const city = new City(game, materials, { addCaster: (g) => { const c = { g }; casters.add(c); return c; }, removeCaster: (c) => casters.delete(c) });
+  const jobs = [];
+  city._worker = { postMessage: (m) => jobs.push(m) };
+  let slowest = 0, slowestFrame = 0;
+  const work = async () => {
+    while (jobs.length) {
+      const m = jobs.shift();
+      if (m.type === 'region') city._receive({ type: 'region', key: R.regionKey(m.rx, m.rz), data: R.regionJob(await region(m.rx, m.rz)) });
+      else if (m.type === 'tile') {
+        const near = new Map();
+        for (const [rx, rz] of R.regionsFor(m.tx, m.tz)) { const r = await region(rx, rz); if (r) near.set(R.regionKey(rx, rz), r); }
+        const t0 = performance.now();
+        const out = R.tileJob(near, m.tx, m.tz, m.lod);
+        slowest = Math.max(slowest, performance.now() - t0);
+        city._receive({ type: 'tile', key: m.key, data: out, ms: 0 });
+      }
+    }
+  };
+  const has = [];
+  for (let rz = -9; rz < 16; rz++) for (let rx = -14; rx < 7; rx++) if (source.has(rx, rz)) has.push(R.regionKey(rx, rz));
+  city._receive({ type: 'index', bounds: source.bounds, regions: has });
+  const events = { add: 0, remove: 0 };
+  city.on('region', (e) => { events[e.type]++; for (const id of e.edges) ok(city.graph.edges[id], 'edge readable in its event'); });
+  const focus = new THREE.Vector3(140, 0, 40);
+  const settle = async (n) => {
+    for (let i = 0; i < n; i++) {
+      city._nextPlan = 0;
+      camera.position.copy(focus).setY(3);
+      city.update(focus, 2);
+      slowestFrame = Math.max(slowestFrame, city.stats.lastMs);
+      await work();
+    }
+  };
+  const graph = () => ({ edges: city.graph.edges.filter(Boolean).length, nodes: city._nodeKeys.size, tiles: city.tiles.size, col: game.col.tiles.length, meshes: scene.children.length, casters: casters.size });
+  await settle(150);
+  const before = graph();
+  ok(city.ready(140, 40) && game.col.floor(140, 40, 2) >= 0, 'spawn is ready');
+  ok(city.streetAt(-151, 700) === 'N State St', `street name: ${city.streetAt(-151, 700)}`);
+  ok(city.playable(140, 40) && !city.playable(1e6, 0), 'playable');
+  let missing = 0, steps = 0;
+  const fly = async (x, z) => {
+    for (;;) {
+      const dx = x - focus.x, dz = z - focus.z, d = Math.hypot(dx, dz), step = Math.min(d, 35);
+      if (d < 1) break;
+      focus.x += dx / d * step; focus.z += dz / d * step; // 70 m/s with an update twice a second, 2 uploads a second
+      city._time -= 500;
+      await settle(1);
+      steps++;
+      if (!city.ready(focus.x, focus.z)) missing++;
+    }
+    for (const list of city.graph.out) for (const n of list) ok(city.graph.edges[n >> 1], 'no dangling edge');
+  };
+  await fly(-22700, -10100);
+  const far = graph();
+  await fly(140, 40);
+  await fly(6630, 26100);
+  const south = graph();
+  await fly(140, 40);
+  await settle(200);
+  const after = graph();
+  console.log(`streaming: ${steps} steps, ground missing ${missing}, slowest tile job ${slowest.toFixed(0)} ms, slowest update ${slowestFrame.toFixed(1)} ms, region events ${events.add}/${events.remove}`);
+  console.log('  at start', JSON.stringify(before), "\n  at O'Hare", JSON.stringify(far), '\n  at Hegewisch', JSON.stringify(south), '\n  back', JSON.stringify(after));
+  ok(missing === 0, 'ground under the whole flight');
+  ok(after.tiles <= before.tiles + 24 && after.casters <= after.tiles && after.col <= before.col + 8, 'tiles are let go');
+  ok(after.edges <= before.edges * 1.5 && city.graph.edges.length < 80000, 'graph is let go and slots are reused');
+  for (const e of city.graph.edges) if (e) ok(city.graph.out[e.a].length && city.graph.nx[e.a] < 1e8, 'live edge, live nodes');
+}
+
 console.log(`ok, ${checks} checks`);

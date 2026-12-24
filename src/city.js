@@ -1,9 +1,21 @@
-// The streamed city on the main thread: meshes per tile, instanced props, traffic signals.
+// The streamed city on the main thread: picks tiles by ring around the player, uploads what the worker sends
+// a little per frame, keeps the road graph of the loaded regions, instanced props and traffic signals.
+// Interfaces: PLAN.md "Phase 4 interfaces".
 import * as THREE from 'three/webgpu';
-import { addSigns } from './signs.js';
+import { StreetSigns, stationSigns } from './signs.js';
+import { FAR_MASK } from './materials.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
-const MARKS_RANGE = 600, TREE_RANGE = 800, LAMP_RANGE = 450;
+const TILE = 512, REGION = 2048;
+// rings, metres from the player to the nearest edge of a tile
+const FULL = 700, FULL_KEEP = 950, SHELL = 1900, SHELL_KEEP = 2400;
+const GRAPH = 1100, GRAPH_KEEP = 1900; // road graph regions
+const LOOKAHEAD = [2.5, 5, 8]; // s of travel that is loaded ahead
+const MARKS_RANGE = 600, TREE_RANGE = 800, LAMP_RANGE = 450, SIGNAL_RANGE = 900;
+const PROP_CELL = 128;
+const BUDGET = 3; // ms of uploads per frame
+const IN_FLIGHT = 2;
+const NODES = 32768, GONE = 1e9; // graph capacity; position of a free node
 
 function geometry(a) {
   const g = new THREE.BufferGeometry();
@@ -11,8 +23,10 @@ function geometry(a) {
   g.setAttribute('normal', new THREE.BufferAttribute(a.normal, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(a.uv, 2));
   g.setAttribute('tint', new THREE.BufferAttribute(a.tint, 4, true));
+  if (a.home) g.setAttribute('home', new THREE.BufferAttribute(a.home, 2));
   g.setIndex(new THREE.BufferAttribute(a.index, 1));
-  g.computeBoundingSphere();
+  const [x, y, z, r] = a.sphere;
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(x, y, z), r);
   return g;
 }
 
@@ -73,108 +87,257 @@ function signalGeometry() {
   return assemble(parts, true);
 }
 
+const m4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), pos = new THREE.Vector3(), scale = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0), color = new THREE.Color();
+// instance matrices relative to (ox, oz): data has `stride` numbers per instance, place() fills pos / quat / scale
+function matrices(data, stride, place) {
+  const n = data.length / stride, out = new Float32Array(n * 16);
+  for (let i = 0; i < n; i++) {
+    place(i * stride);
+    m4.compose(pos, quat, scale).toArray(out, i * 16);
+  }
+  return out;
+}
+
+const boxDistance = (x, z, t) => {
+  const dx = Math.max(t.x0 - x, 0, x - t.x1), dz = Math.max(t.z0 - z, 0, z - t.z1);
+  return Math.sqrt(dx * dx + dz * dz);
+};
+
+/** One InstancedMesh per kind of prop, refilled from the tiles near the player. */
+class Props {
+  constructor(scene, geo, material, capacity, range, key, { colors = false, extra = null } = {}) {
+    const mesh = this.mesh = new THREE.InstancedMesh(geo, material, capacity);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    if (colors) {
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3);
+      mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    }
+    if (extra) {
+      this.extra = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+      this.extra.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute(extra, this.extra);
+    }
+    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = false;
+    mesh.receiveShadow = true;
+    mesh.castShadow = true;
+    mesh.count = 0;
+    scene.add(mesh);
+    this.capacity = capacity;
+    this.range = range;
+    this.key = key;
+  }
+
+  fill(tiles, x, y, z, ox, oz) {
+    const mesh = this.mesh, M = mesh.instanceMatrix.array;
+    mesh.position.set(ox, 0, oz);
+    mesh.updateMatrix();
+    mesh.matrixWorldNeedsUpdate = true;
+    let count = 0;
+    for (const t of tiles) {
+      const set = t.props?.[this.key];
+      if (!set || Math.hypot(boxDistance(x, z, t), y) >= this.range) continue;
+      const n = Math.min(set.m.length / 16, this.capacity - count);
+      M.set(n * 16 === set.m.length ? set.m : set.m.subarray(0, n * 16), count * 16);
+      const dx = t.x0 - ox, dz = t.z0 - oz;
+      for (let i = count; i < count + n; i++) { M[i * 16 + 12] += dx; M[i * 16 + 14] += dz; }
+      if (set.c) mesh.instanceColor.array.set(set.c.subarray(0, n * 3), count * 3);
+      if (set.e) this.extra.array.set(set.e.subarray(0, n), count);
+      count += n;
+    }
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    if (this.extra) this.extra.needsUpdate = true;
+  }
+}
+
 export class City {
   constructor(game, materials, farShadow) {
     this.game = game;
     this.materials = materials;
     this.farShadow = farShadow;
-    this.tiles = [];
-    this.graph = null;
+    this.bounds = { x0: -1792, z0: -2560, x1: 1792, z1: 2560 }; // until the index is in
+    this.tiles = new Map(); // "tx_tz" -> tile on screen
+    this.regions = new Map(); // "rx_rz" -> road graph piece
+    this.graph = {
+      nx: new Float32Array(NODES).fill(GONE), nz: new Float32Array(NODES).fill(GONE), sig: new Uint8Array(NODES),
+      offset: new Float32Array(NODES), owner: new Int32Array(NODES).fill(-1), out: Array.from({ length: NODES }, () => []),
+      edges: [], nodeGen: new Uint32Array(NODES), edgeGen: new Uint32Array(NODES * 2), version: 0,
+    };
+    this._nodeKeys = new Map(); // position -> node id
+    this._nodeKey = new Float64Array(NODES);
+    this._refs = new Uint8Array(NODES);
+    this._freeNodes = [];
+    this._nodeTop = 0;
+    this._freeEdges = [];
     this.loop = null;
-    this.lLines = null;
-    this.bounds = { x0: -1792, z0: -2560, x1: 1792, z1: 2560 };
-    this.treeGeo = treeGeometry();
-    this.lampGeo = lampGeometry();
-    this._offset = null;
-    this._m = new THREE.Matrix4();
-    this._q = new THREE.Quaternion();
-    this._p = new THREE.Vector3();
-    this._s = new THREE.Vector3();
-    this._up = new THREE.Vector3(0, 1, 0);
+    this.lLines = [];
+    this.onError = null;
+
+    this._listeners = { region: new Set(), tile: new Set() };
+    this._has = null; // set of region keys with data, once the index is in
+    this._ready = []; // worker results waiting to be uploaded
+    this._busy = new Map(); // job key -> job, at the worker
+    this._failed = new Map(); // job key -> time to try again
+    this._pins = [];
+    this._farAsked = false;
+    this._far = [];
+    this._vel = new THREE.Vector3();
+    this._last = null;
+    this._nextPlan = 0;
+    this._time = 0;
+    this._propsSig = 0;
+    this._propsDirty = true;
+    this._nearTiles = [];
+    this.stats = { tiles: 0, full: 0, regions: 0, pending: 0, lastMs: 0, worstMs: 0, jobMs: 0, loaded: 0, unloaded: 0 };
+
+    const scene = game.scene;
+    this.props = [
+      new Props(scene, treeGeometry(), materials.tree, 24000, TREE_RANGE, 'trees', { colors: true }),
+      new Props(scene, lampGeometry(), materials.lamp, 6000, LAMP_RANGE, 'lamps'),
+      new Props(scene, signalGeometry(), materials.signal, 3000, SIGNAL_RANGE, 'signals', { extra: 'offset' }),
+    ];
+    this.signs = new StreetSigns(scene);
+    this._stations = stationSigns(scene);
   }
 
-  init(meta) {
-    this.graph = meta.graph;
-    this.loop = meta.loop;
-    this.lLines = meta.lLines;
-    this.posts = meta.posts; // x, z, yaw, node per traffic light
-    this._offset = meta.offsets; // one phase per real intersection
-    this._indexStreets(meta);
-    this.streetSigns = meta.signs?.report || []; // {x, z, names} per signed corner
-    this.signs = addSigns(this.game.scene, meta.signs || { labels: [{ text: '', bg: '#3a3f44', w: 16, h: 16 }], boxes: [] });
+  // ---------------------------------------------------------------- worker
+  /** base: page URL. */
+  start(base) {
+    const worker = this._worker = new Worker(new URL('./city.worker.js', import.meta.url), { type: 'module' });
+    worker.onerror = (e) => this.onError?.(e.message || 'worker failed');
+    worker.onmessage = (e) => this._receive(e.data);
+    worker.postMessage({ type: 'init', base });
+  }
 
-    const posts = meta.posts, n = posts.length / 4;
-    if (!n) return;
-    const geo = signalGeometry();
-    const offsets = new Float32Array(n);
-    const mesh = new THREE.InstancedMesh(geo, this.materials.signal, n);
-    for (let i = 0; i < n; i++) {
-      this._q.setFromAxisAngle(this._up, posts[i * 4 + 2]);
-      this._m.compose(this._p.set(posts[i * 4], 0, posts[i * 4 + 1]), this._q, this._s.set(1, 1, 1));
-      mesh.setMatrixAt(i, this._m);
-      offsets[i] = this._offset[posts[i * 4 + 3]];
+  _receive(msg) {
+    if (msg.type === 'index') {
+      this.bounds = msg.bounds;
+      this._has = new Set(msg.regions);
+      this._nextPlan = 0;
+      if (this._focusPoint) this._plan(this._focusPoint);
+    } else if (msg.type === 'region') {
+      this._busy.delete(`r${msg.key}`);
+      this._ready.push(msg);
+    } else if (msg.type === 'tile') {
+      this._busy.delete(`t${msg.key}`);
+      this.stats.jobMs = Math.max(this.stats.jobMs, msg.ms);
+      this._ready.push(msg);
+    } else if (msg.type === 'far') {
+      this._far.push(...msg.chunks);
+    } else if (msg.type === 'error') {
+      const job = msg.job;
+      if (job.type === 'init') { this.onError?.(msg.message); return; }
+      console.warn('streaming job failed', msg.message);
+      const key = job.type === 'region' ? `r${job.rx}_${job.rz}` : `t${job.key}`;
+      this._busy.delete(key);
+      this._failed.set(key, performance.now() + 5000);
     }
-    geo.setAttribute('offset', new THREE.InstancedBufferAttribute(offsets, 1));
-    mesh.receiveShadow = true;
-    mesh.castShadow = true;
-    mesh.computeBoundingSphere();
-    this.game.scene.add(mesh);
+    this._send();
   }
 
-  // named road segments in 32 m cells, for streetAt
-  _indexStreets({ names, edgeName, graph }) {
-    const x0 = this.bounds.x0, z0 = this.bounds.z0, cell = 32, reach = 20;
-    const nx = Math.ceil((this.bounds.x1 - x0) / cell), nz = Math.ceil((this.bounds.z1 - z0) / cell);
-    const segs = [], lists = new Map();
-    graph.edges.forEach((e, i) => {
-      const id = edgeName[i];
-      if (id < 0) return;
-      const p = e.pts;
-      for (let k = 0; k + 3 < p.length; k += 2) {
-        const s = segs.length / 6;
-        segs.push(p[k], p[k + 1], p[k + 2], p[k + 3], e.w / 2, id);
-        const cx = (v) => Math.min(nx - 1, Math.max(0, Math.floor((v - x0) / cell)));
-        const cz = (v) => Math.min(nz - 1, Math.max(0, Math.floor((v - z0) / cell)));
-        for (let z = cz(Math.min(p[k + 1], p[k + 3]) - reach); z <= cz(Math.max(p[k + 1], p[k + 3]) + reach); z++) {
-          for (let x = cx(Math.min(p[k], p[k + 2]) - reach); x <= cx(Math.max(p[k], p[k + 2]) + reach); x++) {
-            const c = z * nx + x;
-            if (!lists.has(c)) lists.set(c, []);
-            lists.get(c).push(s);
-          }
+  // ---------------------------------------------------------------- what to load
+  _hasRegion(rx, rz) { return this._has.has(`${rx}_${rz}`); }
+
+  // the points that pull tiles in: the player, where they are heading, and prefetch pins
+  _foci(focus) {
+    const out = [{ x: focus.x, z: focus.z, full: FULL, shell: SHELL, weight: 0 }];
+    const v = this._vel;
+    if (Math.hypot(v.x, v.z) > 12) {
+      for (const s of LOOKAHEAD) out.push({ x: focus.x + v.x * s, z: focus.z + v.z * s, full: FULL * 0.75, shell: SHELL * 0.6, weight: 100 + s * 20 });
+    }
+    for (const p of this._pins) out.push({ x: p.x, z: p.z, full: p.radius, shell: p.radius, weight: -200 });
+    return out;
+  }
+
+  _plan(focus) {
+    if (!this._has) return;
+    const foci = this._foci(focus);
+    const dir = this.game.camera.getWorldDirection(pos);
+    // tiles wanted: key -> { lod, priority }
+    const want = this._want = new Map();
+    for (const f of foci) {
+      const r = f.shell;
+      for (let tz = Math.floor((f.z - r) / TILE); tz * TILE <= f.z + r; tz++) {
+        for (let tx = Math.floor((f.x - r) / TILE); tx * TILE <= f.x + r; tx++) {
+          const x0 = tx * TILE, z0 = tz * TILE, x1 = x0 + TILE, z1 = z0 + TILE;
+          const d = boxDistance(f.x, f.z, { x0, z0, x1, z1 });
+          if (d > f.shell || !this._hasRegion(tx >> 2, tz >> 2)) continue;
+          const lod = d <= f.full ? 0 : 1;
+          const cx = x0 + TILE / 2 - focus.x, cz = z0 + TILE / 2 - focus.z, l = Math.hypot(cx, cz) || 1;
+          const behind = (cx * dir.x + cz * dir.z) / l < 0 ? 250 : 0;
+          const priority = d + Math.hypot(x0 + TILE / 2 - f.x, z0 + TILE / 2 - f.z) * 0.05 + f.weight + behind + lod * 600;
+          const key = `${tx}_${tz}`, w = want.get(key);
+          if (!w) want.set(key, { key, tx, tz, lod, priority });
+          else { w.lod = Math.min(w.lod, lod); w.priority = Math.min(w.priority, priority); }
         }
       }
-    });
-    const start = new Uint32Array(nx * nz + 1);
-    for (let c = 0; c < nx * nz; c++) start[c + 1] = start[c] + (lists.get(c)?.length || 0);
-    const items = new Uint32Array(start[nx * nz]);
-    for (const [c, l] of lists) items.set(l, start[c]);
-    this._streets = { names, x0, z0, cell, nx, nz, reach, start, items, segs: Float32Array.from(segs) };
-  }
-
-  // name of the nearest named road within about 20 m, or null
-  streetAt(x, z) {
-    const s = this._streets;
-    if (!s) return null;
-    const cx = Math.floor((x - s.x0) / s.cell), cz = Math.floor((z - s.z0) / s.cell);
-    if (cx < 0 || cz < 0 || cx >= s.nx || cz >= s.nz) return null;
-    const c = cz * s.nx + cx, S = s.segs;
-    let best = s.reach, id = -1;
-    for (let i = s.start[c], end = s.start[c + 1]; i < end; i++) {
-      const o = s.items[i] * 6;
-      const ax = S[o], az = S[o + 1], dx = S[o + 2] - ax, dz = S[o + 3] - az;
-      const l2 = dx * dx + dz * dz;
-      let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = x - ax - dx * t, ez = z - az - dz * t;
-      // distance from the kerb, so a wide avenue beats the alley beside it
-      const d = Math.max(0, Math.sqrt(ex * ex + ez * ez) - S[o + 4]) + Math.sqrt(ex * ex + ez * ez) * 0.02;
-      if (d < best) { best = d; id = S[o + 5]; }
     }
-    return id < 0 ? null : s.names[id];
+    // drop or downgrade what is far behind
+    for (const tile of this.tiles.values()) {
+      if (want.get(tile.key)?.lod === 0) continue;
+      let d = Infinity;
+      for (const f of foci) d = Math.min(d, boxDistance(f.x, f.z, tile));
+      if (d > SHELL_KEEP) this._drop(tile);
+      else if (tile.lod === 0 && d <= FULL_KEEP) want.delete(tile.key); // keep the detail a little longer
+      else if (tile.lod === 0 && !want.has(tile.key)) want.set(tile.key, { key: tile.key, tx: tile.tx, tz: tile.tz, lod: 1, priority: 3000 + d });
+    }
+    // road graph regions
+    const regions = this._wantRegions = new Map();
+    for (const f of foci) {
+      const r = f.weight < 0 ? f.full : GRAPH;
+      for (let rz = Math.floor((f.z - r) / REGION); rz * REGION <= f.z + r; rz++) {
+        for (let rx = Math.floor((f.x - r) / REGION); rx * REGION <= f.x + r; rx++) {
+          const d = boxDistance(f.x, f.z, { x0: rx * REGION, z0: rz * REGION, x1: (rx + 1) * REGION, z1: (rz + 1) * REGION });
+          if (d > r || !this._hasRegion(rx, rz)) continue;
+          regions.set(`${rx}_${rz}`, { rx, rz, priority: d * 0.5 + f.weight });
+        }
+      }
+    }
+    for (const region of this.regions.values()) {
+      if (regions.has(region.key)) continue;
+      let d = Infinity;
+      for (const f of foci) d = Math.min(d, boxDistance(f.x, f.z, region));
+      if (d > GRAPH_KEEP) this._removeRegion(region);
+    }
   }
 
-  _static(geo, material, cast) {
-    const mesh = new THREE.Mesh(geo, material);
+  _send() {
+    if (!this._want) return;
+    const now = performance.now();
+    while (this._busy.size < IN_FLIGHT && this._ready.length < 3) {
+      let best = null, bp = Infinity;
+      for (const [key, r] of this._wantRegions) {
+        const id = `r${key}`;
+        if (this.regions.has(key) || this._busy.has(id) || this._failed.get(id) > now || r.priority >= bp) continue;
+        if (this._ready.some((m) => m.type === 'region' && m.key === key)) continue;
+        bp = r.priority; best = { id, msg: { type: 'region', rx: r.rx, rz: r.rz } };
+      }
+      for (const w of this._want.values()) {
+        const id = `t${w.key}`;
+        if (w.priority >= bp || this.tiles.get(w.key)?.lod === w.lod || this._busy.has(id) || this._failed.get(id) > now) continue;
+        if (this._ready.some((m) => m.type === 'tile' && m.key === w.key)) continue;
+        bp = w.priority; best = { id, msg: { type: 'tile', key: w.key, tx: w.tx, tz: w.tz, lod: w.lod } };
+      }
+      if (!best) {
+        // the far layer comes once the surroundings are in
+        if (!this._farAsked && this.tiles.size > 3) { this._farAsked = true; this._worker.postMessage({ type: 'far' }); }
+        break;
+      }
+      this._busy.set(best.id, best.msg);
+      this._worker.postMessage(best.msg);
+    }
+    if (!this._farAsked && this.tiles.size >= 6) { this._farAsked = true; this._worker.postMessage({ type: 'far' }); }
+  }
+
+  // ---------------------------------------------------------------- tiles
+  _mesh(data, material, ox, oz, cast) {
+    const mesh = new THREE.Mesh(geometry(data), material);
+    mesh.position.set(ox, 0, oz);
+    mesh.updateMatrix();
+    mesh.matrixWorld.copy(mesh.matrix);
     mesh.matrixAutoUpdate = false;
     mesh.receiveShadow = true;
     mesh.castShadow = cast;
@@ -182,70 +345,331 @@ export class City {
     return mesh;
   }
 
-  _instances(data, stride, geo, material, place) {
-    const n = data.length / stride;
-    if (!n) return null;
-    const mesh = new THREE.InstancedMesh(geo, material, n);
-    for (let i = 0; i < n; i++) place(mesh, i, i * stride);
-    mesh.computeBoundingSphere();
-    mesh.matrixAutoUpdate = false;
-    mesh.receiveShadow = true;
-    mesh.castShadow = true;
-    this.game.scene.add(mesh);
-    return mesh;
+  _mask(tx, tz, on) {
+    const x = tx + FAR_MASK / 2, z = tz + FAR_MASK / 2;
+    if (x < 0 || z < 0 || x >= FAR_MASK || z >= FAR_MASK) return;
+    this.materials.mask.image.data[z * FAR_MASK + x] = on ? 255 : 0;
+    this.materials.mask.needsUpdate = true;
   }
 
-  addTile(msg) {
-    const { x0, z0, x1, z1, props } = msg;
-    const tile = { x0, z0, x1, z1, mesh: null, marks: null, trees: null, lamps: null };
-    if (msg.mesh.index.length) {
-      tile.mesh = this._static(geometry(msg.mesh), this.materials.city, true);
-      this.farShadow.addCaster(tile.mesh.geometry);
+  _addTile(key, data) {
+    const want = this._want?.get(key);
+    const old = this.tiles.get(key);
+    if (!want || old?.lod === data.lod) return; // no longer needed
+    const { tx, tz, ox, oz, lod } = data;
+    const tile = {
+      key, tx, tz, lod, x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE,
+      mesh: null, marks: null, caster: null, col: null, props: null, crossings: null,
+    };
+    if (data.mesh.index.length) {
+      tile.mesh = this._mesh(data.mesh, this.materials.city, ox, oz, true);
+      tile.caster = this.farShadow.addCaster(tile.mesh.geometry, tile.mesh.matrix);
     }
-    if (msg.marks.index.length) tile.marks = this._static(geometry(msg.marks), this.materials.marks, false);
-    const color = new THREE.Color();
-    const t = props.trees;
-    tile.trees = this._instances(t, 4, this.treeGeo, this.materials.tree, (mesh, i, o) => {
-      const s = t[o + 2];
-      this._q.setFromAxisAngle(this._up, t[o + 3] * 6.283);
-      this._m.compose(this._p.set(t[o], 0.12, t[o + 1]), this._q, this._s.set(s, s * (0.9 + t[o + 3] * 0.3), s));
-      mesh.setMatrixAt(i, this._m);
-      mesh.setColorAt(i, color.setRGB(0.85 + t[o + 3] * 0.45, 0.9 + ((t[o + 3] * 7) % 1) * 0.2, 0.8 + ((t[o + 3] * 13) % 1) * 0.3));
-    });
-    const l = props.lamps;
-    tile.lamps = this._instances(l, 3, this.lampGeo, this.materials.lamp, (mesh, i, o) => {
-      this._q.setFromAxisAngle(this._up, l[o + 2]);
-      this._m.compose(this._p.set(l[o], 0.12, l[o + 1]), this._q, this._s.set(1, 1, 1));
-      mesh.setMatrixAt(i, this._m);
-    });
-    this.tiles.push(tile);
-    this.game.col.addTile(msg.col);
-  }
-
-  addFar(data) {
-    const mesh = this._static(geometry(data), this.materials.city, false);
-    mesh.receiveShadow = true;
-  }
-
-  // small detail is only drawn near the camera
-  update() {
-    const p = this.game.camera.position;
-    this.signs?.update(p);
-    const tiles = this.tiles;
-    for (let i = 0; i < tiles.length; i++) {
-      const t = tiles[i];
-      const dx = Math.max(t.x0 - p.x, 0, p.x - t.x1), dz = Math.max(t.z0 - p.z, 0, p.z - t.z1);
-      const d = Math.sqrt(dx * dx + dz * dz + p.y * p.y);
-      if (t.marks) t.marks.visible = d < MARKS_RANGE;
-      if (t.trees) t.trees.visible = d < TREE_RANGE;
-      if (t.lamps) t.lamps.visible = d < LAMP_RANGE;
+    if (old) this._drop(old, true);
+    this.tiles.set(key, tile);
+    this._mask(tx, tz, true);
+    this.stats.loaded++;
+    if (lod > 0) return;
+    if (data.marks.index.length) tile.marks = this._mesh(data.marks, this.materials.marks, ox, oz, false);
+    tile.col = data.col;
+    this.game.col.addTile(data.col);
+    const t = data.trees, l = data.lamps, p = data.posts;
+    const colors = new Float32Array(t.length / 4 * 3);
+    for (let i = 0; i < t.length / 4; i++) {
+      const v = t[i * 4 + 3];
+      color.setRGB(0.85 + v * 0.45, 0.9 + ((v * 7) % 1) * 0.2, 0.8 + ((v * 13) % 1) * 0.3).toArray(colors, i * 3);
     }
+    tile.props = {
+      trees: {
+        c: colors,
+        m: matrices(t, 4, (o) => {
+          const s = t[o + 2];
+          pos.set(t[o] - ox, 0.12, t[o + 1] - oz);
+          quat.setFromAxisAngle(UP, t[o + 3] * 6.283);
+          scale.set(s, s * (0.9 + t[o + 3] * 0.3), s);
+        }),
+      },
+      lamps: { m: matrices(l, 3, (o) => { pos.set(l[o] - ox, 0.12, l[o + 1] - oz); quat.setFromAxisAngle(UP, l[o + 2]); scale.set(1, 1, 1); }) },
+      signals: {
+        e: Float32Array.from({ length: p.length / 4 }, (_, i) => p[i * 4 + 3]),
+        m: matrices(p, 4, (o) => { pos.set(p[o] - ox, 0, p[o + 1] - oz); quat.setFromAxisAngle(UP, p[o + 2]); scale.set(1, 1, 1); }),
+      },
+    };
+    if (data.signs) this.signs.add(key, data.signs);
+    tile.crossings = data.crossings;
+    this._propsDirty = true;
+    this._emit('tile', this._tileEvent('add', tile));
+  }
+
+  // remove a tile from the screen; replaced: a new version has taken its place
+  _drop(tile, replaced) {
+    if (tile.lod === 0) this._emit('tile', this._tileEvent('remove', tile));
+    for (const mesh of [tile.mesh, tile.marks]) {
+      if (!mesh) continue;
+      this.game.scene.remove(mesh);
+      mesh.geometry.dispose();
+    }
+    if (tile.caster) this.farShadow.removeCaster(tile.caster);
+    if (tile.col) this.game.col.removeTile(tile.col);
+    if (tile.lod === 0) { this.signs.remove(tile.key); this._propsDirty = true; }
+    if (!replaced) {
+      this.tiles.delete(tile.key);
+      this._mask(tile.tx, tile.tz, false);
+      this.stats.unloaded++;
+    }
+  }
+
+  _tileEvent(type, t) {
+    return { type, key: t.key, tx: t.tx, tz: t.tz, x0: t.x0, z0: t.z0, x1: t.x1, z1: t.z1, crossings: t.crossings };
+  }
+
+  // ---------------------------------------------------------------- road graph
+  _addRegion(key, d) {
+    if (this.regions.has(key) || !this._wantRegions?.has(key)) return;
+    const g = this.graph, n = d.nx.length;
+    const ids = new Int32Array(n), created = [];
+    for (let i = 0; i < n; i++) {
+      // regions share the nodes on their border: same position, same node
+      const k = (Math.round(d.nx[i] * 10) + 1e6) * 4e6 + Math.round(d.nz[i] * 10) + 1e6;
+      let id = this._nodeKeys.get(k);
+      if (id === undefined) {
+        id = this._freeNodes.length ? this._freeNodes.pop() : this._nodeTop++;
+        if (id >= NODES) { console.error('road graph is full'); this._nodeTop = NODES; return; }
+        this._nodeKeys.set(k, id);
+        this._nodeKey[id] = k;
+        g.nx[id] = d.nx[i]; g.nz[id] = d.nz[i]; g.sig[id] = d.sig[i]; g.offset[id] = d.offset[i]; g.owner[id] = d.owner[i];
+        created.push(id);
+      }
+      this._refs[id]++;
+      ids[i] = id;
+    }
+    const count = d.edgeName.length, edges = new Int32Array(count);
+    for (let k = 0; k < count; k++) {
+      const id = this._freeEdges.length ? this._freeEdges.pop() : g.edges.length;
+      const o = k * 6, I = d.info;
+      const a = ids[I[o]], b = ids[I[o + 1]], oneway = I[o + 3];
+      g.edges[id] = {
+        a, b, cls: I[o + 2], oneway, w: I[o + 4], len: I[o + 5], pts: d.pts.subarray(d.start[k], d.start[k + 1]),
+        name: d.edgeName[k] < 0 ? null : d.names[d.edgeName[k]], gen: g.edgeGen[id],
+      };
+      g.out[a].push(id * 2);
+      if (!oneway) g.out[b].push(id * 2 + 1);
+      edges[k] = id;
+    }
+    const [rx, rz] = key.split('_').map(Number);
+    const region = {
+      key, rx, rz, x0: rx * REGION, z0: rz * REGION, x1: (rx + 1) * REGION, z1: (rz + 1) * REGION,
+      ids, edges, streets: d.streets, names: d.names, lLines: d.lLines,
+    };
+    this.regions.set(key, region);
+    this.lLines.push(...d.lLines);
+    g.version++;
+    this._emit('region', this._regionEvent('add', region, Int32Array.from(created), edges));
+  }
+
+  _removeRegion(region) {
+    const g = this.graph;
+    const freed = Int32Array.from([...region.ids].filter((id) => this._refs[id] === 1));
+    this._emit('region', this._regionEvent('remove', region, freed, region.edges)); // still readable
+    for (const id of region.edges) {
+      const e = g.edges[id];
+      for (const [node, half] of [[e.a, id * 2], [e.b, id * 2 + 1]]) {
+        const i = g.out[node].indexOf(half);
+        if (i >= 0) g.out[node].splice(i, 1);
+      }
+      g.edges[id] = null;
+      g.edgeGen[id]++;
+      this._freeEdges.push(id);
+    }
+    for (const id of region.ids) {
+      if (--this._refs[id]) continue;
+      this._nodeKeys.delete(this._nodeKey[id]);
+      g.nx[id] = g.nz[id] = GONE;
+      g.sig[id] = 0;
+      g.owner[id] = -1;
+      g.out[id].length = 0;
+      g.nodeGen[id]++;
+      this._freeNodes.push(id);
+    }
+    for (const l of region.lLines) {
+      const i = this.lLines.indexOf(l);
+      if (i >= 0) this.lLines.splice(i, 1);
+    }
+    this.regions.delete(region.key);
+    g.version++;
+  }
+
+  _regionEvent(type, r, nodes, edges) {
+    return { type, key: r.key, rx: r.rx, rz: r.rz, x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1, nodes, edges };
+  }
+
+  // ---------------------------------------------------------------- public
+  on(type, fn) {
+    this._listeners[type].add(fn);
+    if (type === 'region') {
+      const seen = new Set();
+      for (const r of this.regions.values()) {
+        const nodes = r.ids.filter((id) => !seen.has(id) && seen.add(id));
+        this._call(fn, this._regionEvent('add', r, nodes, r.edges));
+      }
+    } else for (const t of this.tiles.values()) if (t.lod === 0) this._call(fn, this._tileEvent('add', t));
+    return () => this._listeners[type].delete(fn);
+  }
+
+  _emit(type, event) { for (const fn of this._listeners[type]) this._call(fn, event); }
+
+  _call(fn, event) {
+    try { fn(event); } catch (err) { console.error(`city ${event.type} listener failed`, err); }
+  }
+
+  /** Inside the city: within bounds and in a region that has data. False until the map index is in. */
+  playable(x, z) {
+    const b = this.bounds;
+    return !!this._has && x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && this._hasRegion(Math.floor(x / REGION), Math.floor(z / REGION));
+  }
+
+  /** Collision for this spot is in (or there is nothing to load there). */
+  ready(x, z) {
+    if (!this._has) return false;
+    const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE);
+    if (!this._hasRegion(tx >> 2, tz >> 2)) return true;
+    return this.tiles.get(`${tx}_${tz}`)?.lod === 0;
+  }
+
+  /** Load around a spot; resolves when its ground and road graph are there. */
+  prefetch(x, z, radius = 200) {
+    return new Promise((resolve) => {
+      this._pins.push({ x, z, radius, resolve, until: Infinity });
+      this._nextPlan = 0;
+    });
+  }
+
+  _checkPins(now) {
+    for (let i = this._pins.length - 1; i >= 0; i--) {
+      const p = this._pins[i];
+      if (p.until < now) { this._pins.splice(i, 1); continue; }
+      if (!p.resolve || !this._has) continue;
+      let ok = true;
+      const r = p.radius;
+      for (let tz = Math.floor((p.z - r) / TILE); ok && tz * TILE <= p.z + r; tz++) {
+        for (let tx = Math.floor((p.x - r) / TILE); ok && tx * TILE <= p.x + r; tx++) {
+          if (!this._hasRegion(tx >> 2, tz >> 2)) continue;
+          ok = this.tiles.get(`${tx}_${tz}`)?.lod === 0 && this.regions.has(`${tx >> 2}_${tz >> 2}`);
+        }
+      }
+      if (!ok) continue;
+      p.resolve();
+      p.resolve = null;
+      p.until = now + 15000; // time for the player to get there before it is let go
+    }
+  }
+
+  // name of the nearest named road within about 20 m, or null
+  streetAt(x, z) {
+    let best = 20, name = null;
+    for (const region of this.regions.values()) {
+      const s = region.streets;
+      if (!s) continue;
+      const cx = Math.floor((x - s.x0) / s.cell), cz = Math.floor((z - s.z0) / s.cell);
+      if (cx < 0 || cz < 0 || cx >= s.nx || cz >= s.nz) continue;
+      const c = cz * s.nx + cx, S = s.segs;
+      for (let i = s.start[c], end = s.start[c + 1]; i < end; i++) {
+        const o = s.items[i] * 6;
+        const ax = S[o], az = S[o + 1], dx = S[o + 2] - ax, dz = S[o + 3] - az;
+        const l2 = dx * dx + dz * dz;
+        let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = x - ax - dx * t, ez = z - az - dz * t, far = Math.sqrt(ex * ex + ez * ez);
+        // distance from the kerb, so a wide avenue beats the alley beside it
+        const d = Math.max(0, far - S[o + 4]) + far * 0.02;
+        if (d < best) { best = d; name = region.names[S[o + 5]]; }
+      }
+    }
+    return name;
   }
 
   // 0 green, 1 yellow, 2 red for traffic travelling along (dirx, dirz) into the node
   signal(node, dirx, dirz) {
     const axis = Math.abs(dirx) > Math.abs(dirz) ? 1 : 0;
-    const t = (this.game.time + this._offset[node] + axis * 15) % SIGNAL_CYCLE;
+    const t = (this.game.time + this.graph.offset[node] + axis * 15) % SIGNAL_CYCLE;
     return t < 12 ? 0 : t < 15 ? 1 : 2;
+  }
+
+  // ---------------------------------------------------------------- per frame
+  /** focus: the point the world is loaded around. budget: ms of uploads this frame may take. */
+  update(focus, budget = BUDGET) {
+    const now = performance.now();
+    const dt = Math.min(0.5, (now - this._time) / 1000);
+    this._time = now;
+    if (this._last && dt > 0) {
+      const dx = focus.x - this._last.x, dz = focus.z - this._last.z;
+      if (Math.hypot(dx, dz) > 150) this._vel.set(0, 0, 0); // a teleport, not travel
+      else {
+        const k = 1 - Math.exp(-dt * 3);
+        this._vel.x += (dx / dt - this._vel.x) * k;
+        this._vel.z += (dz / dt - this._vel.z) * k;
+      }
+    } else this._last = new THREE.Vector3();
+    this._last.copy(focus);
+    this._focusPoint = this._last;
+
+    this._checkPins(now);
+    if (now >= this._nextPlan && this._has) {
+      this._nextPlan = now + 200;
+      this._plan(focus);
+    }
+    // uploads: a little each frame
+    let work = false;
+    while (this._ready.length && (!work || performance.now() - now < budget)) {
+      const msg = this._ready.shift();
+      if (msg.type === 'region') this._addRegion(msg.key, msg.data);
+      else this._addTile(msg.key, msg.data);
+      work = true;
+      // one full tile a frame while playing: the GPU pays for the upload too
+      if (budget <= BUDGET && msg.data?.lod === 0) break;
+    }
+    if (!work && this._far.length) {
+      const c = this._far.shift();
+      if (c.mesh.index.length) this._mesh(c.mesh, this.materials.farLayer, c.ox, c.oz, false);
+      work = true;
+    }
+    this._send();
+
+    const p = this.game.camera.position;
+    this._showDetail(p, !work);
+    this.signs.update(p);
+    this._stations(p);
+
+    const s = this.stats;
+    s.tiles = this.tiles.size;
+    s.regions = this.regions.size;
+    s.pending = this._busy.size + this._ready.length;
+    s.lastMs = performance.now() - now;
+    if (s.lastMs > s.worstMs) s.worstMs = s.lastMs;
+  }
+
+  // markings per tile; props are refilled when the set of tiles in range changes
+  _showDetail(p, idle) {
+    let sig = 0, full = 0;
+    for (const t of this.tiles.values()) {
+      if (t.lod !== 0) continue;
+      full++;
+      const d = Math.hypot(boxDistance(p.x, p.z, t), p.y);
+      if (t.marks) t.marks.visible = d < MARKS_RANGE;
+      const rings = (d < LAMP_RANGE) + (d < TREE_RANGE) + (d < SIGNAL_RANGE);
+      sig = (Math.imul(sig, 31) + Math.imul(t.tx, 73856093) + Math.imul(t.tz, 19349663) + rings) | 0;
+    }
+    this.stats.full = full;
+    const cx = (Math.floor(p.x / PROP_CELL) + 0.5) * PROP_CELL, cz = (Math.floor(p.z / PROP_CELL) + 0.5) * PROP_CELL;
+    sig = (Math.imul(sig, 31) + cx * 7 + cz * 13) | 0;
+    if (!this._propsDirty && sig === this._propsSig) return;
+    if (!idle && this.stats.loaded > 4) return; // not in the same frame as an upload
+    this._propsDirty = false;
+    this._propsSig = sig;
+    for (const props of this.props) {
+      this._nearTiles.length = 0;
+      for (const t of this.tiles.values()) if (t.lod === 0) this._nearTiles.push(t);
+      props.fill(this._nearTiles, p.x, p.y, p.z, cx, cz);
+    }
   }
 }

@@ -143,49 +143,131 @@ export function makeSignMaterial(atlas) {
 }
 
 const RANGE = 350, CELL = 64; // m: signs further off are not drawn
+const HIGH = 120; // m: from higher up no sign can be read
+
+const m4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), pos = new THREE.Vector3(), size = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 
 /**
- * items: Float32Array of x, y, z, yaw, width, height, depth, label. One draw call.
- * update(camera position) keeps only the boxes within range in the instance buffers.
+ * One instanced draw of sign boxes near the camera. items are [x, y, z, yaw, width, height, depth, label];
+ * the mesh sits at the middle of the camera's cell, so instance offsets stay small far from the origin.
  */
-export function signMesh(items, atlas) {
-  const n = items.length / 8;
-  const geometry = signBox();
-  const matrices = new Float32Array(n * 16), rects = new Float32Array(n * 4);
-  const mesh = new THREE.InstancedMesh(geometry, makeSignMaterial(atlas), n);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  for (let i = 0; i < n; i++) {
-    const o = i * 8;
-    q.setFromAxisAngle(up, items[o + 3]);
-    m.compose(p.set(items[o], items[o + 1], items[o + 2]), q, s.set(items[o + 4], items[o + 5], items[o + 6])).toArray(matrices, i * 16);
-    rects.set(atlas.uv(items[o + 7]), i * 4);
+class SignBoxes {
+  constructor(atlas, capacity) {
+    const geometry = signBox();
+    this.rects = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
+    this.rects.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('rect', this.rects);
+    const mesh = this.mesh = new THREE.InstancedMesh(geometry, makeSignMaterial(atlas), capacity);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    this.capacity = capacity;
   }
-  const live = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
-  live.setUsage(THREE.DynamicDrawUsage);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  geometry.setAttribute('rect', live);
-  mesh.matrixAutoUpdate = false;
-  mesh.frustumCulled = false;
 
-  let lastX = NaN, lastZ = NaN, lastY = NaN;
-  const update = (at) => {
-    const cx = Math.floor(at.x / CELL), cz = Math.floor(at.z / CELL), high = at.y > 120;
-    if (cx === lastX && cz === lastZ && high === lastY) return;
-    lastX = cx; lastZ = cz; lastY = high;
-    const mx = (cx + 0.5) * CELL, mz = (cz + 0.5) * CELL, out = mesh.instanceMatrix.array, r = live.array;
-    let count = 0;
-    for (let i = 0; i < n && !high; i++) {
-      const dx = items[i * 8] - mx, dz = items[i * 8 + 2] - mz;
-      if (dx * dx + dz * dz > RANGE * RANGE) continue;
-      for (let k = 0; k < 16; k++) out[count * 16 + k] = matrices[i * 16 + k];
-      for (let k = 0; k < 4; k++) r[count * 4 + k] = rects[i * 4 + k];
-      count++;
+  begin(x, z) {
+    this.mesh.position.set(x, 0, z);
+    this.mesh.updateMatrix();
+    this.mesh.matrixWorldNeedsUpdate = true;
+    this.mesh.count = 0;
+  }
+
+  add(items, o, rect) {
+    const i = this.mesh.count;
+    if (i >= this.capacity) return;
+    quat.setFromAxisAngle(UP, items[o + 3]);
+    pos.set(items[o] - this.mesh.position.x, items[o + 1], items[o + 2] - this.mesh.position.z);
+    this.mesh.setMatrixAt(i, m4.compose(pos, quat, size.set(items[o + 4], items[o + 5], items[o + 6])));
+    this.rects.array.set(rect, i * 4);
+    this.mesh.count = i + 1;
+  }
+
+  end() {
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.rects.needsUpdate = true;
+  }
+}
+
+const near = (items, o, x, z) => {
+  const dx = items[o] - x, dz = items[o + 2] - z;
+  return dx * dx + dz * dz < RANGE * RANGE;
+};
+
+// ---------------------------------------------------------------- street signs, refilled from the loaded tiles
+const AW = 1024, AH = 2048;
+const NAME_W = 256, NAME_H = 64, NAME_ROWS = 24; // names on top
+const NUM = 64; // block numbers below
+export class StreetSigns {
+  constructor(scene) {
+    const canvas = typeof document === 'undefined' ? { width: 0, height: 0 } : document.createElement('canvas');
+    canvas.width = AW;
+    canvas.height = AH;
+    this.ctx = canvas.getContext?.('2d');
+    this.ctx?.fillRect(0, 0, AW, AH);
+    const tex = this.texture = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    const slots = (x0, y0, w, h, cols, rows) => Array.from({ length: cols * rows }, (_, i) => ({
+      cell: { x: x0 + (i % cols) * w + PAD, y: y0 + ((i / cols) | 0) * h + PAD, w: w - PAD * 2, h: h - PAD * 2 }, key: null, used: 0,
+    }));
+    this.names = slots(0, 0, NAME_W, NAME_H, AW / NAME_W, NAME_ROWS);
+    this.numbers = slots(0, NAME_H * NAME_ROWS, NUM, NUM, AW / NUM, (AH - NAME_H * NAME_ROWS) / NUM);
+    this.byKey = new Map();
+    this.stamp = 0;
+    this.drawn = false;
+    // the first number slot is the plain grey of posts and arms
+    this.blank = this._slot(this.numbers, ' ', { text: '', bg: '#3a3f44' });
+    this.boxes = new SignBoxes({ texture: tex }, 2048);
+    this.tiles = new Map(); // key -> { boxes, labels }
+    this.cell = '';
+    this.dirty = false;
+    scene.add(this.boxes.mesh);
+  }
+
+  add(key, data) { this.tiles.set(key, data); this.dirty = true; }
+
+  remove(key) { if (this.tiles.delete(key)) this.dirty = true; }
+
+  _slot(slots, key, label) {
+    let slot = this.byKey.get(key);
+    if (!slot) {
+      for (const c of slots) if (c !== this.blank && (!slot || c.used < slot.used)) slot = c;
+      if (slot.used === this.stamp && this.stamp) return this.blank; // all on show
+      if (slot.key !== null) this.byKey.delete(slot.key);
+      slot.key = key;
+      this.byKey.set(key, slot);
+      const c = slot.cell;
+      slot.rect = [(c.x + 0.5) / AW, 1 - (c.y + c.h - 0.5) / AH, (c.x + c.w - 0.5) / AW, 1 - (c.y + 0.5) / AH];
+      if (this.ctx) { drawLabel(this.ctx, label, c); this.drawn = true; }
     }
-    mesh.count = count;
-    mesh.instanceMatrix.needsUpdate = true;
-    live.needsUpdate = true;
-  };
-  return { mesh, update };
+    slot.used = this.stamp;
+    return slot;
+  }
+
+  update(at) {
+    const cx = Math.floor(at.x / CELL), cz = Math.floor(at.z / CELL), high = at.y > HIGH;
+    const cell = `${cx},${cz},${high}`;
+    if (cell === this.cell && !this.dirty) return;
+    this.cell = cell;
+    this.dirty = false;
+    this.stamp++;
+    const mx = (cx + 0.5) * CELL, mz = (cz + 0.5) * CELL;
+    this.boxes.begin(mx, mz);
+    if (!high) {
+      for (const { boxes, labels } of this.tiles.values()) {
+        for (let o = 0; o < boxes.length; o += 8) {
+          if (!near(boxes, o, mx, mz)) continue;
+          const l = labels[boxes[o + 7]];
+          const slot = !l.text ? this.blank
+            : this._slot(l.w > 100 ? this.names : this.numbers, `${l.w > 100 ? 'n' : 'b'}${l.text}`, l);
+          this.boxes.add(boxes, o, slot.rect);
+        }
+      }
+    }
+    this.boxes.end();
+    if (this.drawn) { this.texture.needsUpdate = true; this.drawn = false; }
+  }
 }
 
 // ---------------------------------------------------------------- station name boards
@@ -225,16 +307,25 @@ function stationBoards(labels, items) {
   }
 }
 
-// ---------------------------------------------------------------- street signs and station boards
-/** data: { labels, boxes } from the worker. Adds one instanced mesh to the scene, hidden until its text is drawn. */
-export function addSigns(scene, data) {
-  const labels = data.labels.slice(), items = Array.from(data.boxes);
-  stationBoards(labels, items);
-  if (!items.length) return null;
+/** Name boards of every station: one draw, only the near ones. Returns update(camera position). */
+export function stationSigns(scene) {
+  const labels = [{ text: '', bg: '#3a3f44', w: 16, h: 16 }], list = [];
+  stationBoards(labels, list);
+  if (!list.length) return () => {};
+  const items = Float32Array.from(list);
   const atlas = makeTextAtlas(labels);
-  const { mesh, update } = signMesh(Float32Array.from(items), atlas);
-  mesh.visible = false;
-  atlas.ready.then(() => { mesh.visible = true; });
-  scene.add(mesh);
-  return { mesh, atlas, update, count: items.length / 8 };
+  const boxes = new SignBoxes(atlas, 768);
+  boxes.mesh.visible = false;
+  atlas.ready.then(() => { boxes.mesh.visible = true; });
+  scene.add(boxes.mesh);
+  let cell = '';
+  return (at) => {
+    const cx = Math.floor(at.x / CELL), cz = Math.floor(at.z / CELL), high = at.y > HIGH;
+    if (cell === `${cx},${cz},${high}`) return;
+    cell = `${cx},${cz},${high}`;
+    const mx = (cx + 0.5) * CELL, mz = (cz + 0.5) * CELL;
+    boxes.begin(mx, mz);
+    for (let o = 0; o < items.length && !high; o += 8) if (near(items, o, mx, mz)) boxes.add(items, o, atlas.uv(items[o + 7]));
+    boxes.end();
+  };
 }

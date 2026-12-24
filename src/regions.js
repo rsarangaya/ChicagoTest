@@ -1,0 +1,281 @@
+// Region data for streaming: reading public/city/*.json and the jobs the worker runs on it. Pure functions,
+// importable from Node.
+import {
+  decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, meshFar, shortName,
+} from './city.worker.js';
+
+export const REGION = 2048, TILE = 512;
+const MARGIN = 128; // m of neighbouring roads a tile needs to lay out its intersections
+export const regionKey = (rx, rz) => `${rx}_${rz}`;
+export const tileKey = (tx, tz) => `${tx}_${tz}`;
+
+const emptyTile = (tx, tz) => ({
+  tx, tz, x0: tx * TILE, z0: tz * TILE, x1: (tx + 1) * TILE, z1: (tz + 1) * TILE,
+  buildings: [], layers: [[], [], [], [], [], []], shore: [], rails: [], trees: [],
+});
+const newRegion = (rx, rz) => ({ rx, rz, tiles: new Map(), nx: [], nz: [], sig: [], edges: [], lLines: [] });
+function tileAt(region, x, z) {
+  const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE), key = tileKey(tx, tz);
+  let t = region.tiles.get(key);
+  if (!t) region.tiles.set(key, t = emptyTile(tx, tz));
+  return t;
+}
+function centre(ring) {
+  let x = 0, z = 0;
+  for (let i = 0; i < ring.length; i += 2) { x += ring[i]; z += ring[i + 1]; }
+  return [x * 2 / ring.length, z * 2 / ring.length];
+}
+const moved = (ring, dx, dz) => {
+  const out = new Float32Array(ring.length);
+  for (let i = 0; i < ring.length; i += 2) { out[i] = ring[i] + dx; out[i + 1] = ring[i + 1] + dz; }
+  return out;
+};
+
+/** The raw bytes of public/city/r_<rx>_<rz>.json (coordinates relative to the region corner) -> a region. */
+export function regionFromData(buffer, extra, rx, rz) {
+  const city = decode(buffer);
+  const ox = rx * REGION, oz = rz * REGION;
+  const out = newRegion(rx, rz);
+  for (const t of city.tiles) {
+    const n = emptyTile(rx * 4 + t.tx, rz * 4 + t.tz);
+    n.buildings = t.buildings.map((b) => ({ ...b, ring: moved(b.ring, ox, oz) }));
+    n.layers = t.layers.map((l) => l.map((p) => p.map((r) => moved(r, ox, oz))));
+    n.shore = t.shore.map((r) => moved(r, ox, oz));
+    n.rails = t.rails.map((r) => moved(r, ox, oz));
+    n.trees = Array.from(t.trees, (v, i) => v + (i & 1 ? oz : ox));
+    out.tiles.set(tileKey(n.tx, n.tz), n);
+  }
+  const g = city.graph;
+  out.nx = Array.from(g.nx, (v) => v + ox);
+  out.nz = Array.from(g.nz, (v) => v + oz);
+  out.sig = Array.from(g.sig);
+  const names = (extra?.names || []).map(shortName);
+  out.edges = g.edges.map((e, k) => ({ ...e, pts: moved(e.pts, ox, oz), name: names[extra?.edges?.[k] ?? -1] ?? null }));
+  out.lLines = city.lLines.map((r) => moved(r, ox, oz));
+  return out;
+}
+
+// ---------------------------------------------------------------- source
+/** get(rx, rz) -> region or null, far() -> the coarse layer. base: the page URL. */
+export async function openSource(base) {
+  const url = (p) => new URL(p, base).href;
+  const res = await fetch(url('city/index.json'));
+  if (!res.ok) throw new Error(`city/index.json: HTTP ${res.status}`);
+  const index = await res.json();
+  const have = new Set(index.regions.map(([rx, rz]) => regionKey(rx, rz)));
+  const b = index.bounds;
+  return {
+    bounds: Array.isArray(b) ? { x0: b[0], z0: b[1], x1: b[2], z1: b[3] } : b,
+    has: (rx, rz) => have.has(regionKey(rx, rz)),
+    async get(rx, rz) {
+      if (!have.has(regionKey(rx, rz))) return null;
+      const res = await fetch(url(`city/r_${rx}_${rz}.json`));
+      if (!res.ok) throw new Error(`region ${rx}_${rz}: HTTP ${res.status}`);
+      const data = await res.json();
+      return regionFromData(await unpackCity(data), data[1], rx, rz);
+    },
+    async far() {
+      const res = await fetch(url('city/far.json'));
+      if (!res.ok) return null;
+      const data = await res.json();
+      return decodeFar(await unpackCity(data), data[1]?.unit || 4);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- jobs
+/** Regions whose tiles or roads a tile job reads. */
+export function regionsFor(tx, tz) {
+  const out = [];
+  const x0 = Math.floor((tx * TILE - MARGIN) / REGION), x1 = Math.floor(((tx + 1) * TILE + MARGIN) / REGION);
+  const z0 = Math.floor((tz * TILE - MARGIN) / REGION), z1 = Math.floor(((tz + 1) * TILE + MARGIN) / REGION);
+  for (let rz = z0; rz <= z1; rz++) for (let rx = x0; rx <= x1; rx++) out.push([rx, rz]);
+  return out;
+}
+
+// the 3 x 3 tiles around (tx, tz) and the roads near the middle one, shaped like a decoded city
+function context(regions, tx, tz) {
+  const tiles = [];
+  for (let z = 0; z < 3; z++) for (let x = 0; x < 3; x++) {
+    const gx = tx + x - 1, gz = tz + z - 1;
+    const r = regions.get(regionKey(Math.floor(gx / 4), Math.floor(gz / 4)));
+    // tx/tz are local here: the pure functions index this little grid with them
+    tiles.push({ ...(r?.tiles.get(tileKey(gx, gz)) || emptyTile(gx, gz)), tx: x, tz: z });
+  }
+  const x0 = tx * TILE - MARGIN, x1 = (tx + 1) * TILE + MARGIN, z0 = tz * TILE - MARGIN, z1 = (tz + 1) * TILE + MARGIN;
+  const nx = [], nz = [], sig = [], edges = [], out = [], names = [], edgeName = [], lLines = [];
+  const ids = new Map(), nameIds = new Map();
+  for (const r of regions.values()) {
+    const node = (i) => {
+      const key = (Math.round(r.nx[i] * 10) + 1e6) * 4e6 + Math.round(r.nz[i] * 10) + 1e6;
+      let n = ids.get(key);
+      if (n === undefined) {
+        ids.set(key, n = nx.length);
+        nx.push(r.nx[i]); nz.push(r.nz[i]); sig.push(r.sig[i]); out.push([]);
+      }
+      return n;
+    };
+    for (const e of r.edges) {
+      const p = e.pts;
+      let ax = Infinity, az = Infinity, bx = -Infinity, bz = -Infinity;
+      for (let i = 0; i < p.length; i += 2) {
+        if (p[i] < ax) ax = p[i]; if (p[i] > bx) bx = p[i]; if (p[i + 1] < az) az = p[i + 1]; if (p[i + 1] > bz) bz = p[i + 1];
+      }
+      if (bx < x0 || ax > x1 || bz < z0 || az > z1) continue;
+      const k = edges.length, a = node(e.a), b = node(e.b);
+      edges.push({ ...e, a, b });
+      out[a].push(k * 2);
+      if (!e.oneway) out[b].push(k * 2 + 1);
+      let id = -1;
+      if (e.name) {
+        id = nameIds.get(e.name) ?? -1;
+        if (id < 0) { id = names.length; names.push(e.name); nameIds.set(e.name, id); }
+      }
+      edgeName.push(id);
+    }
+    for (const l of r.lLines) {
+      const mx = (l[0] + l[2]) / 2, mz = (l[1] + l[3]) / 2;
+      if (mx >= tx * TILE && mx < (tx + 1) * TILE && mz >= tz * TILE && mz < (tz + 1) * TILE) lLines.push(l);
+    }
+  }
+  return {
+    city: {
+      NX: 3, NZ: 3, TILE, X0: (tx - 1) * TILE, Z0: (tz - 1) * TILE, tiles, lLines,
+      graph: { nx: Float32Array.from(nx), nz: Float32Array.from(nz), sig: Uint8Array.from(sig), edges, out },
+    },
+    names, edgeName,
+  };
+}
+
+/** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz). */
+export function tileJob(regions, tx, tz, lod) {
+  const { city, names, edgeName } = context(regions, tx, tz);
+  const t = city.tiles[4];
+  const ox = t.x0, oz = t.z0;
+  const roads = prepareRoads(city);
+  const { mesh, col } = meshTile(t, city, { simple: lod > 0, ox, oz });
+  const msg = { tx, tz, lod, ox, oz, mesh };
+  if (lod > 0) return msg;
+  msg.col = col;
+  msg.marks = meshMarks(city, roads, 4, ox, oz);
+  const props = placeProps(t, city, roads);
+  msg.trees = props.trees;
+  msg.lamps = props.lamps;
+  const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
+  const posts = [];
+  for (let i = 0; i < roads.posts.length; i += 4) {
+    if (!own(roads.posts[i], roads.posts[i + 1])) continue;
+    posts.push(roads.posts[i], roads.posts[i + 1], roads.posts[i + 2], roads.offsets[roads.posts[i + 3]]);
+  }
+  msg.posts = Float32Array.from(posts);
+  msg.crossings = roads.crossings.filter((c) => c.ti === 4)
+    .map((c) => ({ x: c.cx, z: c.cz, dx: c.dx, dz: c.dz, D: c.D, lo: c.lo, hi: c.hi, stops: c.stops }));
+  msg.signs = names.length ? streetSigns(city, roads, names, edgeName, own) : null;
+  return msg;
+}
+
+/** The graph piece of one region, packed for transfer, with its index for streetAt. */
+export function regionJob(region) {
+  const nodes = region.nx.length, count = region.edges.length;
+  const nx = Float32Array.from(region.nx), nz = Float32Array.from(region.nz), sig = Uint8Array.from(region.sig);
+  const roads = prepareRoads({
+    NX: 1, NZ: 1, TILE: REGION, X0: region.rx * REGION, Z0: region.rz * REGION, lLines: [],
+    tiles: [{ layers: [[], [], [], [], [], []], buildings: [] }], graph: { nx, nz, sig, edges: region.edges },
+  });
+  // an intersection is named after where it is, so it keeps its id wherever it is computed
+  const ids = roads.clusters.map((c) => (Math.round(c.cx / 4) + 8192) * 16384 + Math.round(c.cz / 4) + 8192);
+  const owner = Int32Array.from({ length: nodes }, (_, i) => (roads.owner[i] < 0 ? -1 : ids[roads.owner[i]]));
+  const info = new Float32Array(count * 6); // a, b, cls, oneway, w, len
+  const start = new Uint32Array(count + 1);
+  region.edges.forEach((e, k) => {
+    info.set([e.a, e.b, e.cls, e.oneway, e.w, e.len], k * 6);
+    start[k + 1] = start[k] + e.pts.length;
+  });
+  const pts = new Float32Array(start[count]);
+  const names = [], nameIds = new Map(), edgeName = new Int16Array(count).fill(-1);
+  region.edges.forEach((e, k) => {
+    pts.set(e.pts, start[k]);
+    if (!e.name) return;
+    let id = nameIds.get(e.name);
+    if (id === undefined) { nameIds.set(e.name, id = names.length); names.push(e.name); }
+    edgeName[k] = id;
+  });
+  return {
+    rx: region.rx, rz: region.rz, nx, nz, sig, offset: roads.offsets, owner, info, start, pts, names, edgeName,
+    streets: streetGrid(region.edges, edgeName), lLines: region.lLines,
+  };
+}
+
+// named road segments in 32 m cells (segment: ax, az, bx, bz, half width, name)
+function streetGrid(edges, edgeName) {
+  const CELL = 32, REACH = 20;
+  const segs = [];
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  edges.forEach((e, k) => {
+    if (edgeName[k] < 0) return;
+    const p = e.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      segs.push(p[i], p[i + 1], p[i + 2], p[i + 3], e.w / 2, edgeName[k]);
+      x0 = Math.min(x0, p[i], p[i + 2]); x1 = Math.max(x1, p[i], p[i + 2]);
+      z0 = Math.min(z0, p[i + 1], p[i + 3]); z1 = Math.max(z1, p[i + 1], p[i + 3]);
+    }
+  });
+  if (!segs.length) return null;
+  x0 -= REACH; z0 -= REACH; x1 += REACH; z1 += REACH;
+  const nx = Math.ceil((x1 - x0) / CELL), nz = Math.ceil((z1 - z0) / CELL);
+  const lists = Array.from({ length: nx * nz }, () => []);
+  const clamp = (v, n) => Math.min(n - 1, Math.max(0, Math.floor(v / CELL)));
+  for (let s = 0; s * 6 < segs.length; s++) {
+    const [ax, az, bx, bz] = segs.slice(s * 6, s * 6 + 4);
+    for (let z = clamp(Math.min(az, bz) - REACH - z0, nz); z <= clamp(Math.max(az, bz) + REACH - z0, nz); z++) {
+      for (let x = clamp(Math.min(ax, bx) - REACH - x0, nx); x <= clamp(Math.max(ax, bx) + REACH - x0, nx); x++) lists[z * nx + x].push(s);
+    }
+  }
+  const start = new Uint32Array(nx * nz + 1);
+  for (let c = 0; c < nx * nz; c++) start[c + 1] = start[c] + lists[c].length;
+  const items = new Uint32Array(start[nx * nz]);
+  for (let c = 0; c < nx * nz; c++) items.set(lists[c], start[c]);
+  return { x0, z0, cell: CELL, nx, nz, reach: REACH, start, items, segs: Float32Array.from(segs) };
+}
+
+// ---------------------------------------------------------------- far layer
+/** public/city/far.json (tools/far.py): land, parks, major roads, rail and tall buildings in absolute coordinates. */
+export function decodeFar(buffer, unit) {
+  const s = new Int16Array(buffer), u = new Uint16Array(buffer);
+  let i = 0;
+  const n = () => u[i++];
+  const path = () => {
+    const c = n(), a = new Float32Array(c * 2);
+    let x = 0, z = 0;
+    for (let j = 0; j < c; j++) { x += s[i++]; z += s[i++]; a[j * 2] = x * unit; a[j * 2 + 1] = z * unit; }
+    return a;
+  };
+  const list = (f) => Array.from({ length: n() }, f);
+  const poly = () => list(path);
+  const line = () => ({ cls: n(), pts: path() });
+  const farLand = list(poly), parks = list(poly), roads = list(line), rails = list(line);
+  const farBuildings = list(() => {
+    const h = s[i++] * 0.4, a = n(), b = n();
+    return { lo: 0, hi: h, apex: 0, r: a >> 8, g: a & 255, b: b >> 8, style: b & 255, ring: path() };
+  });
+  if (i !== u.length) throw new Error(`far.json: read ${i} of ${u.length} words`);
+  return { farLand, parks, roads, rails, farBuildings };
+}
+
+/** Whole-city coarse layer in 8 km chunks. home: the tile of each vertex's building (it hides while that tile is loaded). */
+export function farJob(data) {
+  const chunks = new Map();
+  const at = (ring) => {
+    const [x, z] = centre(ring);
+    const cx = Math.floor(x / 8192), cz = Math.floor(z / 8192), key = `${cx}_${cz}`;
+    let c = chunks.get(key);
+    if (!c) chunks.set(key, c = { ox: cx * 8192, oz: cz * 8192, farLand: [], parks: [], roads: [], rails: [], farBuildings: [] });
+    return c;
+  };
+  for (const p of data.farLand) at(p[0]).farLand.push(p);
+  for (const p of data.parks || []) at(p[0]).parks.push(p);
+  for (const l of data.roads || []) at(l.pts).roads.push(l);
+  for (const l of data.rails || []) at(l.pts).rails.push(l);
+  for (const b of data.farBuildings) at(b.ring).farBuildings.push(b);
+  return [...chunks.values()].map((c) => ({ ox: c.ox, oz: c.oz, mesh: meshFar(c, c.ox, c.oz) }));
+}

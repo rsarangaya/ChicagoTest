@@ -11,6 +11,7 @@ from common import *
 import roads, downtown, region, far
 
 OUT = "public/city"
+NEXT = None   # --next DIR: the Phase 4c build (all CTA lines), written to DIR/city and DIR/src/cta.js instead of into the tree
 
 def boundary(D):
     for r in rows(table(f"{D}/d_division.parquet")):
@@ -57,11 +58,18 @@ def shared(D, C, todo):
     print("graph", len(nodes), "nodes", len(edges), "edges; largest component", comp[0], f"({100 * comp[0] / len(nodes):.1f} %)", round(time.time() - t0), "s", flush=True)
     L = downtown.build(D)
     lp = L["loop"]
+    X = None
+    if NEXT:
+        import cta_city
+        X = cta_city.build(D, segs, L, f"{NEXT}/src/cta.js")
+        L = dict(L, boxes=L["boxes"] + X["boxes"], stairs=shapely.union(L["stairs"], X["stairs"]))
     BOX = box(*DT)
     buildings = rows(table(f"{D}/d_building.parquet", DT, ["class", "geometry", "bbox"], pc.field("class").isin(["shelter", "train_station", "roof"])))
     canopy = downtown.canopies(buildings, shapely.union_all([p for p in elev if p.intersects(BOX)]))
     # the L deck and its columns, once, so they are the same whichever region draws them
-    deck = polys(union([p.buffer(2.3, cap_style="flat") for p in elev]).simplify(0.4)) if elev else []
+    # with 4c the structure outside today's box comes from cta_city, at its real height
+    low = [q for p in elev for q in lines(p.intersection(BOX))] if X else elev
+    deck = polys(union([p.buffer(2.3, cap_style="flat") for p in low]).simplify(0.4)) if low else []
     nodept = STRtree([Point(x / 10, z / 10) for x, z, _ in nodes])
     columns = []
     for p in deck:
@@ -70,11 +78,13 @@ def shared(D, C, todo):
                 q = ring.interpolate(i * 15 + 7)
                 if len(nodept.query(q.buffer(10), predicate="intersects")) or L["stairs"].distance(q) < 0.8: continue
                 columns.append((q.x, q.y))
-    trim = shapely.union(L["trim"], union([p.buffer(1.7) for p in elev if not p.within(BOX)]))
+    trim = shapely.union(L["trim"], union(X["trim"] if X else [p.buffer(1.7) for p in elev if not p.within(BOX)]))
+    trim_low = union(X["trim_low"]) if X else Polygon()
     lc = (np.mean([p[0] for p in lp]), np.mean([p[1] for p in lp]))
     by = collections.defaultdict(list)
     for e in edges: by[roads.mid_region(e[5])].append(e)
     parts = [(t, t.bounds) for t in polys(trim)]
+    low_parts = polys(trim_low)
     def near(items, a): return [g for g in items if g.intersects(a)]
     tree_e, tree_g = STRtree(elev), STRtree(grade)
     deck_t = STRtree(deck)
@@ -88,6 +98,7 @@ def shared(D, C, todo):
                  grade=[grade[i] for i in tree_g.query(A)],
                  elev=[q.simplify(0.2) for i in tree_e.query(R) for q in lines(elev[i].intersection(R)) if q.length > 0.3],
                  downtown=L, trim=shapely.MultiPolygon([t for t, _ in parts if t.intersects(A)]), canopy=canopy,
+                 trim_low=shapely.MultiPolygon([t for t in low_parts if t.intersects(A)]),
                  loop=lp if (int(lc[0] // REGION), int(lc[1] // REGION)) == k else [])
         pickle.dump(G, open(f"{C}/r_{k[0]}_{k[1]}.pkl", "wb"))
     pickle.dump(dict(nodes=nodes, edges=edges, elev=elev, grade=grade), open(f"{C}/graph.pkl", "wb"))
@@ -120,6 +131,13 @@ def main():
         i = a.index("--only"); only.append(tuple(map(int, a[i + 1].split(",")))); del a[i:i + 2]
     force = "--force" in a
     a = [x for x in a if x != "--force"]
+    global OUT, NEXT
+    if "--next" in a:
+        i = a.index("--next"); NEXT = a[i + 1]; del a[i:i + 2]
+        OUT = f"{NEXT}/city"
+        os.makedirs(f"{NEXT}/src", exist_ok=True)
+        import cta
+        cta.OUT_JS = f"{NEXT}/src/cta.js"
     D = a[0]; C = a[1] if len(a) > 1 else f"{D}/cache"
     if force: shutil.rmtree(C, ignore_errors=True)
     os.makedirs(C, exist_ok=True); os.makedirs(OUT, exist_ok=True)

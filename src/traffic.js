@@ -27,6 +27,26 @@ export function addInteract(game, fn) {
   game.interact = player => !!fn(player) || !!prev?.(player);
 }
 
+/**
+ * LIFE work too big for one frame (graph repairs, route finding, searches for a spot): generators run in order,
+ * a slice of `budget` ms per frame. Whatever they hold must stay safe to read while they wait.
+ */
+export class Jobs {
+  constructor(budget = 0.8) { this.budget = budget; this.list = []; }
+  add(job) { this.list.push(job); return job; }
+  get idle() { return !this.list.length; }
+  run(ms = this.budget) {
+    const end = performance.now() + ms;
+    while (this.list.length) {
+      let done = true;
+      try { done = this.list[0].next().done; } catch (err) { console.error('job failed', err); }
+      if (done) this.list.shift();
+      if (performance.now() >= end) return;
+    }
+  }
+  flush() { this.run(Infinity); }
+}
+
 /** Fixed-size spatial hash rebuilt each frame. */
 export class Hash {
   constructor(cell, max) { this.cell = cell; this.head = new Int32Array(4096).fill(-1); this.next = new Int32Array(max); this.used = new Int32Array(max); this.n = 0; }
@@ -67,6 +87,8 @@ export class Traffic {
     this.game = game;
     const g = this.graph = game.city.graph;
     this.paths = new Map();
+    this.jobs = game.jobs ??= new Jobs();
+    this.E = [];                     // edge objects taken in, by id: an id is only trusted while the graph holds the same object
     this._pt = { x: 0, z: 0, tx: 1, tz: 0 };
     this._pt2 = { x: 0, z: 0, tx: 1, tz: 0 };
     this._v = new Vector3(); this._push = new Vector3();
@@ -83,13 +105,13 @@ export class Traffic {
     this.good = new Uint8Array(1 << 15);
     this.cells = new Map();          // 128 m cell -> { list: edge ids, supply }
     this.edgeCell = new Map();       // edge id -> [cell key, supply]
+    this.filling = 0;                // tries left to fill the streets at once (start, teleport)
     this.nodeAt = new Map();         // position -> node id, so stored routes can be found again
     this.incident = Array.from({ length: cap }, () => []); // node -> edges (graph.out lists only the ways out)
     this.marks = new Map();          // 64 m cell -> painted crossings (from the loaded full-detail tiles)
     this.tileMarks = new Map();
     this.lines = new Map();          // directed edge -> painted stop line
     this.depth = new Map();
-    this.dirty = new Set();          // nodes whose edges changed
     this.version = 0;
     this.target = CARS;
     this._seen = new Int32Array(16);
@@ -111,6 +133,7 @@ export class Traffic {
     this.buses.attach(this.cars, CARS);
     game.city.on('region', ev => this._region(ev));
     game.city.on('tile', ev => this._tile(ev));
+    this.jobs.flush(); // what is loaded at start is taken in at once
   }
 
   rand() { this._rand = (this._rand * 16807) % 2147483647; return (this._rand - 1) / 2147483646; }
@@ -128,50 +151,88 @@ export class Traffic {
   }
 
   // ---------- graph ----------
+  /** Edge i has been taken in and is still the same road. */
+  known(i) { const e = this.E[i]; return !!e && e === this.graph.edges[i]; }
+
+  // The event itself only drops what would be dangerous to keep; the rest is queued. The arrays are copied now
+  // because the graph forgets removed edges and nodes as soon as we return.
   _region(ev) {
-    const g = this.graph;
-    this._flush(); // repairs owed from an earlier removal
-    if (ev.type === 'add') {
-      for (const n of ev.nodes) { this.nodeAt.set(nodeKey(g.nx[n], g.nz[n]), n); this.nodeCount[n] = 0; }
-      for (const i of ev.edges) {
-        const e = g.edges[i];
-        if (!e) continue;
-        this._forget(i);
-        this.dirty.add(e.a); this.dirty.add(e.b);
-        this.incident[e.a].push(i); this.incident[e.b].push(i);
-        if (e.len >= 14) {
-          const p = e.pts, m = (p.length >> 2) << 1, k = cellKey(p[m], p[m + 1]);
-          let cell = this.cells.get(k);
-          if (!cell) this.cells.set(k, cell = { list: [], supply: 0 });
-          const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) * 2) * BUSY[e.cls] / 100;
-          cell.list.push(i); cell.supply += supply;
-          this.edgeCell.set(i, [k, supply]);
-        }
+    const g = this.graph, edges = new Int32Array(ev.edges), nodes = new Int32Array(ev.nodes);
+    const objects = new Array(edges.length);
+    for (let i = 0; i < edges.length; i++) objects[i] = g.edges[edges[i]];
+    if (ev.type === 'add') { this.jobs.add(this._addJob(edges, objects, nodes)); return; }
+    const gone = new Set(edges), freed = new Set(nodes);
+    const keys = new Float64Array(nodes.length);
+    for (let i = 0; i < nodes.length; i++) keys[i] = nodeKey(g.nx[nodes[i]], g.nz[nodes[i]]);
+    this.buses.drop(gone);
+    for (let i = 0; i < CARS; i++) {
+      const c = this.cars[i];
+      if (c.active && (gone.has(c.d >> 1) || (c.next >= 0 && gone.has(c.next >> 1)) || (c.hold >= 0 && freed.has(c.hold)))) this.free(c, i);
+    }
+    this.jobs.add(this._removeJob(edges, objects, nodes, keys));
+  }
+
+  *_addJob(edges, objects, nodes) {
+    const g = this.graph, dirty = new Set();
+    let k = 0;
+    for (const n of nodes) {
+      const at = nodeKey(g.nx[n], g.nz[n]);
+      if (this.nodeAt.get(at) !== n) this.nodeCount[n] = 0; // a new node; one already in use keeps its count
+      if (g.out[n].length) this.nodeAt.set(at, n);
+      if ((++k & 127) === 0) yield;
+    }
+    for (let j = 0; j < edges.length; j++) {
+      const i = edges[j], e = objects[j];
+      if (!e || g.edges[i] !== e) continue; // gone again already
+      this._forget(i);
+      this.E[i] = e;
+      this.good[i * 2] = this.good[i * 2 + 1] = 0;
+      dirty.add(e.a); dirty.add(e.b);
+      this.nodeAt.set(nodeKey(g.nx[e.a], g.nz[e.a]), e.a); this.nodeAt.set(nodeKey(g.nx[e.b], g.nz[e.b]), e.b);
+      this.incident[e.a].push(i); this.incident[e.b].push(i);
+      if (e.len >= 14) {
+        const p = e.pts, m = (p.length >> 2) << 1, key = cellKey(p[m], p[m + 1]);
+        let cell = this.cells.get(key);
+        if (!cell) this.cells.set(key, cell = { list: [], supply: 0 });
+        const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) * 2) * BUSY[e.cls] / 100;
+        cell.list.push(i); cell.supply += supply;
+        this.edgeCell.set(i, [key, supply]);
       }
-      this._flush();
-    } else {
-      const gone = new Set(ev.edges), freed = new Set(ev.nodes);
-      this.buses.drop(gone);
-      for (let i = 0; i < CARS; i++) {
-        const c = this.cars[i];
-        if (c.active && (gone.has(c.d >> 1) || (c.next >= 0 && gone.has(c.next >> 1)) || (c.hold >= 0 && freed.has(c.hold)))) this.free(c, i);
+      if ((j & 31) === 31) yield;
+    }
+    yield* this._repair(dirty);
+    this.version++;
+  }
+
+  *_removeJob(edges, objects, nodes, keys) {
+    const dirty = new Set();
+    for (let j = 0; j < edges.length; j++) {
+      const i = edges[j], e = objects[j];
+      if (!e || this.E[i] !== e) continue; // never taken in
+      this._forget(i);
+      this.E[i] = null;
+      this.good[i * 2] = this.good[i * 2 + 1] = 0;
+      for (const n of [e.a, e.b]) {
+        dirty.add(n);
+        const list = this.incident[n], k = list.indexOf(i);
+        if (k >= 0) list.splice(k, 1);
       }
-      for (const i of ev.edges) {
-        const e = g.edges[i];
-        if (!e) continue;
-        this._forget(i);
-        this.good[i * 2] = this.good[i * 2 + 1] = 0;
-        this.dirty.add(e.a); this.dirty.add(e.b); // repaired once the graph has dropped them
-        for (const n of [e.a, e.b]) { const list = this.incident[n], k = list.indexOf(i); if (k >= 0) list.splice(k, 1); }
-        const at = this.edgeCell.get(i);
-        if (!at) continue;
+      const at = this.edgeCell.get(i);
+      if (at) {
         const cell = this.cells.get(at[0]);
         cell.list.splice(cell.list.indexOf(i), 1); cell.supply -= at[1];
         if (!cell.list.length) this.cells.delete(at[0]);
         this.edgeCell.delete(i);
       }
-      for (const n of ev.nodes) { this.incident[n].length = 0; this.nodeAt.delete(nodeKey(g.nx[n], g.nz[n])); this.nodeCount[n] = 0; }
+      if ((j & 31) === 31) yield;
     }
+    for (let j = 0; j < nodes.length; j++) {
+      const n = nodes[j];
+      if (this.nodeAt.get(keys[j]) === n) this.nodeAt.delete(keys[j]);
+      this.nodeCount[n] = 0;
+      if ((j & 127) === 127) yield;
+    }
+    yield* this._repair(dirty);
     this.version++;
   }
 
@@ -185,38 +246,47 @@ export class Traffic {
   }
 
   /** Junction trims and dead-end pruning around the nodes that gained or lost edges. */
-  _flush() {
-    if (!this.dirty.size) return;
-    const g = this.graph, good = this.good, back = [], check = [];
-    for (const n of this.dirty) {
+  *_repair(dirty) {
+    const g = this.graph, back = [], check = [];
+    let k = 0;
+    for (const n of dirty) {
       const list = this.incident[n];
-      let w = 0;
-      for (const e of list) w = Math.max(w, g.edges[e].w);
-      this.deg[n] = list.length;
-      this.trim[n] = list.length < 2 ? 0 : list.length === 2 ? 1.5 : w * 0.5 + 2;
-      for (const e of list) { this._forget(e); back.push(e * 2, e * 2 + 1); }
+      let w = 0, count = 0;
+      for (const i of list) if (this.known(i)) { w = Math.max(w, g.edges[i].w); count++; }
+      const trim = count < 2 ? 0 : count === 2 ? 1.5 : w * 0.5 + 2;
+      this.deg[n] = count;
+      this.trim[n] = trim;
+      for (const i of list) { this._forget(i); back.push(i * 2, i * 2 + 1); }
+      if ((++k & 31) === 0) yield;
     }
     // the directed edges that end at node n
-    const into = (n, to) => { for (const e of this.incident[n]) { if (g.edges[e].b === n) to.push(e * 2); if (g.edges[e].a === n) to.push(e * 2 + 1); } };
+    const into = (n, to) => {
+      for (const i of this.incident[n]) {
+        if (!this.known(i)) continue;
+        if (g.edges[i].b === n) to.push(i * 2);
+        if (g.edges[i].a === n) to.push(i * 2 + 1);
+      }
+    };
     // revive everything that may have gained a way out, then prune what still has none
     while (back.length) {
       const d = back.pop();
-      if (good[d] || ((d & 1) && g.edges[d >> 1].oneway)) continue;
-      good[d] = 1; check.push(d);
+      if (this.good[d] || !this.known(d >> 1) || ((d & 1) && g.edges[d >> 1].oneway)) continue;
+      this.good[d] = 1; check.push(d);
       into(this.startNode(d), back);
+      if ((++k & 63) === 0) yield;
     }
-    for (const n of this.dirty) into(n, check);
+    for (const n of dirty) { into(n, check); if ((++k & 63) === 0) yield; }
     while (check.length) {
       const d = check.pop();
-      if (!good[d] || this._leadsOn(d)) continue;
-      good[d] = 0;
+      if ((++k & 63) === 0) yield;
+      if (!this.known(d >> 1) || !this.good[d] || this._leadsOn(d)) continue;
+      this.good[d] = 0;
       into(this.startNode(d), check);
     }
-    this.dirty.clear();
   }
   _leadsOn(d) {
     const n = this.endNode(d), list = this.graph.out[n];
-    for (let i = 0; i < list.length; i++) if (this.good[list[i]] && (list[i] >> 1) !== (d >> 1)) return true;
+    for (let i = 0; i < list.length; i++) if ((list[i] >> 1) !== (d >> 1) && this.good[list[i]] && this.known(list[i] >> 1)) return true;
     return this.deg[n] === 1 && !this.graph.edges[d >> 1].oneway;
   }
 
@@ -253,8 +323,9 @@ export class Traffic {
   path(d, lane) {
     const key = d * 2 + lane; // edge * 4 + direction * 2 + lane
     let r = this.paths.get(key);
-    if (r) return r;
-    const e = this.graph.edges[d >> 1], src = e.pts, n = src.length >> 1, rev = d & 1;
+    const e = this.graph.edges[d >> 1];
+    if (r && r.e === e) return r;
+    const src = e.pts, n = src.length >> 1, rev = d & 1;
     const off = this.laneOffset(d, lane);
     const xy = new Float32Array(n * 2), cum = new Float32Array(n);
     const px = i => src[(rev ? n - 1 - i : i) * 2], pz = i => src[(rev ? n - 1 - i : i) * 2 + 1];
@@ -272,7 +343,7 @@ export class Traffic {
     }
     const len = cum[n - 1] || 0.1;
     r = {
-      xy, cum, len,
+      e, xy, cum, len,
       t0: Math.min(this.trim[this.startNode(d)], len * 0.42),
       t1: Math.min(this.trim[this.endNode(d)], len * 0.42),
     };
@@ -300,7 +371,7 @@ export class Traffic {
       for (let i = 0; i < list.length; i++) {
         const o = list[i];
         const e = g.edges[o >> 1];
-        if ((o & 1) && e.oneway) continue;
+        if (((o & 1) && e.oneway) || e !== this.E[o >> 1]) continue;
         if ((o >> 1) === (d >> 1)) continue;
         fallback = o;
         if (!this.good[o]) continue;
@@ -396,7 +467,7 @@ export class Traffic {
     const cell = this.cells.get(cellKey(rx, rz));
     if (!cell) return false;
     const ei = cell.list[(this.rand() * cell.list.length) | 0], e = this.graph.edges[ei];
-    if (this.rand() * 150 > BUSY[e.cls] * Math.min(e.len, 150)) return false; // busy streets and long blocks first
+    if (!this.known(ei) || this.rand() * 150 > BUSY[e.cls] * Math.min(e.len, 150)) return false; // busy streets and long blocks first
     let d = ei * 2 + (this.rand() < 0.5 ? 1 : 0);
     if (!this.good[d]) d ^= 1;
     if (!this.good[d]) return false;
@@ -430,6 +501,22 @@ export class Traffic {
     return false;
   }
   _ent(id) { return id < this.total ? this.cars[id] : this.statics[id - this.total]; }
+
+  /** Up to `tries` attempts at making up the number of cars; returns how many are still wanted. */
+  _spawn(tries, anywhere) {
+    let live = 0;
+    for (let i = 0; i < CARS; i++) if (this.cars[i].active) live++;
+    const stop = performance.now() + 0.7; // a try that goes a long way round costs far more than most
+    for (let i = 0; i < CARS && tries > 0 && live < this.target && performance.now() < stop; i++) {
+      if (this.cars[i].active) continue;
+      while (tries-- > 0 && performance.now() < stop) if (this.trySpawn(i, this._px, this._pz, this._fx, this._fz, anywhere)) { live++; break; }
+    }
+    return this.target - live;
+  }
+  *_fillJob() {
+    while (this.filling > 0 && this._spawn(16, true) > 0) { this.filling = Math.max(0, this.filling - 16); yield; }
+    this.filling = 0;
+  }
 
   /** How many cars the streets around (x, z) should carry. */
   _density(x, z) {
@@ -765,11 +852,11 @@ export class Traffic {
     if (cam) { cam.getWorldDirection(this._v); const l = Math.hypot(this._v.x, this._v.z) || 1; fx = this._v.x / l; fz = this._v.z / l; }
 
     this._px = px; this._pz = pz; this._fx = fx; this._fz = fz;
-    this._flush();
+    this.jobs.run();
 
     if (!this.last) this.last = new Vector3(px, 0, pz);
     else if (Math.hypot(px - this.last.x, pz - this.last.z) > 120) {
-      this.fill = true;
+      this.fill = true; this.filling = 0;
       for (let i = 0; i < CARS; i++) if (this.cars[i].active) this.free(this.cars[i], i);
     }
     this.last.set(px, 0, pz);
@@ -794,15 +881,12 @@ export class Traffic {
 
     // spawn, as many as the streets here carry
     if (this.fill || this.frame % 20 === 0) this.target = this._density(px, pz);
-    let live = 0;
-    for (let i = 0; i < CARS; i++) if (this.cars[i].active) live++;
-    const all = this.fill && this.target > 0 && ready(game, px, pz);
-    let tries = all ? 6000 : 8;
-    for (let i = 0; i < CARS && tries > 0 && live < this.target; i++) {
-      if (this.cars[i].active) continue;
-      while (tries-- > 0) if (this.trySpawn(i, px, pz, fx, fz, all)) { live++; break; }
+    if (this.fill && this.target > 0 && ready(game, px, pz)) {
+      this.fill = false;
+      this.filling = 6000;
+      this.jobs.add(this._fillJob());
     }
-    if (all) this.fill = false;
+    if (!this.filling) this._spawn(8, false);
 
     for (let i = 0; i < this.total; i++) {
       const c = this.cars[i];
@@ -880,6 +964,9 @@ class Parked {
     this.taken = new Set();            // positions the player drove off from
     this.pos = new Float32Array(PARKED * 4);
     this.paint = new Int32Array(PARKED);
+    this.nextPos = new Float32Array(PARKED * 4);
+    this.nextPaint = new Int32Array(PARKED);
+    this.building = false; this.token = 0;
     this.n = 0; this.x = 1e9; this.z = 1e9; this.version = -1;
     this.car = { x: 0, z: 0, hx: 0, hz: 1, half: 2.25, vx: 0, vz: 0, v: 0, type: 2 };
     this.mesh = instanced(traffic.game.scene, parkedGeometry(), PARKED, new MeshLambertNodeMaterial({ vertexColors: true }));
@@ -890,9 +977,9 @@ class Parked {
   drop(i) { this.slots.delete(i); }
 
   _edge(i) {
-    let a = this.slots.get(i);
-    if (a) return a;
     const T = this.traffic, g = T.graph, e = g.edges[i], col = T.game.col, out = [];
+    let a = this.slots.get(i);
+    if (a && a.e === e) return a;
     if (parking(e)) {
       const p = e.pts, off = e.w / 2 - 1.05;
       const from = T.trim[e.a] + 5, to = e.len - T.trim[e.b] - 5;
@@ -912,36 +999,50 @@ class Parked {
       }
     }
     this.slots.set(i, a = Float32Array.from(out));
+    a.e = e;
     return a;
   }
 
   update(px, pz) {
     const T = this.traffic;
-    if (Math.hypot(px - this.x, pz - this.z) < 25 && T.version === this.version) return;
+    if (this.building || (Math.hypot(px - this.x, pz - this.z) < 25 && T.version === this.version)) return;
     if (!ready(T.game, px, pz)) return;
     this.x = px; this.z = pz; this.version = T.version;
+    this.building = true;
+    T.jobs.add(this._build(px, pz));
+  }
+
+  *_build(px, pz) {
+    const T = this.traffic, token = this.token, pos = this.nextPos, paint = this.nextPaint;
     const cx = Math.floor(px / 128), cz = Math.floor(pz / 128), others = T.game.vehicles?.list ?? [];
-    let n = 0;
+    let n = 0, k = 0;
     // nearest cells first, so the limit is spent close by
     for (let ring = 0; ring <= 2; ring++) for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) {
       if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
-      for (const e of T.cells.get(cellKey((cx + i) * 128, (cz + j) * 128))?.list ?? []) {
+      for (const e of T.cells.get(cellKey((cx + i) * 128, (cz + j) * 128))?.list.slice() ?? []) {
+        if ((++k & 3) === 0) yield;
+        if (!T.known(e)) continue;
         const mx = T.graph.edges[e].pts[0], mz = T.graph.edges[e].pts[1];
         if (!ready(T.game, mx, mz)) continue;
         const a = this._edge(e);
-        for (let k = 0; k < a.length && n < PARKED; k += 5) {
-          const x = a[k], z = a[k + 1];
+        for (let q = 0; q < a.length && n < PARKED; q += 5) {
+          const x = a[q], z = a[q + 1];
           if ((x - px) ** 2 + (z - pz) ** 2 > PARK_R * PARK_R || this.taken.has(nodeKey(x, z))) continue;
           let clash = false;
           for (let v = 0; v < others.length; v++) if ((others[v].pos.x - x) ** 2 + (others[v].pos.z - z) ** 2 < 20) { clash = true; break; }
           if (clash) continue;
-          this.pos[n * 4] = x; this.pos[n * 4 + 1] = z; this.pos[n * 4 + 2] = a[k + 2]; this.pos[n * 4 + 3] = a[k + 3];
-          this.paint[n] = PAINT[a[k + 4]];
-          putMatrix(this.mesh.instanceMatrix.array, n, x, 0, z, a[k + 2] * FORWARD, a[k + 3] * FORWARD);
-          this.mesh.setColorAt(n, this.colour.setHex(PAINT[a[k + 4]]));
-          n++;
+          pos[n * 4] = x; pos[n * 4 + 1] = z; pos[n * 4 + 2] = a[q + 2]; pos[n * 4 + 3] = a[q + 3];
+          paint[n++] = PAINT[a[q + 4]];
         }
       }
+    }
+    yield;
+    this.building = false;
+    if (token !== this.token) { this.version = -1; return; } // a car was driven off meanwhile: again
+    this.nextPos = this.pos; this.pos = pos; this.nextPaint = this.paint; this.paint = paint;
+    for (let i = 0; i < n; i++) {
+      putMatrix(this.mesh.instanceMatrix.array, i, pos[i * 4], 0, pos[i * 4 + 1], pos[i * 4 + 2] * FORWARD, pos[i * 4 + 3] * FORWARD);
+      this.mesh.setColorAt(i, this.colour.setHex(paint[i]));
     }
     this.n = n;
     this.mesh.count = Math.max(1, n);
@@ -971,6 +1072,7 @@ class Parked {
     const res = { x: px, z: pz, yaw: yawOf(this.pos[best * 4 + 2], this.pos[best * 4 + 3]), color: this.paint[best] };
     this.taken.add(nodeKey(px, pz));
     this.version = -1;
+    this.token++;
     this.pos[best * 4] = 1e9;
     this.mesh.instanceMatrix.array.fill(0, best * 16, best * 16 + 16);
     this.mesh.instanceMatrix.needsUpdate = true;

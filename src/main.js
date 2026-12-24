@@ -22,14 +22,7 @@ const fail = (message) => {
   $('loadtext').textContent = String(message).split('\n')[0];
 };
 
-// start the download at once, in parallel with the renderer
-const worker = new Worker(new URL('./city.worker.js', import.meta.url), { type: 'module' });
-const queue = [];
-let receive = (msg) => queue.push(msg);
-worker.onmessage = (e) => receive(e.data);
-worker.onerror = (e) => fail(e.message || 'worker failed');
 const start = view ? { x: view[0] || 0, z: view[2] || 0 } : SPAWN;
-worker.postMessage({ url: new URL('city.json', document.baseURI).href, x: start.x, z: start.z });
 
 // optional modules of the other owners; view mode works without them
 const modules = import.meta.glob(['./input.js', './camera.js', './player.js', './vehicles.js', './traffic.js', './people.js',
@@ -41,68 +34,58 @@ const load = (name) => {
 };
 
 async function main() {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 14000);
+  camera.position.set(start.x, 8, start.z + 20);
+  const farShadow = new FarShadow();
+  const materials = createMaterials(farShadow);
+  const game = {
+    scene, camera, renderer: null, city: null, col: new Collision(), input: null, cam: null, player: null, vehicles: null,
+    traffic: null, people: null, train: null, missions: null, hud: null, audio: null, time: 0, dt: 0, paused: false,
+  };
+  window.__game = game;
+
+  // the map download starts at once, in parallel with the renderer
+  game.city = new City(game, materials, farShadow);
+  game.city.onError = fail;
+  game.city.start(document.baseURI);
+  const spawnFocus = new THREE.Vector3(start.x, 0, start.z);
+  let spawnReady = false;
+  progress(0.1, 'Downloading the map');
+  const ground = game.city.prefetch(start.x, start.z).then(() => { spawnReady = true; });
+  // no frames yet: pump the streamer while the first tiles come in
+  const pump = setInterval(() => {
+    game.city.update(spawnFocus, 30);
+    const n = game.city.stats.loaded;
+    if (n) progress(0.7 + Math.min(n, 4) * 0.04, 'Building the streets');
+  }, 16);
+
   const made = await createRenderer($('game'));
   const { renderer, canvas, backend, gpu } = made;
   timings.renderer = performance.now() - t0;
   renderer.shadowMap.enabled = true;
+  renderer.highPrecision = true; // model-view on the CPU: no jitter tens of kilometres out
+  game.renderer = renderer;
 
   const baseRatio = Math.min(window.devicePixelRatio || 1, 1.5);
   let scale = 1;
   renderer.setPixelRatio(baseRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
 
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 14000);
-  camera.position.set(start.x, 8, start.z + 20);
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  const farShadow = new FarShadow();
-  const materials = createMaterials(farShadow);
   const env = createEnvironment(scene, farShadow);
   const water = new THREE.Mesh(new THREE.PlaneGeometry(36000, 36000).rotateX(-Math.PI / 2), materials.water);
   water.position.y = -5;
   scene.add(water);
 
-  const game = {
-    scene, camera, renderer, city: null, col: new Collision(), input: null, cam: null, player: null, vehicles: null,
-    traffic: null, people: null, train: null, missions: null, hud: null, audio: null, time: 0, dt: 0, paused: false,
-  };
-  game.city = new City(game, materials, farShadow);
-  window.__game = game;
-
-  // ---------- city streaming ----------
-  let tileCount = 0;
-  let ready;
-  const nearReady = new Promise((r) => { ready = r; });
-  receive = (msg) => {
-    if (msg.type === 'progress') {
-      if (!tileCount) progress(0.05 + 0.6 * (msg.total ? Math.min(1, msg.loaded / msg.total) : 0.5), 'Downloading the map');
-    } else if (msg.type === 'meta') {
-      Object.assign(timings, { fetch: msg.timing.fetch, decode: msg.timing.decode, bytes: msg.timing.bytes });
-      game.city.init(msg);
-      progress(0.7, 'Building the streets');
-    } else if (msg.type === 'tile') {
-      game.city.addTile(msg);
-      tileCount++;
-      if (tileCount <= 4) progress(0.7 + tileCount * 0.04, 'Building the streets');
-      if (tileCount === 4) { timings.nearTiles = performance.now() - t0; ready(); }
-    } else if (msg.type === 'far') {
-      game.city.addFar(msg.mesh);
-    } else if (msg.type === 'done') {
-      timings.allTiles = performance.now() - t0;
-      timings.meshing = msg.mesh;
-      farShadow.dirty = true;
-      farShadow.last = -1e9;
-      worker.terminate();
-      ready();
-    } else if (msg.type === 'error') fail(msg.message);
-  };
-  queue.splice(0).forEach(receive);
-  await nearReady;
+  await ground;
+  clearInterval(pump);
+  timings.nearTiles = performance.now() - t0;
 
   const landmarks = await load('landmarks');
   if (landmarks.addLandmarks) {
@@ -208,11 +191,11 @@ async function main() {
   progress(0.9, 'Preparing graphics');
   runSystems(0); // lets the camera rig take its place
   env.setFocus(getFocus());
-  game.city.update();
+  game.city.update(getFocus());
   const tc = performance.now();
   await renderer.compileAsync(scene, camera);
   timings.compileAsync = performance.now() - tc;
-  farShadow.update(renderer, performance.now(), true);
+  farShadow.update(renderer, performance.now(), getFocus(), true);
   timings.farShadow = performance.now() - tc - timings.compileAsync;
   renderer.render(scene, camera);
   timings.compile = performance.now() - tc;
@@ -242,9 +225,13 @@ async function main() {
     }
     if (freeCamera) freeCamera.update(dt);
     uTime.value = game.time;
-    game.city.update();
-    env.setFocus(getFocus());
-    farShadow.update(renderer, now, false);
+    const at = getFocus();
+    game.city.update(at);
+    env.setFocus(at);
+    water.position.x = camera.position.x;
+    water.position.z = camera.position.z;
+    farShadow.update(renderer, now, at, false);
+    if (!timings.allTiles && !game.city.stats.pending && spawnReady) timings.allTiles = performance.now() - t0;
     renderer.render(scene, camera);
     warm(now);
     game.input?.endFrame?.();
@@ -269,7 +256,9 @@ async function main() {
       statsEl.textContent = `${stats.fps.toFixed(0)} fps  ${stats.ms.toFixed(1)} ms (js ${stats.cpuMs.toFixed(1)})\n`
         + `${stats.drawCalls} draw calls  ${(stats.triangles / 1000).toFixed(0)}k triangles\n`
         + `${backend}  scale ${(baseRatio * scale).toFixed(2)}\n${gpu}\n`
-        + `playable ${(timings.playable / 1000).toFixed(2)} s, all tiles ${timings.allTiles ? (timings.allTiles / 1000).toFixed(2) + ' s' : '...'}`;
+        + `playable ${(timings.playable / 1000).toFixed(2)} s\n`
+        + `tiles ${game.city.stats.tiles} (${game.city.stats.full} full), regions ${game.city.stats.regions}, pending ${game.city.stats.pending}, `
+        + `stream worst ${game.city.stats.worstMs.toFixed(1)} ms`;
     }
   });
 }
