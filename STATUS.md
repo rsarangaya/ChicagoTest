@@ -12,8 +12,8 @@ Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 | Streaming, detail rings, neighbourhood look | WORLD | done; parking lots stay plain pavement until the next map data build (with the CTA lines) |
 | Traffic, people, city map with fast travel | LIFE | junction jams fixed (0 of 80 runs); downtown still gridlocks slowly when the player stays put for minutes, being fixed |
 | Movement across regions, vehicles around the city | MOVE | done |
-| Start menu, saves, shortcuts blocked in play | MOVE | done; Ctrl+W in fullscreen needs a hand check in Chrome or Edge |
-| Full test: all tests, drive and fly across the city, load time, then the live page | Opus | waiting for the rows above |
+| Start menu, saves, shortcuts blocked in play | MOVE | done, scales with the screen; Ctrl+W in fullscreen needs a hand check in Chrome or Edge |
+| Full test | Opus | tour of 8 neighbourhoods passed; left: all tests once more after the gridlock fix, then the live page |
 
 ## After that, in the owner's order
 | Piece | Owner | State |
