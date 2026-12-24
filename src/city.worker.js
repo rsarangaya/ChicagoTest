@@ -547,6 +547,53 @@ function pitched(m, col, b, f, hip, rise, shingle) {
   }
 }
 
+// limestone cornice along every wall that faces the street (nx, nz): mitred where two of them meet, and
+// left off where a neighbour stands against the wall. Returns whether any was drawn.
+function cornice(m, b, nx, nz, around) {
+  const r = b.ring, n = r.length / 2, y0 = b.hi - 0.15, y1 = b.hi + 0.55, E = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, ax = r[i * 2], az = r[i * 2 + 1], bx = r[j * 2], bz = r[j * 2 + 1];
+    const l = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / (l || 1), uz = (bz - az) / (l || 1);
+    E.push({ ax, az, bx, bz, l, ux, uz, ox: uz, oz: -ux, front: l > 0.05 && uz * nx - ux * nz > 0.7, on: false });
+  }
+  const free = (e) => [0.15, 0.5, 0.85].every((k) => !around.filled(e.ax + e.ux * e.l * k + e.ox * 0.2, e.az + e.uz * e.l * k + e.oz * 0.2, y0 + 0.01, b));
+  const long = (e) => e.front && e.l > 1;
+  for (let i = 0; i < n; i++) {
+    // short pieces count when they bridge two long ones
+    const e = E[i];
+    e.on = (long(e) || (e.front && e.l > 0.25 && long(E[(i + n - 1) % n]) && long(E[(i + 1) % n]))) && free(e);
+  }
+  if (!E.some((e) => e.on)) for (const e of E) e.on = e.front && e.l > 0.4 && free(e);
+  const c = [196, 188, 172];
+  let drawn = false;
+  for (let i = 0; i < n; i++) {
+    const e = E[i];
+    if (!e.on) continue;
+    drawn = true;
+    const prev = E[(i + n - 1) % n], next = E[(i + 1) % n];
+    // the point d out from the wall at one end of it, and whether another piece carries on there
+    const corner = (o, at, d) => {
+      const x = at ? e.bx : e.ax, z = at ? e.bz : e.az;
+      if (o.on) {
+        const k = d / (1 + e.ox * o.ox + e.oz * o.oz);
+        return [x + (e.ox + o.ox) * k, z + (e.oz + o.oz) * k];
+      }
+      // a small return past a corner that turns away, none into a wall that comes forward
+      const turn = at ? o.ux * e.ox + o.uz * e.oz : -(o.ux * e.ox + o.uz * e.oz);
+      const over = turn < -0.3 ? (at ? 0.08 : -0.08) : 0;
+      return [x + e.ox * d + e.ux * over, z + e.oz * d + e.uz * over];
+    };
+    const A = corner(prev, 0, 0.12), B = corner(next, 1, 0.12), C = corner(next, 1, -0.28), D = corner(prev, 0, -0.28);
+    m.wall(A[0], A[1], B[0], B[1], y0, y1, 0, 0, 0, 0, c[0], c[1], c[2], S.plain);
+    m.wall(C[0], C[1], D[0], D[1], y0, y1, 0, 0, 0, 0, c[0], c[1], c[2], S.plain);
+    if (!next.on) m.wall(B[0], B[1], C[0], C[1], y0, y1, 0, 0, 0, 0, c[0], c[1], c[2], S.plain);
+    if (!prev.on) m.wall(D[0], D[1], A[0], A[1], y0, y1, 0, 0, 0, 0, c[0], c[1], c[2], S.plain);
+    m.tri([A[0], y1, A[1]], [B[0], y1, B[1]], [C[0], y1, C[1]], c[0], c[1], c[2], S.plain);
+    m.tri([A[0], y1, A[1]], [C[0], y1, C[1]], [D[0], y1, D[1]], c[0], c[1], c[2], S.plain);
+  }
+  return drawn;
+}
+
 function house(m, col, b, rnd, simple, city, poles, t) {
   const f = footprint(b.ring), h = b.hi - b.lo;
   // the map's roof: apex > 0 gable, < 0 hip, 0 flat; hi is the eave and |apex| the rise
@@ -599,13 +646,8 @@ function house(m, col, b, rnd, simple, city, poles, t) {
     m.wall(bx, bz, ax, az, 0.15, Math.min(2.4, b.hi - 0.3), 0, 0, 0, 0, 205, 200, 190, S.paint);
     return;
   }
-  if (!pitch && facade(1, 0, width - 0.05) !== null) {
-    // limestone coping, taller across the front
-    for (const [out, y1] of [[0.12, b.hi + 0.55]]) {
-      const front = facade(1, 0, width - 0.05), cx = f.cx + nx * (front + out - 0.2), cz = f.cz + nz * (front + out - 0.2);
-      m.box(cx, cz, b.hi - 0.15, y1, width + 0.08, 0.2, px, pz, 196, 188, 172, S.plain, null, false);
-    }
-  }
+  if (AUDIT.tally) { AUDIT.tally.houses++; if (!pitch) AUDIT.tally.flat++; }
+  if (!pitch && cornice(m, b, nx, nz, around) && AUDIT.tally) AUDIT.tally.coping++;
   // stoop: steps up to the front door, off centre
   let side = (rnd() < 0.5 ? -1 : 1) * Math.max(0, width - 1.3) * 0.7;
   let depth = facade(1, side, 0.8);
@@ -621,10 +663,36 @@ function house(m, col, b, rnd, simple, city, poles, t) {
     AUDIT.list?.push({ type: 'stoop', own: b, x: cx, z: cz, hx: 0.8, hz: 0.22, ux: px, uz: pz, y0: 0, y1: 0.3 * (k + 1) });
     m.box(cx, cz, 0, 0.3 * (k + 1), 0.8, 0.22, px, pz, stoop[0], stoop[1], stoop[2], S.plain, col, false);
   }
-  const [dx0, dz0] = at(0.04, side - 0.55), [dx1, dz1] = at(0.04, side + 0.55);
-  if (door) {
-    m.wall(dx1, dz1, dx0, dz0, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
-    m.wall(dx0, dz0, dx1, dz1, 0.9, 3.0, 0, 0, 0, 0, 70, 46, 34, S.paint);
+  // a door on the wall from (x0, z0) to (x1, z1); without steps it starts at the pavement
+  const doorway = (x0, z0, x1, z1, steps) => {
+    const y0 = steps ? 0.9 : 0.12, y1 = steps ? 3.0 : Math.min(2.3, b.hi - 0.3);
+    m.wall(x1, z1, x0, z0, y0, y1, 0, 0, 0, 0, 70, 46, 34, S.paint);
+    m.wall(x0, z0, x1, z1, y0, y1, 0, 0, 0, 0, 70, 46, 34, S.paint);
+    if (AUDIT.tally) { AUDIT.tally.doors++; if (steps) AUDIT.tally.stoops++; }
+  };
+  if (door) doorway(...at(0.04, side - 0.55), ...at(0.04, side + 0.55), open);
+  else {
+    // a stepped or slanted front: the door goes on the longest free wall that faces the street
+    const r = b.ring, n = r.length / 2;
+    let best = null;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, dx = r[j * 2] - r[i * 2], dz = r[j * 2 + 1] - r[i * 2 + 1], l = Math.hypot(dx, dz);
+      if (l < 0.7) continue;
+      const ox = dz / l, oz = -dx / l, x = r[i * 2] + dx / 2, z = r[i * 2 + 1] + dz / 2, facing = ox * nx + oz * nz;
+      const score = l + (facing > 0.7 ? 1000 : facing > 0.1 ? 500 : 0);
+      if ((!best || score > best.score) && !around.filled(x + ox * 0.2, z + oz * 0.2, 1, b)) best = { x, z, ox, oz, l, score };
+    }
+    if (best) {
+      const { x, z, ox, oz, l } = best, ux = -oz, uz = ox, half = Math.min(0.55, l / 2 - 0.05), step = Math.min(0.8, l / 2);
+      const steps = room(x, z, ox, oz, 1.35, step, 0.5);
+      for (let k = 0; k < (steps ? 3 : 0); k++) {
+        const out = (3 - k) * 0.42 - 0.2, cx = x + ox * out, cz = z + oz * out;
+        AUDIT.list?.push({ type: 'stoop', own: b, x: cx, z: cz, hx: step, hz: 0.22, ux, uz, y0: 0, y1: 0.3 * (k + 1) });
+        m.box(cx, cz, 0, 0.3 * (k + 1), step, 0.22, ux, uz, stoop[0], stoop[1], stoop[2], S.plain, col, false);
+      }
+      const wx0 = x + ox * 0.04, wz0 = z + oz * 0.04;
+      doorway(wx0 - ux * half, wz0 - uz * half, wx0 + ux * half, wz0 + uz * half, steps);
+    }
   }
   if (h < 6.6 && rnd() < 0.5) {
     // bungalow porch roof on two posts
@@ -731,7 +799,7 @@ function pieces(line, max, fn) {
 
 const NO_COL = { wall() {}, tri() {} };
 /** tools/audit_city.mjs sets .list to collect what the worker itself adds around buildings. */
-export const AUDIT = { list: null };
+export const AUDIT = { list: null, tally: null };
 // the same building looks the same wherever and whenever it is meshed
 const seedOf = (b) => Math.imul(Math.round(b.ring[0] * 10), 73856093) ^ Math.imul(Math.round(b.ring[1] * 10), 19349663) ^ Math.round(b.hi * 10);
 
