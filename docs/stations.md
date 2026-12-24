@@ -88,3 +88,16 @@ apart from the corners written below they are **unconfirmed**, and may not match
 - Houses are smaller where buildings crowd them; the Chicago Ave 1900 house and one other planned house
   found no room, and the Roosevelt headhouse and State/Van Buren exit house are not modelled.
 - Ornament (cartouches, lattice, railing patterns) is much simplified.
+
+## Stations outside downtown, by type (checked December 2026, chicago-l.org)
+- Jarvis to Thorndale: the 1921 "gullwing" canopy, rehabilitated 2012: centre steel columns, roof rising to both
+  edges, precast concrete deck, free-standing light standards beyond it (Howard/thorndale, argyle, morse).
+- Brown Line rebuilt 2006-09: old canopies re-erected mid-platform, timber decks (Ravenswood/paulina, southport).
+- Damen (Blue): tan steel girders, white board railing, gooseneck lamps, dark red brick house (Ohare/damen-milwaukee).
+- Morgan (2012): translucent green-tinted polycarbonate canopies, perforated steel, glass towers (Lake/morgan-lake51).
+- Cermak-McCormick Place (2015): barrel-vaulted metal canopy over the middle, plain cantilever canopies at the
+  ends, silver structure on concrete piers (SouthElevated/cermak-mccormickplace21, 24, 26).
+- **Unconfirmed**: the canopies of the 2025 rebuilds (Lawrence, Argyle, Berwyn, Bryn Mawr), of the South Side Green
+  Line stations other than 35th and Garfield, and house colours not named above.
+- Still unlike the real stations (needs tools/stations.py): side platforms stand where Belmont and Fullerton have
+  two wide islands; most platforms are one length (130 m) and narrow; no piers or concrete columns of the real shapes.

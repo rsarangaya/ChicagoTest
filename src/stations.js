@@ -534,7 +534,10 @@ function northside(m, f, pl) {
     });
     sheet(m, f, -f.c, f.c, [[edge, 11.52], [edge, 11.3]], steel);
   }
-  bays(f, f.c, 7, (a) => stick(m, f, [a, mid, FLOOR], [a, mid, 10.6], 0.11, steel));
+  bays(f, f.c, 7, (a) => {
+    stick(m, f, [a, mid, FLOOR], [a, mid, 10.6], 0.11, steel);
+    if (!pl.island) stick(m, f, [a, f.o1 - 0.1, FLOOR], [a, f.o1 - 0.1, 11.3], 0.09, steel);
+  });
   screens(m, f, pl, steel);
 }
 // Garfield (Green): the flights are roofed over, white sloping canopies on thin frames
@@ -609,6 +612,7 @@ const SPECIAL = {
   ...Object.fromEntries(['Southport', 'Paulina', 'Addison', 'Irving Park', 'Montrose', 'Damen', 'Western', 'Armitage', 'Diversey', 'Wellington'].map((n) => [`${n}/Brown`, ravenswood])),
   ...Object.fromEntries(['Indiana', '43rd', '47th', '51st', 'King Drive', 'Cottage Grove', 'Halsted', 'Ashland/63rd'].map((n) => [`${n}/Green`,
     (m, f, pl) => { southside(m, f, 0xd4d8d4, 0x6a7478); screens(m, f, pl, 0x6a7478); }])),
+  'Damen/Blue': damen, 'Cermak-McCormick Place/Green': cermak, 'Morgan/Green': morgan,
   'Ashland/Green': (m, f, pl, i) => victorian(m, f, pl, 0x5e7a60, 0xeae6d8, 0x6a7468, i === 0),
   'Conservatory-Central Park Drive/Green': (m, f, pl, i) => conservatory(m, f, pl, i),
   'Howard/Red': (m, f, pl) => howard(m, f, pl),
@@ -703,6 +707,12 @@ const HOUSES = {
   '35th-Bronzeville-IIT': { frame: 0xaab2b6, glass: 0x6c8c98, fascia: 0x5c4636, over: 0.4 },
   'Garfield': { frame: 0xe6e8e6, glass: 0x7b9aa6, fascia: 0xe6e8e6, over: 0.6, full: true },
   'Belmont': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
+  'Cermak-McCormick Place': { skin: 0xc2c8cc, frame: 0xeef0f2, glass: 0x7fa4b4, fascia: 0xd8dde0, over: 0.9, full: true },
+  'Morgan': { skin: 0x7a848a, frame: 0xd8dde0, glass: 0x8fbcc0, fascia: 0xd8dde0, over: 0.6, full: true },
+  'Kimball': { skin: 0xbab2a2, frame: 0x8a9092, glass: 0x5c7884, fascia: 0xd8d4c8, over: 1.4, full: true },
+  'Addison/Red': { skin: 0x8a4c38, frame: 0xe8e4da, glass: 0x40525a, fascia: 0xd8d0bc, over: 0.3 },
+  'Damen/Blue': { skin: 0x84392c, frame: 0xd8cdb4, glass: 0x31444c, fascia: 0xd8cdb4, over: 0.35, arches: true },
+  'Western/Blue': { skin: 0xe6e2d4, frame: 0x33463c, glass: 0x40585c, fascia: 0xd8d2c0, over: 0.3 },
   ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, { skin: 0xc0a67a, frame: 0xece4d0, glass: 0x40525a, fascia: 0xece4d0, over: 0.3 }])),
   ...Object.fromEntries(['Lawrence', 'Argyle', 'Berwyn', 'Bryn Mawr'].map((n) => [`${n}/Red`, { skin: 0xdcdcd6, frame: 0xf2f4f4, glass: 0x7da4b2, fascia: 0xf2f4f4, over: 0.9, full: true }])),
   'Fullerton': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
@@ -809,6 +819,49 @@ function ravenswood(m, f, pl) {
     stick(m, f, [a, o, 9.95], [b, o, 9.95], 0.05, 0x9aa2a8);
   });
 }
+// Damen (Blue, 1895, renovated 2014): dark old canopy, white board railing, gooseneck lamps
+function damen(m, f, pl) {
+  gable(m, f, { roof: 0x55504a, rib: 0x4c4742, trim: 0xc8c2b4, under: 0x6a5a48, rise: 0.8, lattice: true });
+  const o = f.o1 - 0.05;
+  for (const [a0, a1] of pl.rails) for (const y of [8.0, 8.35]) sheet(m, f, a0, a1, [[o, y - 0.08], [o, y + 0.08]], 0xe8e6de, 4);
+  for (let a = f.c + 2; a < f.half - 1; a += 7) for (const e of [-1, 1]) {
+    stick(m, f, [e * a, o, FLOOR], [e * a, o, 10.3], 0.05, 0xd8d8d0);
+    stick(m, f, [e * a, o, 10.3], [e * a, o - 0.3, 10.55], 0.035, 0xd8d8d0);
+    stick(m, f, [e * a, o - 0.3, 10.55], [e * a, o - 0.6, 10.3], 0.035, 0xd8d8d0);
+    m.beam(f.P(e * a, o - 0.6, 10.08), f.P(e * a, o - 0.6, 10.3), 0.24, 0xe8e6da, 0.08, 6);
+  }
+}
+// Cermak-McCormick Place (2015): a ribbed metal and translucent barrel vault over both platforms and the tracks in
+// the middle of the station; each platform draws its half. Plain cantilever canopies beyond it.
+function cermak(m, f, pl) {
+  const far = -f.mid, out = f.o1 + 0.5, mid = Math.min(f.c, f.half * 0.55);
+  const profile = Array.from({ length: 9 }, (_, i) => { const t = i / 8 * Math.PI / 2; return [far + (out - far) * Math.sin(t), 8.6 + 6 * Math.cos(t)]; });
+  sheet(m, f, -mid, mid, profile, (i, k) => k === 4 || k === 5 ? 0xa9c4cc : i % 2 ? 0xc8ccce : 0xbcc0c4, 2.2);
+  bays(f, mid, 4.4, (a) => {
+    for (let k = 0; k + 1 < profile.length; k++) stick(m, f, [a, ...profile[k]], [a, ...profile[k + 1]], 0.09, 0xe8ecee, 3);
+    stick(m, f, [a, out, FLOOR], [a, out, 8.6], 0.09, 0xd8dcde);
+  });
+  for (const e of [-1, 1]) if (f.c > mid + 2) {
+    const [a0, a1] = [e * mid, e * f.c].sort((x, y) => x - y);
+    sheet(m, f, a0, a1, [[IN + 0.3, 11.3], [f.o1, 11.0]], 0xc6cacc, 4);
+    bays(f, Math.abs(a1 - a0) / 2, 5, (a) => stick(m, f, [a + (a0 + a1) / 2, f.o1 - 0.1, FLOOR], [a + (a0 + a1) / 2, f.o1 - 0.1, 11.0], 0.09, 0xd8dcde));
+  }
+}
+// Morgan (2012): green-tinted polycarbonate roofs rising from a perforated steel back wall on raked steel posts
+function morgan(m, f, pl) {
+  const steel = 0xc8ced0, back = f.o1 - 0.08;
+  sheet(m, f, -f.c, f.c, [[back, 10.7], [IN + 0.3, 11.6]], (i) => i % 2 ? 0x9cc4b4 : 0xaed2c2, 2.4);
+  bays(f, f.c, 4.8, (a) => {
+    stick(m, f, [a, back, FLOOR], [a, back, 10.75], 0.09, steel);
+    stick(m, f, [a, back, 10.7], [a, IN + 0.3, 11.58], 0.08, steel);
+    stick(m, f, [a, back, 9.4], [a, f.oc, 11.12], 0.05, steel);
+  });
+  steps(-f.c, f.c, 2.4, (s, t) => {
+    if (pl.taken.some(([u, v]) => t > u && s < v)) return;
+    flip(m, f, [[s + 0.06, back, 7.75], [t - 0.06, back, 7.75], [t - 0.06, back, 10.1], [s + 0.06, back, 10.1]], 0x8a9296);
+  });
+}
+
 // What carries an elevated platform, seen from the street: the girder along its outer edge, over the face of the deck.
 // 'lattice' is the open riveted truss of the old lines, 'plate' the solid girder of rebuilt stations. Above 6.5 m,
 // clear of traffic; left out where stairs or houses take the edge. In the plate kind the upright strips are stiffeners.
