@@ -189,7 +189,8 @@ export class Menu {
   }
 
   _items() {
-    return [...this.overlay.querySelectorAll('button:not([disabled]), input')];
+    // the graphics tip is hidden on most pages, and a hidden button cannot take the focus
+    return [...this.overlay.querySelectorAll('button:not([disabled]), input')].filter((e) => e.getClientRects().length);
   }
 
   _button(label, fn, props) {
