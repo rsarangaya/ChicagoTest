@@ -13,7 +13,7 @@ Ctrl+W in fullscreen still needs a hand check in Chrome or Edge.
 ## Now: clipping check (owner's request)
 | Piece | Owner | State |
 |---|---|---|
-| Camera, player, vehicles, parked cars at junction mouths | MOVE | done; fixing the helicopter against pitched roofs |
+| Camera, player, vehicles, parked cars at junction mouths | MOVE | done; rotor edges can still graze pitched roofs (19 of 135 samples, max 0.39 m) |
 | Static city: props in buildings or roads, flickering surfaces, collision matches what is drawn | WORLD | started |
 | People, traffic, buses, trains | LIFE | done: overlapping people 2,882 -> 4, cars in vehicles 109 -> 8 in the same samples |
 
