@@ -1,5 +1,6 @@
 // Headless checks for the LIFE systems on the real map: node tools/test_life.mjs
 // The world is streamed with the game's own graph stitching (City) and tile jobs (regions.js).
+import { execFile } from 'node:child_process';
 import { Npc } from '../src/npc.js';
 import fs from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -118,9 +119,56 @@ export function makeGame(world = downtown) {
 }
 
 // ---------------------------------------------------------------- traffic
+const SEED = process.env.TRAFFIC_SEED === undefined ? null : +process.env.TRAFFIC_SEED;
+/**
+ * A repeatable stand-in for the machine's speed: every look at the clock moves it on by the step drawn for that frame, so a
+ * frame gets through anything from all of its queued work down to a single step of it.
+ */
+function schedule(seed, tr) {
+  let r = (seed * 2654435761 + 977) % 2147483647 || 1, t = 0, step = 0, left = 0;
+  const rand = () => (r = r * 48271 % 2147483647) / 2147483647;
+  clock.now = () => (t += step);
+  tr._rand = 1 + Math.floor(rand() * 2147483000);
+  const STEPS = [0.001, 0.02, 0.1, 0.3, 0.75, 2]; // from a fast machine to one that only ever starts a job
+  return { frame() { if (left-- <= 0) { step = STEPS[(rand() * STEPS.length) | 0]; left = (rand() * 90) | 0; } } };
+}
+
+/** Pairs of bodies inside one another where the camera can see them. Each pair of cars is counted once. */
+function passing(tr, game, seen) {
+  const cam = game.camera, look = cam.getWorldDirection(new Vector3()), live = [];
+  for (let i = 0; i < tr.total; i++) {
+    const c = tr.cars[i];
+    if (!c.active || c.knocked) continue;
+    const dx = c.x - cam.position.x, dz = c.z - cam.position.z, d = Math.hypot(dx, dz);
+    if (d < 150 && dx * look.x + dz * look.z > 0.5 * d * Math.hypot(look.x, look.z)) live.push([c, i]);
+  }
+  let n = 0;
+  for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+    const [p, i] = live[a], [q, j] = live[b];
+    if (Math.abs(p.x - q.x) > 14 || Math.abs(p.z - q.z) > 14 || !inside(p, q)) continue;
+    const k = `${i}:${j}`;
+    if (seen.has(k)) continue;
+    seen.add(k); n++;
+  }
+  return n;
+}
+/** The two bodies (1.8 m wide) overlap by more than a mirror's width. */
+function inside(a, b) {
+  const la = a.half - 0.9, lb = b.half - 0.9;
+  for (let s = -la; s <= la + 1e-6; s += la / 2) {
+    const x = a.x + a.hx * s - b.x, z = a.z + a.hz * s - b.z;
+    const t = Math.max(-lb, Math.min(lb, x * b.hx + z * b.hz));
+    if (Math.hypot(x - b.hx * t, z - b.hz * t) < 1.5) return true;
+  }
+  return false;
+}
+
 function traffic() {
   console.log('--- traffic, 5 minutes ---');
   const game = makeGame(), tr = new Traffic(game), dt = 1 / 30, G = game.city.graph, paint = crossings();
+  const slicing = SEED === null ? null : schedule(SEED, tr);
+  let through = 0;
+  const throughAt = new Set();
   let inBox = 0, ran = 0, atLine = 0, onPaint = 0, rest = 0;
   const spots = [[120, 60], [-450, 600], [-200, 1100]];
   game.player.pos.y = 30; // out of the road, so nothing waits for the player
@@ -131,8 +179,10 @@ function traffic() {
   for (let f = 0; f < frames; f++) {
     if (f % (100 * 30) === 0) { const s = spots[(f / 3000) | 0]; game.player.pos.set(s[0], 30, s[1]); game.camera.position.set(s[0], 40, s[1] + 20); game.camera.lookAt(s[0], 0, s[1] - 50); game.camera.updateMatrixWorld(); }
     game.time += dt;
+    slicing?.frame();
     const t0 = performance.now();
     tr.update(dt);
+    if (f % 6 === 0 && f > 90) through += passing(tr, game, throughAt);
     const el = performance.now() - t0;
     // stopping at signals: never past the painted line, never on an edge inside a junction
     if (f % 15 === 0) for (const c of tr.cars) {
@@ -180,6 +230,8 @@ function traffic() {
   const active = tr.cars.slice(0, CARS).filter(c => c.active).length;
   times.sort((a, b) => a - b);
   check(bad === 0, 'no NaN');
+  check(through === 0, 'no car passes through another in view', `${through}${through ? ' at ' + [...throughAt].slice(0, 6) : ''}`);
+  if (slicing) console.log('SEEDED ' + JSON.stringify({ seed: SEED, onPaint, rest, through, at: [...throughAt].slice(0, 6), flows: +(speedSum / speedN).toFixed(2) }));
   check(onPaint / rest < 0.005, 'junctions and crosswalks are kept clear', `${onPaint} of ${rest} standing (3 s+) samples inside`);
   check(atLine > 100 && ran / atLine < 0.02, 'cars stop at the painted line', `${ran} of ${atLine} waiting samples over it`);
   check(inBox < atLine * 0.02, 'no stopping inside a junction', `${inBox} samples`);
@@ -191,7 +243,9 @@ function traffic() {
   check(mean < 1.5, 'update time', `mean ${mean.toFixed(2)} ms, p99 ${times[(times.length * 0.99) | 0].toFixed(2)} ms, max ${worst.toFixed(1)} ms`);
 
   // a player standing in the road is stopped for, not run over
-  const c = tr.cars.find(c => c.active && Math.hypot(c.x - game.player.pos.x, c.z - game.player.pos.z) < 80 && c.v > 5 && c.type === 0 && !c.conn && tr.path(c.d, c.lane).len - c.s > 40);
+  // one with open road ahead, so that the player is what it stops for and not a queue
+  const clear = c => [6, 12, 18, 24, 30].every(k => { const q = tr.ahead(c, k, { x: 0, z: 0 }); return tr.cars.every(o => o === c || !o.active || Math.hypot(o.x - q.x, o.z - q.z) > 6); });
+  const c = tr.cars.find(c => c.active && Math.hypot(c.x - game.player.pos.x, c.z - game.player.pos.z) < 80 && c.v > 5 && c.type === 0 && !c.conn && tr.path(c.d, c.lane).len - c.s > 40 && clear(c));
   if (c) {
     const q = tr.ahead(c, 25, { x: 0, z: 0 });
     game.player.pos.set(q.x, 0.12, q.z);
@@ -202,6 +256,26 @@ function traffic() {
   const near = tr.cars.find(c => c.active && c.type === 0);
   const got = tr.takeNearest({ x: near.x, y: 0, z: near.z }, 4);
   check(got && Number.isFinite(got.yaw), 'takeNearest');
+}
+
+/**
+ * The same five minutes of traffic on a stand-in for a fast, slow and starved machine, different for every seed: the order
+ * cars and queued work happen to fall in decides where junctions are tested. Each seed is its own process, two at a time.
+ * TRAFFIC_SEED=n runs one of them by itself.
+ */
+async function seeded(seeds = 20) {
+  console.log(`--- traffic under ${seeds} seeded slicing schedules ---`);
+  const run = seed => new Promise(done => execFile(process.execPath, [fileURLToPath(import.meta.url)],
+    { env: { ...process.env, TRAFFIC_SEED: String(seed) }, maxBuffer: 1 << 22 }, (err, out) => done({ seed, ok: !err, out })));
+  const results = [];
+  let next = 1;
+  await Promise.all([0, 1].map(async () => { while (next <= seeds) results.push(await run(next++)); }));
+  results.sort((a, b) => a.seed - b.seed);
+  const read = r => { const l = r.out.split('\n').find(l => l.startsWith('SEEDED ')); return l ? JSON.parse(l.slice(7)) : null; };
+  for (const r of results) if (!r.ok || !read(r)) console.log(`     seed ${r.seed}: ` + (r.out.split('\n').filter(l => l.startsWith('FAIL')).join('; ') || 'did not finish'));
+  const got = results.map(read).filter(Boolean);
+  const share = got.map(g => g.onPaint / g.rest), worst = Math.max(...share);
+  check(results.every(r => r.ok) && got.length === seeds, 'every seeded run passes the traffic checks', `${results.filter(r => r.ok).length}/${seeds}; kept clear: worst ${(worst * 100).toFixed(2)}% of standing samples (limit 0.50%)`);
 }
 
 // ---------------------------------------------------------------- CTA
@@ -508,10 +582,12 @@ async function streaming() {
 // behaviour is tested with the time slicing's clock stopped (the same run on any machine); streaming() runs it for real
 const real = clock.now;
 clock.now = () => 0;
+if (SEED !== null) { traffic(); process.exit(failed ? 1 : 0); }
 traffic();
 cta();
 crowd();
 clock.now = real;
+await seeded();
 await streaming();
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;
