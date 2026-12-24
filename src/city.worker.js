@@ -856,9 +856,10 @@ function setRoofs(buildings) {
         let list = cells.get(k);
         if (!list) cells.set(k, list = []);
         for (const o of list) {
-          if (Math.abs(o.top - b.hi) < 0.25 && (inRing(o.ring, x, z) || inRing(r, o.x, o.z) || reaches(r, x, z, o.ring) || reaches(o.ring, o.x, o.z, r))) near.push(o.top);
+          if (Math.abs(o.top - b.hi) < 0.25 && (inRing(o.ring, x, z) || inRing(r, o.x, o.z)
+            || (o.x0 < x1 && o.x1 > x0 && o.z0 < z1 && o.z1 > z0 && (reaches(r, x, z, o.ring) || reaches(o.ring, o.x, o.z, r))))) near.push(o.top);
         }
-        list.push(b.entry ||= { ring: r, x, z, top: 0 });
+        list.push(b.entry ||= { ring: r, x, z, x0, z0, x1, z1, top: 0 });
       }
     }
     // the plain parts (style 0) keep the eave itself
@@ -873,77 +874,154 @@ function setRoofs(buildings) {
 // as the camera moves. So wherever walls coincide one keeps the plane and each other steps back into its own
 // building, 12 mm per place in the queue: the taller keeps it, then the one that is not plain.
 const STEP_IN = 0.012, SAME_PLANE = 0.004, PARAPET = 0.7;
-/** The footprints to draw for `own`: the same objects, or copies with walls stepped back. all: everything around. */
-function separate(own, all) {
-  const cells = new Map(), chainsOf = new Map();
-  // a building's walls; straight runs of edges count as one wall, so they cannot step back unevenly
-  const chains = (b) => {
-    let c = chainsOf.get(b);
-    if (c) return c;
-    const r = b.ring, n = r.length / 2, edges = [];
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n, ax = r[i * 2], az = r[i * 2 + 1], dx = r[j * 2] - ax, dz = r[j * 2 + 1] - az, l = Math.hypot(dx, dz);
-      edges.push({ b, ax, az, l, ux: l ? dx / l : 0, uz: l ? dz / l : 0, chain: null });
+// Only walls that could be shared are looked at, and what depends on one footprint or one tile alone is kept: a tile
+// is a neighbour to eight others, and would otherwise be taken apart again for each of them.
+const WALL_CELL = 32, TOUCH = 0.1;
+const shapes = new WeakMap(), grids = new WeakMap();
+function shapeOf(b) {
+  let s = shapes.get(b);
+  if (s) return s;
+  const r = b.ring;
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < r.length; i += 2) {
+    const x = r[i], z = r[i + 1];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  shapes.set(b, s = { x0, z0, x1, z1, edges: null, chain: null, chains: 0 });
+  return s;
+}
+// the walls of a footprint (ax, az, ux, uz, length each); straight runs of edges count as one wall, so they cannot
+// step back unevenly
+function wallsOf(b) {
+  const s = shapeOf(b);
+  if (s.edges) return s;
+  const r = b.ring, n = r.length / 2, E = new Float64Array(n * 5), chain = new Uint16Array(n);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, dx = r[j * 2] - r[i * 2], dz = r[j * 2 + 1] - r[i * 2 + 1], l = Math.hypot(dx, dz);
+    E[i * 5] = r[i * 2]; E[i * 5 + 1] = r[i * 2 + 1]; E[i * 5 + 2] = l ? dx / l : 0; E[i * 5 + 3] = l ? dz / l : 0; E[i * 5 + 4] = l;
+  }
+  const straight = (p, q) => E[p * 5 + 2] * E[q * 5 + 2] + E[p * 5 + 3] * E[q * 5 + 3] > 0.9999;
+  let from = 0, chains = 0;
+  while (from < n - 1 && straight((from + n - 1) % n, from)) from++;
+  for (let k = 0; k < n; k++) {
+    const i = (from + k) % n;
+    if (!k || !straight((i + n - 1) % n, i)) chains++;
+    chain[i] = chains - 1;
+  }
+  s.edges = E; s.chain = chain; s.chains = chains;
+  return s;
+}
+// which buildings of one tile stand in which cell
+function gridOf(list) {
+  let g = grids.get(list);
+  if (g !== undefined) return g;
+  if (!list.length) { grids.set(list, null); return null; }
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (const b of list) {
+    const s = shapeOf(b);
+    if (s.x0 < x0) x0 = s.x0; if (s.x1 > x1) x1 = s.x1; if (s.z0 < z0) z0 = s.z0; if (s.z1 > z1) z1 = s.z1;
+  }
+  const cols = Math.floor((x1 - x0) / WALL_CELL) + 1, rows = Math.floor((z1 - z0) / WALL_CELL) + 1;
+  const start = new Uint32Array(cols * rows + 1);
+  const each = (f) => {
+    for (let i = 0; i < list.length; i++) {
+      const s = shapeOf(list[i]);
+      const ax = Math.floor((s.x0 - x0) / WALL_CELL), bx = Math.floor((s.x1 - x0) / WALL_CELL);
+      const az = Math.floor((s.z0 - z0) / WALL_CELL), bz = Math.floor((s.z1 - z0) / WALL_CELL);
+      for (let z = az; z <= bz; z++) for (let x = ax; x <= bx; x++) f(z * cols + x, i);
     }
-    c = [];
-    const straight = (p, q) => p.ux * q.ux + p.uz * q.uz > 0.9999;
-    let from = 0;
-    while (from < n - 1 && straight(edges[(from + n - 1) % n], edges[from])) from++;
-    for (let k = 0; k < n; k++) {
-      const e = edges[(from + k) % n];
-      if (!k || !straight(edges[(from + k + n - 1) % n], e)) c.push({ b, edges: [], rank: -1 });
-      c[c.length - 1].edges.push(e);
-      e.chain = c[c.length - 1];
-    }
-    c.edges = edges;
-    chainsOf.set(b, c);
-    return c;
   };
-  const forCells = (e, f) => {
-    const bx = e.ax + e.ux * e.l, bz = e.az + e.uz * e.l;
-    for (let z = Math.floor((Math.min(e.az, bz) - 0.1) / 16); z <= Math.floor((Math.max(e.az, bz) + 0.1) / 16); z++) {
-      for (let x = Math.floor((Math.min(e.ax, bx) - 0.1) / 16); x <= Math.floor((Math.max(e.ax, bx) + 0.1) / 16); x++) f(x * 65536 + z);
-    }
-  };
-  for (const b of new Set([...own, ...all])) {
-    for (const e of chains(b).edges) {
-      if (e.l < 0.05) continue;
-      forCells(e, (k) => { let list = cells.get(k); if (!list) cells.set(k, list = []); list.push(e); });
+  each((c) => start[c + 1]++);
+  for (let c = 0; c < cols * rows; c++) start[c + 1] += start[c];
+  const items = new Uint32Array(start[cols * rows]), fill = start.slice(0, -1);
+  each((c, i) => { items[fill[c]++] = i; });
+  const box = new Float64Array(list.length * 4);
+  for (let i = 0; i < list.length; i++) {
+    const s = shapeOf(list[i]);
+    box[i * 4] = s.x0; box[i * 4 + 1] = s.z0; box[i * 4 + 2] = s.x1; box[i * 4 + 3] = s.z1;
+  }
+  grids.set(list, g = { list, box, x0, z0, x1, z1, cols, rows, start, items });
+  return g;
+}
+// a total order, the same from whichever tile it is asked
+const wallOrder = (a, b) => (a.hi - b.hi) || ((a.style !== 0) - (b.style !== 0)) || (b.lo - a.lo)
+  || (a.ring[0] - b.ring[0]) || (a.ring[1] - b.ring[1]) || (a.ring.length - b.ring.length) || (a.r - b.r) || (a.style - b.style);
+/** Those in the grids that could share a wall of b and keep the plane before it, or null. */
+function above(b, around) {
+  const s = shapeOf(b), x0 = s.x0 - TOUCH, z0 = s.z0 - TOUCH, x1 = s.x1 + TOUCH, z1 = s.z1 + TOUCH;
+  let out = null;
+  for (let n = 0; n < around.length; n++) {
+    const g = around[n];
+    if (g.x0 > x1 || g.x1 < x0 || g.z0 > z1 || g.z1 < z0) continue;
+    const { list, box } = g;
+    const ax = Math.max(0, Math.floor((x0 - g.x0) / WALL_CELL)), bx = Math.min(g.cols - 1, Math.floor((x1 - g.x0) / WALL_CELL));
+    const az = Math.max(0, Math.floor((z0 - g.z0) / WALL_CELL)), bz = Math.min(g.rows - 1, Math.floor((z1 - g.z0) / WALL_CELL));
+    for (let z = az; z <= bz; z++) for (let x = ax; x <= bx; x++) {
+      for (let k = g.start[z * g.cols + x], end = g.start[z * g.cols + x + 1]; k < end; k++) {
+        const i = g.items[k], q = i * 4, ox0 = box[q], oz0 = box[q + 1];
+        if (ox0 > x1 || box[q + 2] < x0 || oz0 > z1 || box[q + 3] < z0) continue;
+        // a neighbour in several cells is taken in the first of them only
+        if (ox0 > x0 ? Math.floor((ox0 - g.x0) / WALL_CELL) > x : x > ax) continue;
+        if (oz0 > z0 ? Math.floor((oz0 - g.z0) / WALL_CELL) > z : z > az) continue;
+        const o = list[i];
+        if (o === b) continue;
+        if (Math.min(b.hi, o.hi) + PARAPET - Math.max(b.lo, o.lo) < 0.05 || wallOrder(o, b) <= 0) continue;
+        (out ||= []).push(o);
+      }
     }
   }
-  // a total order, the same from whichever tile it is asked
-  const order = (a, b) => (a.hi - b.hi) || ((a.style !== 0) - (b.style !== 0)) || (b.lo - a.lo)
-    || (a.ring[0] - b.ring[0]) || (a.ring[1] - b.ring[1]) || (a.ring.length - b.ring.length) || (a.r - b.r) || (a.style - b.style);
-  const rank = (chain) => {
-    if (chain.rank >= 0) return chain.rank;
-    let out = 0;
-    const b = chain.b;
-    for (const e of chain.edges) {
-      if (e.l < 0.05) continue;
-      forCells(e, (key) => {
-        for (const o of cells.get(key)) {
-          if (o.b === b || e.ux * o.ux + e.uz * o.uz < 0.9999 || order(o.b, b) <= 0) continue;
-          if (Math.min(b.hi, o.b.hi) + PARAPET - Math.max(b.lo, o.b.lo) < 0.05) continue;
-          const dx = o.ax - e.ax, dz = o.az - e.az, along = dx * e.ux + dz * e.uz;
-          if (Math.abs(dx * e.uz - dz * e.ux) > SAME_PLANE || Math.min(e.l, along + o.l) - Math.max(0, along) < 0.1) continue;
-          out = Math.max(out, Math.min(5, rank(o.chain) + 1));
+  return out;
+}
+
+/**
+ * The footprints to draw for `own`: the same objects, or copies with walls stepped back. lists: the buildings of
+ * every tile around, own among them.
+ */
+function separate(own, lists) {
+  const around = [];
+  for (const list of lists) { const g = gridOf(list); if (g) around.push(g); }
+  let ranks = null; // building -> place in the queue of each of its walls
+  const rank = (b, over) => {
+    let r = (ranks ||= new Map()).get(b);
+    if (r) return r;
+    const { edges: E, chain, chains } = wallsOf(b);
+    ranks.set(b, r = new Uint8Array(chains));
+    if (over === undefined) over = above(b, around);
+    if (!over) return r;
+    for (let i = 0; i < chain.length; i++) {
+      const e = i * 5, ax = E[e], az = E[e + 1], ux = E[e + 2], uz = E[e + 3], l = E[e + 4], w = chain[i];
+      if (l < 0.05) continue;
+      const bx = ax + ux * l, bz = az + uz * l;
+      for (let k = 0; k < over.length && r[w] < 5; k++) {
+        const o = over[k], s = wallsOf(o);
+        // most walls are nowhere near the neighbour
+        if (Math.min(ax, bx) > s.x1 + TOUCH || Math.max(ax, bx) < s.x0 - TOUCH || Math.min(az, bz) > s.z1 + TOUCH || Math.max(az, bz) < s.z0 - TOUCH) continue;
+        const F = s.edges, theirs = s.chain;
+        for (let j = 0; j < theirs.length; j++) {
+          const f = j * 5, dx = F[f] - ax, dz = F[f + 1] - az;
+          if (Math.abs(dx * uz - dz * ux) > SAME_PLANE || ux * F[f + 2] + uz * F[f + 3] < 0.9999) continue;
+          const along = dx * ux + dz * uz;
+          if (F[f + 4] < 0.05 || Math.min(l, along + F[f + 4]) - Math.max(0, along) < 0.1) continue;
+          const behind = Math.min(5, rank(o)[theirs[j]] + 1);
+          if (behind > r[w]) r[w] = behind;
         }
-      });
+      }
     }
-    return chain.rank = out;
+    return r;
   };
   return own.map((b) => {
-    const c = chains(b), edges = c.edges, n = edges.length;
-    let any = false;
-    for (const chain of c) if (rank(chain)) any = true;
-    if (!any) return b;
+    const over = above(b, around);
+    if (!over) return b;
+    const r = rank(b, over);
+    if (!r.some(Boolean)) return b;
+    const { edges: E, chain } = wallsOf(b), n = chain.length, step = Array.from(r, (v) => v * STEP_IN);
     const ring = Float32Array.from(b.ring);
     for (let i = 0; i < n; i++) {
       // the corner between two walls moves to where their new planes cross
-      const p = edges[(i + n - 1) % n], q = edges[i], dp = p.chain.rank * STEP_IN, dq = q.chain.rank * STEP_IN;
+      const p = (i + n - 1) % n, dp = step[chain[p]], dq = step[chain[i]];
       if (!dp && !dq) continue;
       // inward normals
-      const px = -p.uz, pz = p.ux, qx = -q.uz, qz = q.ux, det = px * qz - pz * qx;
+      const px = -E[p * 5 + 3], pz = E[p * 5 + 2], qx = -E[i * 5 + 3], qz = E[i * 5 + 2], det = px * qz - pz * qx;
       let x, z;
       if (Math.abs(det) < 0.1) { const d = Math.max(dp, dq); x = qx * d; z = qz * d; }
       else { x = (dp * qz - pz * dq) / det; z = (px * dq - dp * qx) / det; }
@@ -960,11 +1038,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
   const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
   const poles = [];
   setRoofs(t.buildings);
-  // neighbours that could share a wall: those starting within 100 m of this tile
-  const x0 = (t.x0 ?? -Infinity) - 100, z0 = (t.z0 ?? -Infinity) - 100, x1 = (t.x1 ?? Infinity) + 100, z1 = (t.z1 ?? Infinity) + 100;
-  const around = [];
-  for (const o of city.tiles) for (const b of o.buildings) if (b.ring[0] > x0 && b.ring[0] < x1 && b.ring[1] > z0 && b.ring[1] < z1) around.push(b);
-  const shaped = separate(t.buildings, around);
+  const shaped = separate(t.buildings, city.tiles.map((o) => o.buildings));
   for (let i = 0; i < shaped.length; i++) {
     const b = shaped[i], seed = seedOf(t.buildings[i]); // colours and roof boxes come from the mapped footprint
     if (b.style === HOUSE || b.style === INDUSTRIAL) {
@@ -1838,7 +1912,7 @@ export function meshFar(city, ox = 0, oz = 0) {
     return { ...b, ring };
   });
   setRoofs(far);
-  for (const b of separate(far, far)) {
+  for (const b of separate(far, [far])) {
     const { ring } = b;
     building(m, NO_COL, b, rnd, false);
     let x = 0, z = 0;
