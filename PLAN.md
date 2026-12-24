@@ -39,6 +39,7 @@ less than one per hectare); any ground without a mapped use becomes pavement; ma
 Overture places (free, open licence) has 334,000 places here with brand names, and photos may be looked at for reference.
 1. **MOVE, mouse:** never play with the mouse not captured. No lock, no game: pause at once and ask for a click. Whatever the cause, looking around must never stop at a screen edge.
 2. **MAP, ground:** nothing solid in a roadway (started), trees in parks, no stray scraps of path in grass, no empty pavement where there is a yard, a lot or a verge.
+   Road widths, sidewalks and missing building heights come from the city's own survey (data.cityofchicago.org: curb lines 2010, sidewalks 2011, building footprints); where a road was rebuilt since, Overture wins.
 3. **WORLD, businesses:** `tools/places.py` + `src/shops.js`: brand names on the real buildings, gas stations with canopy, pumps and price sign, a plain building with a parking lot where a business is mapped and no building is.
    Names as plain lettering in the brand's colours; no copied logos.
 4. **LIFE, stations:** `src/stations.js` belongs to LIFE for this round. Compare with photos, busiest first, and rebuild what does not match.
