@@ -266,10 +266,12 @@ function clearPlatforms(L) {
     if (!platform) continue;
     // only the track the platform was drawn from: on an island's other side the way "out" would be the other way
     pointAt(L, at - LEN / 2, a);
-    if (trackGap(platform, a.x, a.z) > 1) continue;
+    const off = trackGap(platform, a.x, a.z), shared = off > 0.1;
+    if (off > 1) continue;
     for (let mid = at - 80; mid <= at + 80; mid += 1) {
       const k = Math.round((L.closed ? ((mid % L.len) + L.len) % L.len : mid) / DS);
-      if (k < 0 || k >= L.m || !bent(k)) continue;
+      // or does it run beside the platform's line rather than on it, as where two routes share one island (Howard)?
+      if (k < 0 || k >= L.m || !(bent(k) || (shared && trackGap(platform, L.x[k], L.z[k]) > 0.1))) continue;
       carPose(L, mid, c, a, b);
       const u = side * HALF_W; // the platform's side of the car: its two ends swing out, its middle cuts in
       for (let v = -HALF_L; v <= HALF_L + 0.01; v += HALF_L) {
@@ -509,9 +511,9 @@ export class Train {
     // lit signs, lamps and lettering: one draw call
     const labels = [], clear = 'rgba(0,0,0,0)', ink = '#0b0c0e';
     const made = new Map();   // one pair of labels per line and destination
-    this.labelOf = this.lines.map(L => {
+    this.labelOf = this.data.LINES.map(L => {   // the data, as the built lines come later
       const out = {};
-      const dests = L.dest !== 'Loop' ? [L.dest] : ['Loop', OUTBOUND[L.name] ?? 'Loop'];
+      const dests = (L.dest ?? 'Loop') !== 'Loop' ? [L.dest] : ['Loop', OUTBOUND[L.name] ?? 'Loop'];
       for (const d of dests) {
         const key = `${L.name} ${d}`, fg = LED[L.name] ?? '#ffffff';
         if (!made.has(key)) {
