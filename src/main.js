@@ -3,12 +3,15 @@ import { createRenderer, gpuNote } from './gpu.js';
 import { createMaterials, createEnvironment, FarShadow, uTime } from './materials.js';
 import { City } from './city.js';
 import { Collision } from './collision.js';
+import { Menu } from './menu.js';
 
 // east sidewalk of the Michigan Avenue bridge approach, looking north along it
 const SPAWN = { x: 141.9, z: 42, yaw: -0.18 };
 const params = new URLSearchParams(location.search);
 // ?view=x,y,z,heading,pitch (degrees; heading 0 = north, 90 = east) is a free camera without any game systems
 const view = params.has('view') ? params.get('view').split(',').map(Number) : null;
+// ?play skips the start menu (tests)
+const playNow = params.has('play');
 
 const t0 = performance.now();
 const timings = {};
@@ -41,7 +44,7 @@ async function main() {
   const materials = createMaterials(farShadow);
   const game = {
     scene, camera, renderer: null, city: null, col: new Collision(), input: null, cam: null, player: null, vehicles: null,
-    traffic: null, people: null, train: null, missions: null, hud: null, audio: null, time: 0, dt: 0, paused: false,
+    traffic: null, people: null, train: null, missions: null, hud: null, audio: null, time: 0, dt: 0, paused: !view, spawn: SPAWN, menu: null,
   };
   window.__game = game;
 
@@ -123,56 +126,21 @@ async function main() {
       game.cam?.snap?.(SPAWN.yaw);
       // a car to take, on the plaza beside the sidewalk, out of the traffic
       const car = game.vehicles?.spawn('car', 147, 57, SPAWN.yaw);
-      if (car) car.parked = true;
+      if (car) { car.parked = true; game.startCar = car; }
     } else {
       console.warn('no player module, using the free camera');
       freeCamera = makeFreeCamera(camera, canvas, [SPAWN.x, 2, SPAWN.z, 10, 5]);
     }
   }
 
-  // ---------- pause ----------
-  const pauseEl = $('pause');
-  const setPaused = (on) => {
-    if (view || game.paused === on) return;
-    game.paused = on;
-    pauseEl.hidden = !on;
-  };
-  const lock = () => {
-    if (game.input?.lock) game.input.lock();
-    else canvas.requestPointerLock?.()?.catch?.(() => {});
-  };
-  let wasLocked = false;
-  document.addEventListener('pointerlockchange', () => {
-    const locked = document.pointerLockElement === canvas;
-    if (wasLocked && !locked) setPaused(true);
-    wasLocked = locked;
-  });
-  window.addEventListener('blur', () => setPaused(true));
-  window.addEventListener('keydown', (e) => {
-    if (e.code === 'Escape') setPaused(!game.paused);
-    else if (e.code === 'F3') { e.preventDefault(); $('stats').hidden = !$('stats').hidden; }
-  });
-  pauseEl.addEventListener('click', () => { setPaused(false); lock(); });
-  // gamepad Start, polled here because input is not updated while paused
-  let startHeld = false;
-  const pollStart = () => {
-    const pads = navigator.getGamepads?.();
-    let down = false;
-    for (let i = 0; pads && i < pads.length; i++) if (pads[i]?.buttons[9]?.pressed) down = true;
-    if (down && !startHeld) setPaused(!game.paused);
-    startHeld = down;
-  };
+  // ---------- menus and pause ----------
   if (!view) {
-    gpuNote(gpu, pauseEl.querySelector('.panel'));
-    // the start screen is the pause screen with another title
-    game.paused = true;
-    $('pause-title').textContent = 'Chicago';
-    $('pause-hint').textContent = 'Click to play';
-    pauseEl.hidden = false;
-    pauseEl.addEventListener('click', () => {
-      $('pause-title').textContent = 'Paused';
-      $('pause-hint').textContent = 'Click to resume';
-    }, { once: true });
+    game.menu = new Menu(game);
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'F3' || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!game.paused) e.preventDefault(); // in menus F3 stays the browser's
+      $('stats').hidden = !$('stats').hidden;
+    });
   }
 
   // ---------- warm up: compile shaders before the bar is gone ----------
@@ -202,6 +170,13 @@ async function main() {
   timings.playable = performance.now() - t0;
   progress(1, 'Ready');
   $('loading').remove();
+  if (game.menu) {
+    if (playNow) game.menu.playNow();
+    else {
+      game.menu.open('start');
+      gpuNote(gpu, $('pause').querySelector('.panel'));
+    }
+  }
 
   const warm = makeWarmup(renderer, scene, camera);
 
@@ -213,7 +188,6 @@ async function main() {
   let ratio = 0; // pending resolution change, applied before drawing so the canvas is never shown empty
   renderer.setAnimationLoop(() => {
     if (ratio) { renderer.setPixelRatio(ratio); ratio = 0; }
-    pollStart();
     const now = performance.now();
     const raw = (now - last) / 1000;
     last = now;
@@ -224,6 +198,7 @@ async function main() {
       runSystems(dt);
     }
     if (freeCamera) freeCamera.update(dt);
+    game.menu?.tick(dt, camera);
     uTime.value = game.time;
     const at = getFocus();
     game.city.update(at);

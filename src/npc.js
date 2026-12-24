@@ -8,7 +8,7 @@ import { MISSIONS, at, fmt } from './missions.js';
 const CAST = [
   { name: 'Dee', ...at(-87.62385, 41.88245), dx: -1, dz: 5, look: [0x8d5634, 0xff6a3d, 0x23262b, 0x111111], mission: 0,
     hello: 'You move like a tourist. Want to fix that? My course runs right across the park.',
-    tip: 'Dash, then jump out of it: you keep the speed. Double jump for the high rings. Hold Ctrl when fast to slide.' },
+    tip: 'Dash, then jump out of it: you keep the speed. Double jump for the high rings. Hold C when fast to slide.' },
   { name: 'Manny', ...at(-87.62440, 41.88250), dx: 9, dz: 4, look: [0xd9a07a, 0xf2c230, 0x2b3650, 0x8c8c8c], mission: 1,
     hello: 'My back is shot and I got a fare waiting. You drive, I count the money.',
     tip: 'Brake before the corner, tap the handbrake, and get back on the gas early. The Loop punishes late braking.' },

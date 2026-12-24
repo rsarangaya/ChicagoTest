@@ -16,7 +16,7 @@ export const MISSIONS = [
     points: [
       P('foot', -87.62335, 41.88245, { hint: 'Sprint: keep moving to build speed.' }),
       P('foot', -87.62290, 41.88245, { hint: 'Press Shift to dash. Each dash uses a stamina pip.' }),
-      P('foot', -87.62285, 41.88195, { hint: 'Hold Ctrl or C while fast to slide.' }),
+      P('foot', -87.62285, 41.88195, { hint: 'Hold C while fast to slide.' }),
       P('foot', -87.62285, 41.88140, { jump: true, hint: 'High ring: jump, then jump again in the air.' }),
       P('foot', -87.62360, 41.88140, { hint: 'Slide, then jump out of it to keep the speed.' }),
       P('foot', -87.62385, 41.88195, { jump: true, hint: 'Jump, dash, double jump.' }),
@@ -224,6 +224,14 @@ export class Missions {
     this.blocked = this.active;
     this.active = null; this.state = 'idle';
     this._hide();
+  }
+  /** A save is being loaded, with the player at pos: no mission, no mission vehicles, and none starting underfoot. */
+  reset(pos) {
+    this.quit();
+    this.state = 'idle'; this.time = 0; this.lastResult = null;
+    for (const v of Object.values(this.fleet)) if (v) this.game.vehicles?.release?.(v);
+    this.fleet = {};
+    this.blocked = MISSIONS.findIndex(m => Math.hypot(m.start.x - pos.x, m.start.z - pos.z) < 9);
   }
   restart() { if (this.active !== null) this.start(this.active); }
   _hide() {

@@ -551,15 +551,17 @@ for (const fps of [30, 60, 144]) {
   globalThis.window = globalThis;
   globalThis.addEventListener = (n, f) => { handlers[n] = f; };
   globalThis.document = { addEventListener: (n, f) => { handlers[n] = f; }, fullscreenElement: {}, pointerLockElement: null };
-  Object.defineProperty(globalThis, 'navigator', { value: { keyboard: { lock: (k) => { locked.push(...k); return Promise.resolve(); }, unlock() {} } }, configurable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: { keyboard: { lock: (...keys) => { locked.push(keys.length); return Promise.resolve(); }, unlock() {} } }, configurable: true });
   const { Input } = await import('../src/input.js');
-  const game = { paused: true };
+  const game = { paused: true, running: false };
   new Input(game);
   const ask = () => { let asked = false; handlers.beforeunload({ preventDefault: () => { asked = true; } }); return asked; };
   const idle = ask();
-  game.paused = false;
+  game.paused = false; game.running = true;
   handlers.fullscreenchange();
-  check('Ctrl+W guard', !idle && ask() && locked.includes('KeyW'));
+  await null;
+  // keyboard.lock() with no list: every key, Escape included
+  check('Ctrl+W guard', !idle && ask() && locked.join() === '0');
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

@@ -12,7 +12,7 @@ Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 | Streaming, detail rings, neighbourhood look | WORLD | works; fixing load spikes (worst 16 ms, target under 6), lane lines on side streets, blank lots |
 | Traffic, people, city map with fast travel | LIFE | works; fixing cars that sometimes jam a junction (3 of 20 runs) |
 | Movement across regions, vehicles around the city | MOVE | done |
-| Start menu, saves, shortcuts blocked in play | MOVE | in progress |
+| Start menu, saves, shortcuts blocked in play | MOVE | done; Ctrl+W in fullscreen needs a hand check in Chrome or Edge |
 | Full test: all tests, drive and fly across the city, load time, then the live page | Opus | waiting for the rows above |
 
 ## After that, in the owner's order

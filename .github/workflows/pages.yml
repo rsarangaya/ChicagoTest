@@ -25,6 +25,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node tools/test_move.mjs
+      - run: node tools/test_save.mjs
       - run: node tools/test_collision.mjs
       - run: node tools/test_life.mjs
       - run: npx vite build

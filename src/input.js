@@ -3,7 +3,9 @@
 // mx/my: mouse (or right stick, already converted to pixels) delta for this frame.
 // Gamepad buttons show up as key codes: A=Space B=KeyC X=ShiftLeft Y=KeyF LB=KeyQ RB=KeyE Back=KeyR Start=Escape.
 const PAD_KEYS = ['Space', 'KeyC', 'ShiftLeft', 'KeyF', 'KeyQ', 'KeyE', null, null, 'KeyR', 'Escape'];
-const BLOCK = new Set(['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ControlLeft', 'ControlRight', 'AltLeft']);
+// Held back from the browser during play, on top of every Ctrl, Meta and Alt combination.
+const BLOCK = new Set(['Space', 'Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ControlLeft', 'ControlRight',
+  'AltLeft', 'AltRight', 'ContextMenu', 'Slash', 'Quote', 'F1', 'F3', 'F5', 'F6', 'F7', 'F10']);
 
 export class Input {
   constructor(game) {
@@ -14,14 +16,25 @@ export class Input {
     this.mx = 0; this.my = 0; this.wheel = 0;
     this.moveX = 0; this.moveY = 0;
     this.locked = false;
+    this.kbLocked = false;
+    this.fullscreenWanted = true; this.ctrlSlide = false; // options, set by the menu
+    this.engaging = false; this.enteredAt = -1e9;
     this.canvas = game?.renderer?.domElement ?? null;
     if (typeof window === 'undefined') return;
 
     addEventListener('keydown', (e) => {
-      if (BLOCK.has(e.code) || (e.ctrlKey && this.locked)) e.preventDefault();
+      if (this.holds(e)) e.preventDefault();
       if (!e.repeat) this.pressed.add(e.code);
       this.keys.add(e.code);
     });
+    // a lone Alt release opens the browser menu on Windows
+    addEventListener('keyup', (e) => { if (e.code.startsWith('Alt') && this.playing()) e.preventDefault(); });
+    const guard = (e) => { if (this.playing()) e.preventDefault(); };
+    addEventListener('contextmenu', guard, true);
+    // middle button scrolling, and the back and forward buttons
+    const button = (e) => { if (e.button !== 0) guard(e); };
+    for (const type of ['mousedown', 'mouseup', 'auxclick']) addEventListener(type, button, true);
+    addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey) guard(e); }, { capture: true, passive: false }); // zoom
     addEventListener('keyup', (e) => { this.keys.delete(e.code); });
     addEventListener('blur', () => this.clear());
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.clear(); });
@@ -43,26 +56,83 @@ export class Input {
       this.locked = !!document.pointerLockElement;
       if (!this.locked) this.clear();
     });
-    this.canvas?.addEventListener('click', () => this.lock());
+    this.canvas?.addEventListener('click', () => { if (this.playing()) this.engage(); });
 
-    // Ctrl is slide / heli down, so Ctrl+W would close the tab in the middle of play.
-    // In fullscreen the browser lets a page keep its shortcuts; otherwise ask before leaving while playing.
-    document.addEventListener('fullscreenchange', () => this.lockKeys());
+    document.addEventListener('fullscreenchange', () => {
+      if (document.fullscreenElement) this.lockKeys(); else this.unlockKeys();
+    });
+    // Ctrl+W cannot be held back outside fullscreen, so ask before leaving a running game
     addEventListener('beforeunload', (e) => {
-      if (!this.playing()) return;
+      if (!this.game?.running) return;
       e.preventDefault();
       e.returnValue = '';
     });
   }
 
-  playing() { return !!this.game && this.game.paused === false; }
+  /** In the game, or loading into it: the keyboard is ours. */
+  playing() { return !!this.game && (this.game.paused === false || this.game.loading === true); }
+
+  /** Whether this key press is kept from the browser. */
+  holds(e) {
+    if (!this.playing()) return false;
+    if (e.code === 'F11' || e.code === 'F12' || (e.ctrlKey && e.shiftKey && e.code === 'KeyI')) return false;
+    return e.ctrlKey || e.metaKey || e.altKey || BLOCK.has(e.code);
+  }
+
+  /**
+   * Fullscreen, then keyboard lock (every key, Escape included: one press pauses, holding it leaves fullscreen),
+   * then pointer lock. Call from a click or key press. Whatever is refused, the game plays on in the window.
+   */
+  async engage() {
+    if (this.engaging) return;
+    this.engaging = true;
+    try {
+      const root = document.documentElement;
+      if (this.fullscreenWanted && !document.fullscreenElement && root.requestFullscreen) {
+        await root.requestFullscreen({ navigationUI: 'hide' });
+        this.enteredAt = performance.now();
+      }
+    } catch { /* embedded, or no gesture */ }
+    await this.lockKeys();
+    if (this.playing()) this.lock();
+    this.engaging = false;
+  }
+
+  /** True while going fullscreen: a blur or a lost pointer lock then is not the player leaving. */
+  entering() { return this.engaging || performance.now() - this.enteredAt < 800; }
+
+  /** Back into the game from a menu. */
+  resume() {
+    this.clear();
+    // buttons still held from using the menu are not presses
+    const pads = typeof navigator !== 'undefined' ? navigator.getGamepads?.() : null;
+    for (let i = 0; pads && i < pads.length; i++) {
+      for (let b = 0; b < PAD_KEYS.length; b++) if (PAD_KEYS[b] && pads[i]?.buttons[b]?.pressed) this.padHeld.add(PAD_KEYS[b]);
+    }
+    return this.engage();
+  }
+
+  /** A menu is up: give the keyboard and mouse back. */
+  release() {
+    this.unlockKeys();
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    this.clear();
+  }
 
   lockKeys() {
     const kb = typeof navigator !== 'undefined' ? navigator.keyboard : null;
-    if (!kb?.lock) return;
-    // Escape is left to the browser so leaving fullscreen stays a single press
-    if (document.fullscreenElement) kb.lock(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyT', 'KeyN', 'KeyQ', 'KeyE', 'KeyR', 'KeyF', 'ControlLeft', 'ControlRight']).catch(() => {});
-    else kb.unlock?.();
+    if (!kb?.lock || !document.fullscreenElement || !this.playing()) return Promise.resolve();
+    // a second lock() would abort the first, so callers share the one in flight
+    return this.locking ??= kb.lock().then(() => {
+      this.kbLocked = true;
+      if (!this.playing()) this.unlockKeys();
+    }, () => { this.kbLocked = false; }).finally(() => { this.locking = null; });
+  }
+
+  unlockKeys() {
+    this.kbLocked = false;
+    this.locking = null;
+    if (typeof navigator !== 'undefined') navigator.keyboard?.unlock?.();
   }
 
   lock() {
@@ -81,8 +151,10 @@ export class Input {
     this.dragging = false;
   }
 
-  down(code) { return this.keys.has(code) || this.padHeld.has(code); }
-  hit(code) { return this.pressed.has(code); }
+  // Ctrl is only a game key when asked for and when the browser cannot turn Ctrl+W into a closed tab
+  _off(code) { return code === 'ControlLeft' && !(this.ctrlSlide && this.kbLocked); }
+  down(code) { return !this._off(code) && (this.keys.has(code) || this.padHeld.has(code)); }
+  hit(code) { return !this._off(code) && this.pressed.has(code); }
 
   update(dt) {
     const k = this.keys;

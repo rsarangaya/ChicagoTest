@@ -230,6 +230,18 @@ export class Player {
     this.root.position.copy(this.p);
   }
 
+  // A save being loaded: on foot at (x, z), with nothing carried over from before.
+  reset(x, z, y, yaw) {
+    if (this.trip) this._endTravel(false);
+    this.mode = 'foot'; this.vehicle = null; this.root.visible = true;
+    this.teleport(x, z, y);
+    this.yaw = this.prevYaw = yaw;
+    this.root.rotation.set(0, yaw, 0);
+    this.stamina = 3; this.dashReq = this.slideReq = false;
+    this.coyote = this.buffer = this.moveTime = this.dashT = this.slideCd = this.wallT = this.knockT = this.edgeT = 0;
+    this.landT = this.tuckT = 1; this.waiting = false;
+  }
+
   // Fast travel. Loads the destination, fades, lands on pavement. Resolves true when there.
   // hud.fade(1 | 0, seconds) is called if it exists; `traveling` can be read by anyone else.
   get traveling() { return !!this.trip; }

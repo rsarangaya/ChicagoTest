@@ -13,10 +13,10 @@ keyboard and mouse (a standard gamepad also works).
 | WASD, mouse | Move, look |
 | Space | Jump, double jump, wall jump; handbrake in a car |
 | Shift | Dash |
-| Ctrl / C | Slide |
+| C | Slide (Ctrl can be turned on in Options) |
 | F | Enter, leave, board, talk |
 | 1-3 | Reply in a conversation |
-| Space / Ctrl, Q / E | Helicopter up / down, strafe |
+| Space / C, Q / E | Helicopter up / down, strafe |
 | R | Reset vehicle |
 | M | City map |
 | Enter / Backspace | Retry / quit a mission |

@@ -1,5 +1,5 @@
-// DOM overlay: minimap, city map with fast travel, stamina, speed, prompts, toasts, missions, dialogue, and the
-// pause-menu settings. The DOM is only touched when a value changes.
+// DOM overlay: minimap, city map with fast travel, stamina, speed, prompts, toasts, missions and dialogue.
+// The DOM is only touched when a value changes.
 // This module doubles as its own map-painting worker: it paints one streamed region at a time.
 import { unpackCity } from './city.worker.js';
 import { openSource, REGION } from './regions.js';
@@ -117,7 +117,6 @@ const CSS = `
 #hud .p{background:linear-gradient(#1b2433e6,#131a26e6);border:1px solid #f2b66155;border-radius:10px;box-shadow:0 4px 18px #0005}
 #hud [hidden]{display:none!important}
 body:has(#pause:not([hidden])) #hud{display:none}
-#hud-set input{accent-color:#f2b661}
 #hud-street{position:absolute;left:18px;bottom:10px;width:210px;text-align:center;font-weight:700;letter-spacing:.04em;white-space:nowrap}
 #hud-mini{position:absolute;left:18px;bottom:36px;width:204px;height:204px;border-radius:50%;border:3px solid #f7e3bd;box-shadow:0 4px 18px #0007;background:#4f86a6}
 #hud-pips{position:absolute;left:50%;bottom:26px;transform:translateX(-50%);display:flex;gap:7px}
@@ -145,14 +144,7 @@ body:has(#pause:not([hidden])) #hud{display:none}
 #hud-full ul{position:absolute;right:16px;top:16px;list-style:none;margin:0;padding:12px 18px;line-height:1.9}
 #hud-fade{position:absolute;inset:0;z-index:3;background:#05080c;opacity:0;transition:opacity .25s}
 #hud-full li i{display:inline-block;width:22px;height:7px;border-radius:3px;margin-right:9px;vertical-align:middle}
-#hud-set{margin:14px auto 0;display:grid;grid-template-columns:auto 200px;gap:6px 12px;justify-content:center;align-items:center;cursor:default;text-align:right}
-#hud-set button{grid-column:1/3;justify-self:center;font:inherit;color:inherit;background:#f2b66126;border:1px solid #f2b66188;border-radius:6px;padding:4px 16px;cursor:pointer}
 `;
-const KEYS = 'WASD move &middot; mouse look &middot; Space jump / double jump / wall jump &middot; Shift dash &middot; Ctrl or C slide<br>'
-  + 'F enter, leave, board, talk &middot; 1-3 reply &middot; Space handbrake &middot; heli: Space up, Ctrl down, Q / E strafe &middot; R reset vehicle<br>'
-  + 'M city map &middot; Enter retry &middot; Backspace quit mission &middot; Esc pause &middot; F3 statistics';
-const CREDIT = '© OpenStreetMap contributors, Overture Maps Foundation';
-
 export class Hud {
   constructor(game) {
     this.game = game;
@@ -198,7 +190,6 @@ export class Hud {
     try { for (const n of JSON.parse(localStorage.getItem('chicago.visited') ?? '[]')) this.visited.add(n); } catch { /* private mode */ }
     this.lookT = 0; this.tick = 0;
     this.base = document.createElement('canvas');
-    this._pause();
     this._map();
     this._mouse();
   }
@@ -324,39 +315,31 @@ export class Hud {
     }
   }
 
-  _pause() {
-    const pause = document.getElementById('pause'), panel = pause?.querySelector('.panel');
-    if (!panel) return;
-    const keys = panel.querySelector('.keys');
-    if (keys) keys.innerHTML = KEYS;
-    if (!panel.textContent.includes('Overture Maps')) panel.insertAdjacentHTML('beforeend', `<div class="credit">Map data ${CREDIT}</div>`);
-    const set = document.createElement('div');
-    set.id = 'hud-set';
-    set.innerHTML = '<label>Mouse sensitivity</label><input type="range" min="0.2" max="3" step="0.05" value="1">'
-      + '<label>Volume</label><input type="range" min="0" max="1" step="0.02" value="0.7"><button type="button" hidden>Restart mission</button>';
-    for (const e of ['click', 'keydown', 'pointerdown']) set.addEventListener(e, ev => ev.stopPropagation());
-    (keys ?? panel).after(set);
-    const [sens, vol] = set.querySelectorAll('input');
-    let s = 1, v = 0.7;
-    try { s = parseFloat(localStorage.getItem('chicago.sensitivity')) || 1; v = parseFloat(localStorage.getItem('chicago.volume') ?? 0.7); } catch { /* private mode */ }
-    sens.value = s; vol.value = v;
-    this.sensScale = s;
-    sens.addEventListener('input', () => {
-      this.sensScale = +sens.value;
-      this._applySensitivity();
-      try { localStorage.setItem('chicago.sensitivity', sens.value); } catch { /* private mode */ }
-    });
-    vol.addEventListener('input', () => this.game.audio?.setVolume(+vol.value));
-    this.restart = set.querySelector('button');
-    // the click then goes on to resume the game
-    this.restart.addEventListener('click', () => { this.game.missions?.restart(); pause.click(); });
+  // ---------- saves ----------
+  /** A name for a save made here. */
+  placeName(x, z) {
+    let best = null, bd = 350 * 350;
+    for (const p of PLACES) {
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best?.name ?? this.game.city.streetAt?.(x, z) ?? 'Chicago';
   }
 
-  _applySensitivity() {
-    const cam = this.game.cam;
-    if (!cam?.sensitivity) return;
-    this.baseSens ??= cam.sensitivity;
-    cam.sensitivity = this.baseSens * (this.sensScale ?? 1);
+  setVisited(names) {
+    this.visited = new Set(names);
+    try { localStorage.setItem('chicago.visited', JSON.stringify(names)); } catch { /* private mode */ }
+  }
+
+  /** Nothing left over from the run that ends here. */
+  reset() {
+    this._open(false);
+    for (const t of this.toasts) t.el.remove();
+    this.toasts.length = 0;
+    this.text = this.hintText = null;
+    this.dialogue(null);
+    this.setMission(null);
+    this.setNav(null);
   }
 
   _set(el, prop, value) {
@@ -385,7 +368,6 @@ export class Hud {
   }
   setMission(m) {
     this._set(this.el.mission, 'hidden', !m);
-    if (this.restart) this._set(this.restart, 'hidden', !m);
     if (!m) return;
     this._set(this.el.mTitle, 'text', m.title);
     this._set(this.el.mTime, 'text', m.time);
@@ -416,7 +398,6 @@ export class Hud {
   update(dt) {
     const game = this.game, P = game.player;
     if (!P) return;
-    if (this.baseSens === undefined && game.cam?.sensitivity) this._applySensitivity();
     const hint = this.talking ? null : this.hintText || this.text;
     this.hintText = null;
     this._set(this.el.prompt, 'hidden', !hint || this.full);

@@ -17,6 +17,8 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
 const OFFS = [0, 0, 0.24, 0, -0.24, 0, 0, 0.2, 0, -0.2];
 
+const BASE_SENSITIVITY = 0.0022; // radians per pixel
+
 export class CameraRig {
   constructor(game) {
     this.game = game;
@@ -25,12 +27,20 @@ export class CameraRig {
     if (game.renderer && 'highPrecision' in game.renderer) game.renderer.highPrecision = true;
     this.yaw = 0;
     this.pitch = -0.12;
-    this.sensitivity = 0.0022;
-    this.invertY = false;
+    this.sensScale = 1;
     try {
-      const s = Number(globalThis.localStorage?.getItem('mouseSensitivity'));
-      if (s > 0) this.sensitivity = s;
+      const store = globalThis.localStorage;
+      const s = Number(store?.getItem('chicago.sensitivity')), old = Number(store?.getItem('mouseSensitivity'));
+      if (s > 0) this.sensScale = s;
+      if (old > 0) { // the earlier second setting, folded into the one scale
+        this.sensScale *= old / BASE_SENSITIVITY;
+        store.removeItem('mouseSensitivity');
+        store.setItem('chicago.sensitivity', String(this.sensScale));
+      }
     } catch { /* storage blocked */ }
+    this.sensScale = Math.max(0.2, Math.min(3, this.sensScale));
+    this.sensitivity = BASE_SENSITIVITY * this.sensScale;
+    this.invertY = false;
     this.p = { ...PROFILES.foot };
     this.pivot = new THREE.Vector3();
     this.last = new THREE.Vector3();
@@ -42,9 +52,12 @@ export class CameraRig {
     this.mode = 'foot';
   }
 
-  setSensitivity(s) {
-    this.sensitivity = s;
-    try { globalThis.localStorage?.setItem('mouseSensitivity', String(s)); } catch { /* storage blocked */ }
+  /** 1 is the default; 0.2 to 3. Kept between visits. */
+  setSensitivityScale(scale) {
+    if (!(scale > 0)) return;
+    this.sensScale = Math.max(0.2, Math.min(3, scale));
+    this.sensitivity = BASE_SENSITIVITY * this.sensScale;
+    try { globalThis.localStorage?.setItem('chicago.sensitivity', String(this.sensScale)); } catch { /* storage blocked */ }
   }
 
   snap(yaw) { if (yaw !== undefined) this.yaw = yaw; this.ready = false; }

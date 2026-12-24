@@ -15,12 +15,31 @@
   #track { width: min(340px, 70vw); height: 5px; background: #ffffff1f; border-radius: 3px; overflow: hidden; }
   #bar { height: 100%; width: 4%; background: #f2b661; transition: width .2s; }
   #loadtext { margin-top: 12px; opacity: .7; }
-  #pause { background: #0b1017b3; z-index: 10; cursor: pointer; }
+  #pause { background: #0b1017b3; z-index: 10; }
+  #pause[data-screen=start], #pause[data-screen=closed] { background: linear-gradient(90deg, #0b1017e6, #0b101766 75%); }
   #pause[hidden], #stats[hidden] { display: none; }
-  .panel { text-align: center; max-width: 560px; max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 12px 20px; line-height: 1.7; }
-  @media (max-height: 700px) { .panel { line-height: 1.45; font-size: 13px; } .panel h1 { margin-bottom: 8px; font-size: 34px; } }
-  #pause-hint { font-size: 18px; color: #f2b661; margin-bottom: 14px; }
-  .keys { opacity: .8; }
+  .panel { text-align: center; width: min(560px, 100%); scrollbar-width: thin; max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 12px 20px; line-height: 1.7; }
+  @media (max-height: 760px) { .panel { line-height: 1.45; font-size: 13px; } .panel h1 { margin-bottom: 4px; font-size: 32px; } #menu { gap: 5px; } #menu > button { min-height: 40px; } .credit { margin-top: 10px !important; } }
+  #pause-hint { font-size: 16px; color: #f2b661; min-height: 1.45em; margin-bottom: 6px; }
+  #menu { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  #menu > button, #menu .row, #menu dl, #menu p { width: min(420px, 100%); }
+  #menu p { margin: 0 0 4px; }
+  #menu button { font: inherit; font-size: 16px; color: inherit; min-height: 42px; padding: 4px 16px; background: #1b2433e6; border: 1px solid #f2b66155; border-radius: 8px; cursor: pointer; line-height: 1.35; }
+  #menu button:hover:not([disabled]) { background: #2a364b; }
+  #menu button:focus, #menu input:focus { outline: 3px solid #f2b661; outline-offset: 2px; }
+  #menu button[disabled] { opacity: .4; cursor: default; }
+  #menu small { display: block; font-size: 12px; opacity: .65; }
+  #menu .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  #menu .row > button:first-child { flex: 1; }
+  #menu .row > .small { align-self: stretch; }
+  #menu label.row { min-height: 42px; }
+  #menu input { width: 200px; height: 40px; margin: 0; accent-color: #f2b661; cursor: pointer; }
+  #menu dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; text-align: left; }
+  #menu dt { color: #f2b661; white-space: nowrap; }
+  #menu dd { margin: 0; }
+  #menu-fade { position: fixed; inset: 0; z-index: 12; display: flex; align-items: center; justify-content: center; background: #05080c; animation: menu-fade .2s; }
+  #menu-fade[hidden] { display: none; }
+  @keyframes menu-fade { from { opacity: 0; } }
   .credit { margin-top: 18px; font-size: 12px; opacity: .6; }
   #gpu-note { margin-top: 16px; padding: 10px 14px; border: 1px solid #f2b66166; border-radius: 6px; font-size: 13px; line-height: 1.5; cursor: default; }
   #gpu-note button { margin-left: 10px; font: inherit; color: inherit; background: #ffffff1a; border: 0; border-radius: 4px; padding: 2px 10px; cursor: pointer; }
@@ -31,14 +50,12 @@
 <div id="loading"><h1>CHICAGO</h1><div id="track"><div id="bar"></div></div><div id="loadtext">Starting</div></div>
 <canvas id="game"></canvas>
 <div id="pause" hidden><div class="panel">
-  <h1 id="pause-title">Paused</h1>
-  <div id="pause-hint">Click to resume</div>
-  <div class="keys">
-    WASD move &middot; mouse look &middot; Space jump &middot; Shift dash &middot; Ctrl / C slide<br>
-    F enter or leave a vehicle &middot; Esc pause &middot; F3 statistics
-  </div>
+  <h1 id="pause-title">Chicago</h1>
+  <div id="pause-hint"></div>
+  <div id="menu"></div>
   <div class="credit">Map data &copy; OpenStreetMap contributors, Overture Maps Foundation</div>
 </div></div>
+<div id="menu-fade" hidden>Loading</div>
 <pre id="stats" hidden></pre>
 <script type="module" src="/src/main.js"></script>
 </body>
