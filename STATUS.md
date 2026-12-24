@@ -2,18 +2,20 @@
 
 Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/): downtown with matched stations, trains and buses.
-**On the branch, not live:** the whole city, streamed. **Next release:** full map + start menu. **After that:** all CTA lines.
+**Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-24): the whole city, streamed, with start menu and saved games.
+**Next:** clipping fixes, then all CTA lines.
 
-## Next release: full map and start menu
+## Released: full map and start menu
+204 regions (39 MB, median 208 KB each), streaming, neighbourhood look, traffic and people everywhere, city map with fast travel, vehicles around the city,
+start and pause menus, saves, browser shortcuts blocked in play. All tests passed; toured 8 neighbourhoods locally and 2 on the live page without errors.
+Ctrl+W in fullscreen still needs a hand check in Chrome or Edge.
+
+## Now: clipping check (owner's request)
 | Piece | Owner | State |
 |---|---|---|
-| Region files for all of Chicago | MAP | done: 204 regions, 39 MB (median 208 KB each) |
-| Streaming, detail rings, neighbourhood look | WORLD | done; parking lots stay plain pavement until the next map data build (with the CTA lines) |
-| Traffic, people, city map with fast travel | LIFE | junction jams fixed (0 of 80 runs); downtown still gridlocks slowly when the player stays put for minutes, being fixed |
-| Movement across regions, vehicles around the city | MOVE | done |
-| Start menu, saves, shortcuts blocked in play | MOVE | done, scales with the screen; Ctrl+W in fullscreen needs a hand check in Chrome or Edge |
-| Full test | Opus | tour of 8 neighbourhoods passed; left: all tests once more after the gridlock fix, then the live page |
+| Camera, player, vehicles, parked cars at junction mouths | MOVE | started |
+| Static city: props in buildings or roads, flickering surfaces, collision matches what is drawn | WORLD | started |
+| People, traffic, buses, trains | LIFE | started |
 
 ## After that, in the owner's order
 | Piece | Owner | State |
@@ -30,9 +32,9 @@ Map, 11 landmarks, movement, cars, boats, helicopters, traffic, people, 8 named 
 five line routes with running trains, buses, destination signs, street signs, sound, GitHub Pages release on every push to `main`.
 
 ## Measured (no graphics card: software renderer)
-| | Live downtown | Whole city (branch) |
+| | Downtown-only version | Whole city (live) |
 |---|---|---|
-| Playable | 2.3-3.2 s on the live page | 2.5-3.4 s locally (pre-streaming build on the same machine: 3.8-4.0 s) |
+| Playable | 2.3-3.2 s | 2.3 s on the live page |
 | Draw calls | 88-143 | up to 117 on the test flights |
 | Triangles | | up to 1.72 M |
 | Streaming work per frame (CPU time) | | p99 1.4 ms, worst 9.3 ms (1 of 10,509 frames over 6 ms) |
