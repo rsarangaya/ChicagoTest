@@ -286,12 +286,18 @@ function stationBoards(labels, items) {
       if (!spots?.length) spots = [-0.3, 0, 0.3].map((f) => ({ x: pl.x + dx * f * pl.len - dz * 1.2, z: pl.z + dz * f * pl.len + dx * 1.2 }));
       for (const sp of spots) {
         // yaw: front normal (sin yaw, cos yaw), so the board runs along (cos yaw, -sin yaw)
-        const x = sp.x, z = sp.z, y = sp.y ?? 9.75, yaw = sp.yaw ?? Math.atan2(-dz, dx);
+        const floor = pl.floor ?? 7.6, x = sp.x, z = sp.z, y = sp.y ?? floor + 2.15, yaw = sp.yaw ?? Math.atan2(-dz, dx);
         add(x, y, z, yaw, 2.4, 0.5, 0.06, big);
-        for (const side of [-1.05, 1.05]) add(x + Math.cos(yaw) * side, (y - 0.25 + 7.6) / 2, z - Math.sin(yaw) * side, yaw, 0.07, y - 0.25 - 7.6, 0.07, 0);
+        for (const side of [-1.05, 1.05]) add(x + Math.cos(yaw) * side, (y - 0.25 + floor) / 2, z - Math.sin(yaw) * side, yaw, 0.07, y - 0.25 - floor, 0.07, 0);
       }
     }
     for (const foot of st.stairs) {
+      if (!st.platforms.length) {   // a subway entrance: the name beside its kiosk
+        const yaw = st.entrance?.yaw ?? 0;
+        add(foot.x, 2.95, foot.z, yaw, 2.2, 0.46, 0.07, big);
+        add(foot.x, 1.42, foot.z, yaw, 0.09, 2.6, 0.09, 0);
+        continue;
+      }
       // nearest platform gives the way the stair runs
       let pl = st.platforms[0], best = Infinity;
       for (const c of st.platforms) {
