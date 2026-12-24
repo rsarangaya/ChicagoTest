@@ -37,7 +37,7 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 What the check found: the whole city lies on one level, so overpasses, ramps and expressways cross at grade; only trees mapped one by one are drawn (891 of 952 parks over 0.8 ha have
 less than one per hectare); any ground without a mapped use becomes pavement; mapped businesses are not used at all. Google Maps data may not be copied into a game (its terms) and is not needed:
 Overture places (free, open licence) has 334,000 places here with brand names, and photos may be looked at for reference.
-1. **MOVE, mouse:** never play with the mouse not captured. No lock, no game: pause at once and ask for a click. Whatever the cause, looking around must never stop at a screen edge.
+1. **MOVE, mouse:** the mouse is locked to the game from the click on Play and never leaves it; no pausing and no prompt for a missing lock (owner's decision): it is taken back silently, and looking around never stops at a screen edge. Only Escape or switching windows frees it.
 2. **MAP, ground:** nothing solid in a roadway (started), trees in parks, no stray scraps of path in grass, no empty pavement where there is a yard, a lot or a verge.
    Road widths, sidewalks and missing building heights come from the city's own survey (data.cityofchicago.org: curb lines 2010, sidewalks 2011, building footprints); where a road was rebuilt since, Overture wins.
 3. **WORLD, businesses:** `tools/places.py` + `src/shops.js`: brand names on the real buildings, gas stations with canopy, pumps and price sign, a plain building with a parking lot where a business is mapped and no building is.
