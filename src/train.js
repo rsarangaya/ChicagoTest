@@ -241,9 +241,16 @@ export class Train {
     this.lines.forEach((L, li) => {
       if (!L.stops.length) return;
       const gap = L.stops.some(s => LOOP.has(s.name)) ? LOOP_SPACING : SPACING;
-      for (let s = L.stops[0].head, n = 0; s < L.len - 120; s += gap, n++) {
+      // branches that share a trunk start half a headway apart, and a train whose spot is taken looks a little further on
+      const twin = this.lines.findIndex(o => o.name === L.name && o.stops[0].station === L.stops[0].station);
+      for (let s = L.stops[0].head + (li !== twin ? gap / 2 : 0), n = 0; s < L.len - 120; s += gap, n++) {
         const t = this._train();
-        if (this._place(t, li, s)) t.dwell = t.atStop ? (n * 5) % DWELL : 0;
+        for (let on = 0; on < gap - 600 && s + on < L.len - 120; on += 300) {
+          if (!this._place(t, li, s + on)) continue;
+          t.dwell = t.atStop ? (n * 5) % DWELL : 0;
+          break;
+        }
+        if (!t.active) this.trains.pop();
       }
     });
   }
@@ -518,7 +525,7 @@ export class Train {
 
   /** The train at the last stop takes over the line going back: it now leads with its other end. */
   _turnBack(t) {
-    const from = t.line, li = from.next[(t.id + t.turns) % from.next.length], M = this.lines[li];
+    const from = t.line, li = from.next[(from.turnN ??= 0) % from.next.length], M = this.lines[li];
     const old = { li: t.li, s: t.s };
     this._releaseTo(t, t.res * DS);
     t.line = M; t.li = li; t.s = M.stops[0].head;
@@ -532,11 +539,11 @@ export class Train {
       // two terminals' trains can want each other's track: an empty one goes to the yard and comes out when it is free
       if (this.riding?.train !== t && (t.slot < 0 || (t.waits += 3) > 45)) {
         this._remove(t);
-        t.line = M; t.li = li; t.dwell = 0; t.waits = 0;
+        t.line = M; t.li = li; t.dwell = 0; t.waits = 0; from.turnN++;
       }
       return;
     }
-    t.turns++; this.stats.turned++; t.waits = 0;
+    t.turns++; this.stats.turned++; t.waits = 0; from.turnN++;   // branches take turns
     t.atStop = M.stops[0]; t.side = t.atStop.side; t.next = 0; t.dwell = 0; t.open = 0; t.v = 0; t.said = 0; t.stopped = 0;
     t.dest = destination(M, t.s - LEN / 2);
     this.stats.served[li][0]++;

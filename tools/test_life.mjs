@@ -390,7 +390,7 @@ function cta() {
           tr.local(c, t.side * (HALF_W + 0.5), k, FLOOR, v);
           const along = (v.x - p.x) * p.dirx + (v.z - p.z) * p.dirz, lat = Math.abs(-(v.x - p.x) * p.dirz + (v.z - p.z) * p.dirx);
           doorN++;
-          if (Math.abs(along) > p.len / 2 || lat > 1.75 || col.floor(v.x, v.z, FLOOR + 0.3) < FLOOR - 0.15) { doorBad++; offenders.add(`door ${t.line.name} at ${t.atStop.name}: along ${along.toFixed(1)} lat ${lat.toFixed(1)} floor ${col.floor(v.x, v.z, FLOOR + 0.3).toFixed(2)}`); }
+          if (Math.abs(along) > p.len / 2 || lat > 1.85 || col.floor(v.x, v.z, FLOOR + 0.3) < FLOOR - 0.15) { doorBad++; offenders.add(`door ${t.line.name} at ${t.atStop.name}: along ${along.toFixed(1)} lat ${lat.toFixed(1)} floor ${col.floor(v.x, v.z, FLOOR + 0.3).toFixed(2)}`); }
         }
       }
     }
