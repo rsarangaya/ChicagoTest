@@ -133,6 +133,7 @@ export class FarShadow {
 
   removeCaster(mesh) {
     this.scene.remove(mesh);
+    mesh.dispatchEvent({ type: 'dispose' }); // frees the renderer's hold on it
     if (this._queue) {
       const i = this._queue.indexOf(mesh);
       if (i >= 0) this._queue.splice(i, 1);

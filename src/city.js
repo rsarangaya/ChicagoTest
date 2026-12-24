@@ -323,7 +323,7 @@ export class City {
       }
       if (!best) {
         // the far layer comes once the surroundings are in
-        if (!this._farAsked && this.tiles.size > 3) { this._farAsked = true; this._worker.postMessage({ type: 'far' }); }
+        if (!this._farAsked && (this.tiles.size > 3 || (this.tiles.size && !this._busy.size))) { this._farAsked = true; this._worker.postMessage({ type: 'far' }); }
         break;
       }
       this._busy.set(best.id, best.msg);
@@ -407,6 +407,9 @@ export class City {
     for (const mesh of [tile.mesh, tile.marks]) {
       if (!mesh) continue;
       this.game.scene.remove(mesh);
+      // the renderer keeps a render object (and with it the mesh and its arrays) for every mesh it has drawn,
+      // listed on the shared material; only this event on the mesh itself lets it go
+      mesh.dispatchEvent({ type: 'dispose' });
       mesh.geometry.dispose();
     }
     if (tile.caster) this.farShadow.removeCaster(tile.caster);

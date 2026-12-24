@@ -23,7 +23,7 @@ Updated 2026-12-23. Phase 1, downtown.
 | Piece | Owner | State |
 |---|---|---|
 | 4a Region files for all of Chicago | MAP | built: 204 regions, 39 MB; waiting for the in-game check |
-| 4a Streaming, detail rings, neighbourhood look | WORLD | started |
+| 4a Streaming, detail rings, neighbourhood look | WORLD | works; removing load spikes (worst 16 ms), lane lines and blank lots |
 | 4b Traffic, people, city map everywhere | LIFE | tests pass; fixing cars that sometimes jam a junction (3 of 20 runs) |
 | 4b Movement across regions, vehicles, fast travel | MOVE | done, waiting for a test on the real regions |
 | Start menu, saves, shortcuts blocked in play | MOVE | started |
