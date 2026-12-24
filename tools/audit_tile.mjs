@@ -95,7 +95,7 @@ export function auditTile(t, out, extras, stats) {
       if (d < R * 0.75 - 0.03) { hit('tree canopy through facade', R - d, x, z); break; }
     }
     if (near(x, z).some((b) => b.lo >= 4 && b.lo < 7 && inRing(b.ring, x, z))) hit('tree through L deck', 1, x, z);
-    if (!solidAt(x, z)) hit('tree trunk without collision', 1, x, z);
+    if (!col.push({ x, z }, 0.4, 0.5, 1.7)) hit('tree trunk without collision', 1, x, z); // a thick trunk's walls are 0.38 from its middle
   }
   for (let i = 0; i < lamps.length; i += 3) {
     const x = lamps[i], z = lamps[i + 1], a = lamps[i + 2];

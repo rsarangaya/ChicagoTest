@@ -1,7 +1,7 @@
 // Decodes and meshes the city. Also importable from Node (tools/test_collision.mjs):
 // the pure functions are exported and the message handler only installs itself inside a worker.
 import earcut from 'three/src/extras/lib/earcut.js';
-import { parkTrees } from './parks.js';
+import { ground, grown, parkTrees } from './parks.js';
 import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
 import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey } from './regions.js';
 
@@ -174,10 +174,14 @@ export class ColBuilder {
   constructor() { this.f = []; this.w = []; }
   tri(ax, ay, az, bx, by, bz, cx, cy, cz) { this.f.push(ax, ay, az, bx, by, bz, cx, cy, cz); }
   wall(x0, z0, x1, z1, y0, y1) { this.w.push(x0, z0, x1, z1, y0, y1); }
-  // a trunk or post: a small square you cannot walk through (Collision.ray looks past walls this short)
+  // a trunk or post: a small square you cannot walk through (Collision.ray looks past walls this short, so the
+  // sides of a thick trunk are made of two)
   post(x, z, half, y1) {
-    this.wall(x - half, z - half, x + half, z - half, 0, y1); this.wall(x + half, z - half, x + half, z + half, 0, y1);
-    this.wall(x + half, z + half, x - half, z + half, 0, y1); this.wall(x - half, z + half, x - half, z - half, 0, y1);
+    for (let n = half > 0.19 ? 2 : 1, k = 0, d = 2 * half / n; k < n; k++) {
+      const a = k * d - half, b = a + d;
+      this.wall(x + a, z - half, x + b, z - half, 0, y1); this.wall(x + half, z + a, x + half, z + b, 0, y1);
+      this.wall(x - a, z + half, x - b, z + half, 0, y1); this.wall(x - half, z - a, x - half, z - b, 0, y1);
+    }
   }
   // kind per floor triangle: 1 walkable (facing up), 0 ceiling (ray only)
   build(kinds) {
@@ -389,6 +393,18 @@ function surroundings(t, city) {
         if (b.hi <= 1 || b.lo >= 4) continue;
         if (inRing(b.ring, x, z)) return 0;
         d = Math.min(d, ringDistance(b.ring, x, z));
+      }
+      return d;
+    },
+    // distance to the nearest building of any kind, the L's deck included, up to max (at most 7 m)
+    reach: (x, z, max) => {
+      let d = max;
+      for (let k = 0; k < 4; k++) {
+        for (const b of at(x + (k & 1 ? max : -max), z + (k & 2 ? max : -max))) {
+          if (b.hi <= 1) continue;
+          if (inRing(b.ring, x, z)) return 0;
+          d = Math.min(d, ringDistance(b.ring, x, z));
+        }
       }
       return d;
     },
@@ -1856,7 +1872,13 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     if (!park(x, z) || ![[9, 0], [-9, 0], [0, 9], [0, -9]].every(([p, q]) => grass(x + p, z + q))) continue;
     if (bench(x, z, Math.cos(a), Math.sin(a), 0) && rnd2() < 0.4) ring(x, z, [1.8], can);
   }
-  for (let i = 0; i < t.trees.length; i += 2) tree(t.trees[i], t.trees[i + 1], 0.75 + rnd() * 0.55, rnd());
+  // mapped trees in parks and cemeteries wait, to be full-grown with the rest (parks.js)
+  const green = ground(t, park || parkland(t, city)), mapped = [];
+  for (let i = 0; i < t.trees.length; i += 2) {
+    const x = t.trees[i], z = t.trees[i + 1], scale = 0.75 + rnd() * 0.55, spin = rnd();
+    if (grown(green, x, z)) mapped.push(x, z, scale, spin);
+    else tree(x, z, scale, spin);
+  }
   // parkway trees along residential streets
   if (houses >= 25) for (const i of roads.edgeTiles[ti]) {
     const e = city.graph.edges[i];
@@ -1869,11 +1891,12 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
       }
     }
   }
-  // park trees: after everything else, so nothing generated crowds a mapped tree, a bench or a sign
+  // park trees: after everything else, so nothing generated crowds a street tree, a bench or a sign
   for (let i = 0; i < spots?.length; i += 2) occupy(spots[i], spots[i + 1], 2);
-  parkTrees(t, city, {
-    grass, park: park || parkland(t, city), around, vacant, onBorder,
-    inside: (polys) => insideOf(nearPolys(polys, t, 8), t.z0 - 8, t.z1 + 8),
+  const standing = posts.flat();
+  for (let i = 0; i < lamps.length; i += 3) standing.push(lamps[i], lamps[i + 1]);
+  parkTrees(t, green, {
+    around, vacant, onBorder, mapped, posts: standing, small: tree,
     add: (x, z, scale, spin) => { trees.push(x, z, scale, spin); occupy(x, z, 0.8); },
   });
   return { trees: new Float32Array(trees), lamps: new Float32Array(lamps), cans: new Float32Array(cans), benches: new Float32Array(benches) };

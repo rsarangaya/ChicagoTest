@@ -195,7 +195,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
     const { trees, lamps, cans, benches } = placeProps(t, city, roads, at, bare ? null : spots);
     Object.assign(msg, { trees, lamps, cans, benches });
-    for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], 0.17 * trees[i + 2], 2.6 * trees[i + 2]);
+    for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], Math.min(0.38, 0.17 * trees[i + 2]), 2.6 * trees[i + 2]);
     for (let i = 0; i < lamps.length; i += 3) col.post(lamps[i], lamps[i + 1], 0.1, 6.2);
     for (let i = 0; i < msg.posts.length; i += 4) col.post(msg.posts[i], msg.posts[i + 1], 0.1, 4.4);
     for (let i = 0; i < cans.length; i += 3) col.post(cans[i], cans[i + 1], 0.22, 1.1);
