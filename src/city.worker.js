@@ -271,11 +271,12 @@ const onBorder = (ax, az, bx, bz) => (Math.abs(ax - bx) < 0.05 && onGrid(ax)) ||
 
 // ---------------------------------------------------------------- what stands around a tile
 // point-in-polygons with the edges bucketed in 8 m strips, so thousands of tests stay cheap
-function insideOf(polys) {
+function insideOf(polys, from = -Infinity, to = Infinity) {
   const strips = new Map();
   polys.forEach((p, id) => {
     for (const r of p) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
       const z0 = Math.min(r[i + 1], r[j + 1]), z1 = Math.max(r[i + 1], r[j + 1]);
+      if (z1 < from || z0 > to) continue; // only the strips that will be asked about
       for (let k = Math.floor(z0 / 8); k <= Math.floor(z1 / 8); k++) {
         let list = strips.get(k);
         if (!list) strips.set(k, list = []);
@@ -346,7 +347,7 @@ function surroundings(t, city) {
   }
   const at = (x, z) => cells.get(Math.floor(x / 16) * 65536 + Math.floor(z / 16)) || [];
   s = {
-    road: insideOf(roads),
+    road: insideOf(roads, z0, z1),
     // a building other than own that fills (x, y, z)
     filled: (x, z, y, own) => at(x, z).some((b) => b !== own && b.lo < y && b.hi > y && inRing(b.ring, x, z)),
     // distance to the nearest facade between heights 2.5 and 4, up to 4 m; 0 inside
@@ -402,8 +403,9 @@ function building(m, col, b, rnd, details) {
     }
     return;
   }
-  // tiny seeded height offset stops coplanar roofs of overlapping parts from flickering
-  const top = hi + (style === 0 ? 0 : (rnd() - 0.5) * 0.09);
+  // overlapping footprints must not share a roof plane (plain parts end at hi)
+  rnd(); // keeps the seeded colours and roof boxes as they were
+  const top = style === 0 ? hi : roofY(b);
   m.flat(ring, null, top, 1, rr, rg, rb, S.roof, col);
   if (!details || style === 0 || hi < 9) return;
   const area = Math.abs(ringArea(ring));
@@ -731,13 +733,42 @@ export const AUDIT = { list: null };
 // the same building looks the same wherever and whenever it is meshed
 const seedOf = (b) => Math.imul(Math.round(b.ring[0] * 10), 73856093) ^ Math.imul(Math.round(b.ring[1] * 10), 19349663) ^ Math.round(b.hi * 10);
 
-// up to 9 cm under the eave, fixed by the footprint
-const roofY = (b) => b.hi - ((seedOf(b) >>> 3) % 16) * 0.006;
+// flat roofs sit just under the eave; where footprints overlap, each takes its own plane so they cannot flicker
+const roofY = (b) => b.roof ?? b.hi - 0.015;
+function setRoofs(buildings) {
+  const cells = new Map();
+  for (const b of buildings) {
+    const r = b.ring, n = r.length / 2;
+    let x = 0, z = 0, x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < r.length; i += 2) {
+      x += r[i] / n; z += r[i + 1] / n;
+      x0 = Math.min(x0, r[i]); x1 = Math.max(x1, r[i]); z0 = Math.min(z0, r[i + 1]); z1 = Math.max(z1, r[i + 1]);
+    }
+    const near = [];
+    for (let cz = Math.floor(z0 / 32); cz <= Math.floor(z1 / 32); cz++) {
+      for (let cx = Math.floor(x0 / 32); cx <= Math.floor(x1 / 32); cx++) {
+        const k = cx * 65536 + cz;
+        let list = cells.get(k);
+        if (!list) cells.set(k, list = []);
+        for (const o of list) {
+          if (Math.abs(o.top - b.hi) < 0.25 && (inRing(o.ring, x, z) || inRing(r, o.x, o.z))) near.push(o.top);
+        }
+        list.push(b.entry ||= { ring: r, x, z, top: 0 });
+      }
+    }
+    // the plain parts (style 0) keep the eave itself
+    let top = b.style === 0 ? b.hi : b.hi - 0.015;
+    if (b.style !== 0) while (near.some((v) => Math.abs(v - top) < 0.013)) top -= 0.014;
+    b.entry.top = b.roof = top;
+    b.entry = null;
+  }
+}
 
 /** simple: shell only (no roof detail, kerbs, garages or collision). ox, oz: origin of the returned positions. */
 export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = null } = {}) {
   const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
   const poles = [];
+  setRoofs(t.buildings);
   for (const b of t.buildings) {
     if (b.style === HOUSE || b.style === INDUSTRIAL) {
       if (b.style === HOUSE) house(m, col, b, rand(seedOf(b)), simple, city, poles, t);
@@ -1295,7 +1326,7 @@ export function placeProps(t, city, roads, posts = []) {
   const rnd = rand(seed);
   const lamps = [];
   const ti = t.tz * city.NX + t.tx;
-  const around = surroundings(t, city), walk = insideOf([...t.layers[1], ...t.layers[2]]);
+  const around = surroundings(t, city), walk = insideOf([...t.layers[1], ...t.layers[2]], t.z0 - 24, t.z1 + 24);
   // what already stands, by 4 m cell, so nothing shares a spot
   const taken = new Map();
   const occupy = (x, z, r) => {
