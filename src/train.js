@@ -736,7 +736,7 @@ export class Train {
     geo.setAttribute('position', pos); geo.setAttribute('color', col);
     const m = this.tunnel = new Mesh(geo, new MeshBasicMaterial({ vertexColors: true, side: DoubleSide, fog: false }));
     m.frustumCulled = false; m.visible = false; m.userData.below = true;
-    this.game.scene?.add(m);
+    if (this.game.scene) setTimeout(() => this.game.scene.add(m), 1500);   // its shader is not worth holding the first frame for
     for (const o of [this.body, this.door, this.boards.mesh, ...this.panes]) o.userData.below = true;
     this._hidden = [];
   }

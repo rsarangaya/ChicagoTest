@@ -94,7 +94,7 @@ async function main() {
   if (landmarks.addLandmarks) {
     const before = new Set(scene.children);
     try {
-      landmarks.addLandmarks(scene);
+      landmarks.addLandmarks(scene, camera);
       for (const child of scene.children) {
         if (before.has(child)) continue;
         child.updateMatrixWorld(true);

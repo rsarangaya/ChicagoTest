@@ -16,7 +16,13 @@ trees through facades 2,491 -> 0; walls you could walk through 6,818 -> 2; porch
 Left: rotor tips can graze pitched roofs, hands and feet can poke into walls in a jump or slide, and 4,776 buildings stand in roads in the map data (fixed with the CTA map build).
 
 ## Now: all eight CTA lines
-MAP works in a separate worktree: data for 136 stations is built; trains on all lines, parking lots and neighbourhood names are being put into the game.
+Built and tested in MAP's worktree, not yet released: trains on all eight lines (136 stations, 102 above ground with
+platforms), parking lots, neighbourhood names, and a station pass that turns the map's station footprints into station
+houses, canopies or nothing (`docs/station-buildings.tsv` lists each one). Station checks: `node tools/test_cta.mjs`.
+
+Known limits of this release: no Evanston stations (Purple ends at Howard here); the Yellow Line ends at
+Oakton-Skokie; underground stations are entrances only; station designs outside downtown are simplified.
+Buildings standing in roads or water and overlapping each other are left for the next release.
 
 ## After that, in the owner's order
 | Piece | Owner | State |

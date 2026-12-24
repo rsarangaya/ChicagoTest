@@ -859,6 +859,7 @@ function addOutlying(scene, material, camera) {
   if (!camera || typeof window === 'undefined') return jobs.forEach((job) => job.run());
   // in the browser only what is within sight, one cell at a time: nothing of this is needed for the first frame
   const step = () => {
+    if (!window.__game?.stats) return setTimeout(step, 300);   // never in the way of the first frame
     const { x, z } = camera.position;
     let best = -1, bd = 2600;
     jobs.forEach((job, i) => { const d = Math.hypot(job.x - x, job.z - z); if (d < bd) { bd = d; best = i; } });
