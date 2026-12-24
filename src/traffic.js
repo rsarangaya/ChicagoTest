@@ -27,6 +27,9 @@ export function addInteract(game, fn) {
   game.interact = player => !!fn(player) || !!prev?.(player);
 }
 
+/** The clock LIFE's time slicing goes by; tests of behaviour freeze it so that a run does not depend on the machine. */
+export const clock = { now: () => performance.now() };
+
 /**
  * LIFE work too big for one frame (graph repairs, route finding, searches for a spot): generators run in order,
  * a slice of `budget` ms per frame. Whatever they hold must stay safe to read while they wait.
@@ -36,12 +39,12 @@ export class Jobs {
   add(job) { this.list.push(job); return job; }
   get idle() { return !this.list.length; }
   run(ms = this.budget) {
-    const end = performance.now() + ms;
+    const end = clock.now() + ms;
     while (this.list.length) {
       let done = true;
       try { done = this.list[0].next().done; } catch (err) { console.error('job failed', err); }
       if (done) this.list.shift();
-      if (performance.now() >= end) return;
+      if (clock.now() >= end) return;
     }
   }
   flush() { this.run(Infinity); }
@@ -506,10 +509,10 @@ export class Traffic {
   _spawn(tries, anywhere) {
     let live = 0;
     for (let i = 0; i < CARS; i++) if (this.cars[i].active) live++;
-    const stop = performance.now() + 0.7; // a try that goes a long way round costs far more than most
-    for (let i = 0; i < CARS && tries > 0 && live < this.target && performance.now() < stop; i++) {
+    const stop = clock.now() + 0.7; // a try that goes a long way round costs far more than most
+    for (let i = 0; i < CARS && tries > 0 && live < this.target && clock.now() < stop; i++) {
       if (this.cars[i].active) continue;
-      while (tries-- > 0 && performance.now() < stop) if (this.trySpawn(i, this._px, this._pz, this._fx, this._fz, anywhere)) { live++; break; }
+      while (tries-- > 0 && clock.now() < stop) if (this.trySpawn(i, this._px, this._pz, this._fx, this._fz, anywhere)) { live++; break; }
     }
     return this.target - live;
   }
@@ -561,6 +564,8 @@ export class Traffic {
               if (c.waited > 7) continue;
             }
           }
+          // stood long inside a junction: squeeze through rather than keep the knot (sooner for one of two that are both stuck)
+          if (c.conn && id < this.total && !o.knocked && (c.waited > 14 || (c.waited > 7 && o.waited > 5 && i < id))) continue;
           c.blocker = id;
           return dist - front - 1.2;
         }

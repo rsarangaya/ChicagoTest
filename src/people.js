@@ -9,7 +9,7 @@ import {
 } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
-import { putMatrix, addInteract, ready } from './traffic.js';
+import { putMatrix, addInteract, ready, clock } from './traffic.js';
 import { Npc } from './npc.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
@@ -190,6 +190,7 @@ export class People {
     this.kept = new Map();         // edge -> what to take back out of those when its region goes
     this.walks = new Map();        // 64 m cell -> crosswalks with a kerb in it
     this.tileWalks = new Map();
+    this.fair = new WeakMap();      // edge object -> [left, right] side fit to walk
     this.E = [];                   // edge objects taken in, by id
     this.jobs = game.jobs;         // run by traffic; without it everything is done at once
     this.target = STREET;
@@ -399,6 +400,23 @@ export class People {
     return y > 0.08 && y < 0.3;
   }
 
+  /** Whether one side of a street is pavement for most of its length. Some run along a second carriageway instead. */
+  _fair(e, side) {
+    let known = this.fair.get(e);
+    if (!known) this.fair.set(e, known = [undefined, undefined]);
+    const k = side > 0 ? 1 : 0;
+    if (known[k] !== undefined) return known[k];
+    const q = {}, cut = Math.min(9, e.len * 0.3);
+    let on = 0, all = 0;
+    for (let s = cut; s <= e.len - cut; s += 4) {
+      this._walkPoint(e, s, side, q);
+      if (!ready(this.game, q.x, q.z)) return true; // not all there yet: judge another time
+      all++;
+      if (this._paved(q.x, q.z)) on++;
+    }
+    return known[k] = on >= all * 0.7;
+  }
+
   /** Height of walkable pavement at a walk point, or null if it is road, water or behind a wall. */
   _ground(q) {
     const col = this.game.col;
@@ -453,8 +471,8 @@ export class People {
     const q = this._walkPoint(e, s, side, this._q);
     const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
     if (d > 125 || d < 9 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
-    if (!ready(this.game, q.x, q.z)) return;
-    const y = this._ground(q);
+    if (!ready(this.game, q.x, q.z) || !this._fair(e, side)) return;
+    const y = this._ground(this._walkPoint(e, s, side, q));
     if (y === null || this._crowded(q.x, q.z, 3.5)) return;
     const p = this._free();
     if (!p) return;
@@ -486,8 +504,8 @@ export class People {
   _spawn(tries, anywhere) {
     let street = 0;
     for (const p of this.list) if (p.state && !p.plat && p.state !== 'ride') street++;
-    const stop = performance.now() + 0.7;
-    for (; tries > 0 && street < this.target && performance.now() < stop; tries--) {
+    const stop = clock.now() + 0.7;
+    for (; tries > 0 && street < this.target && clock.now() < stop; tries--) {
       const before = this._free();
       this._spawnStreet(this._fx, this._fz, this._cx, this._cz, anywhere);
       if (before?.state) street++;
@@ -534,7 +552,7 @@ export class People {
           }
           const q = this._walkPoint(e, s, k, at);
           let d = (q.x - x) ** 2 + (q.z - z) ** 2;
-          if (d >= bd || !this._paved(q.x, q.z)) continue;
+          if (d >= bd || !this._paved(q.x, q.z) || !this._fair(e, k)) continue;
           // a point reached without stepping into the road counts as much nearer
           if (this._roadOn(x, z, q.x, q.z) > 1) d += 3600;
           d += this.rand() * 25; // so that people coming off one kerb do not all head for one spot
@@ -560,6 +578,7 @@ export class People {
       const n = g.edges[ei], dir = n.a === node ? 1 : -1;
       const s = dir > 0 ? Math.min(inset, n.len * 0.45) : Math.max(n.len - inset, n.len * 0.55);
       for (let side = -1; side <= 1; side += 2) {
+        if (!this._fair(n, side)) continue;
         const q = this._walkPoint(n, s, side, this._q), qx = q.x, qz = q.z;
         if (this._ground(q) === null) continue;
         const d = Math.hypot(qx - p.x, qz - p.z), road = this._roadOn(p.x, p.z, qx, qz);
@@ -604,7 +623,10 @@ export class People {
       if ((p.dir > 0 && p.s > e.len - inB) || (p.dir < 0 && p.s < inA)) { this._nextEdge(p); return; }
       q = this._walkPoint(e, p.s, p.side, this._q);
     }
-    this._walkTo(p, q.x, q.z, off > 0.5 ? p.speed * 1.15 : p.speed * 1.02, dt);
+    // where the pavement line crosses a road mouth with no junction, hurry over it
+    if (((this.frame + p.i) & 7) === 0) p.hurry = !this._paved(p.x, p.z);
+    if (p.hurry) { p.s += p.dir * p.speed * (off < 0.5 ? 1.2 * dt : 0); q = this._walkPoint(e, p.s, p.side, this._q); }
+    this._walkTo(p, q.x, q.z, p.hurry ? p.speed * 2.4 : off > 0.5 ? p.speed * 1.15 : p.speed * 1.02, dt);
     p.cool -= dt;
     // passing a crosswalk: sometimes use it
     if (((this.frame + p.i) & 15) === 0 && p.cool <= 0 && off < 0.5 && this.rand() < 0.3 && this._useWalk(p, 3)) return;
