@@ -10,6 +10,7 @@ export const S = {
 };
 // building style bytes 6 (house) and 7 (industrial) of the map data
 const HOUSE = 6, INDUSTRIAL = 7;
+const RESIDENTIAL = 5; // road class in the graph: 0 motorway .. 4 tertiary, 5 residential and below
 const WALK_Y = 0.12, UNDER_Y = -0.9, RIVER_BOTTOM = -8;
 const BAY = [3.0, 2.6, 1.6, 3.0, 4.0, 2.4, 2.7, 5.0];
 const FLOOR = [3.6, 3.5, 3.9, 3.7, 3.4, 3.7, 3.0, 4.5];
@@ -921,6 +922,11 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
   for (const i of roads.edgeTiles[ti]) {
     const e = edges[i];
     if (e.cls > 6 || (roads.owner[e.a] >= 0 && roads.owner[e.a] === roads.owner[e.b])) continue;
+    // side streets (residential and below) carry no lane paint; downtown keeps it as it was
+    if (e.cls >= RESIDENTIAL) {
+      const k = (e.pts.length >> 2) << 1;
+      if (Math.abs(e.pts[k]) > 1792 || Math.abs(e.pts[k + 1]) > 2560) continue;
+    }
     const s0 = roads.trim(e, 0, i), s1 = e.len - roads.trim(e, 1, i);
     if (s1 - s0 <= 1.5) continue;
     let s = 0;

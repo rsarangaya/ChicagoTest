@@ -9,7 +9,7 @@ Updated 2026-12-24. Plan and order of work: `PLAN.md`.
 | Piece | Owner | State |
 |---|---|---|
 | Region files for all of Chicago | MAP | done: 204 regions, 39 MB (median 208 KB each) |
-| Streaming, detail rings, neighbourhood look | WORLD | works; fixing load spikes (worst 16 ms, target under 6), lane lines on side streets, blank lots |
+| Streaming, detail rings, neighbourhood look | WORLD | done; parking lots stay plain pavement until the next map data build (with the CTA lines) |
 | Traffic, people, city map with fast travel | LIFE | works; fixing cars that sometimes jam a junction (3 of 20 runs) |
 | Movement across regions, vehicles around the city | MOVE | done |
 | Start menu, saves, shortcuts blocked in play | MOVE | done; Ctrl+W in fullscreen needs a hand check in Chrome or Edge |
@@ -35,7 +35,7 @@ five line routes with running trains, buses, destination signs, street signs, so
 | Playable | 2.3-3.2 s on the live page | 2.5-3.4 s locally (pre-streaming build on the same machine: 3.8-4.0 s) |
 | Draw calls | 88-143 | up to 117 on the test flights |
 | Triangles | | up to 1.72 M |
-| Streaming work per frame | | p99 4.9 ms, worst 15.9 ms |
+| Streaming work per frame (CPU time) | | p99 1.4 ms, worst 9.3 ms (1 of 10,509 frames over 6 ms) |
 | City life work per frame | | p99.9 1.3 ms, worst 3.8 ms |
 | JS memory | | 80 MB, peak 175 MB on a flight to O'Hare |
 
