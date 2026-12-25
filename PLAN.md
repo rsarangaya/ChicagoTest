@@ -213,6 +213,7 @@ Today: one kind of car, one top speed (53 m/s) and one grip for all, no gears, n
 5. **Feel.** Tyre marks (one ring buffer, one draw call), smoke from spinning or sliding tyres and dust (one instanced mesh), sound of tyres, wind and impacts, a small camera shake and widening of view with speed, landing squash after a jump.
 6. **Crashes.** Speed lost and spin by where and how hard the car is hit; cars hit are pushed by mass. Visible damage only if it costs nothing: darker, bent panels by a vertex offset. A car never explodes or strands the player.
 7. **Controls.** Gamepad triggers and stick are proportional; keyboard steering eases in as now. Horn on H if the key is free. The help page lists the keys.
+   Cruise control (owner's request): C holds the current speed without W, W raises it, C / S / Space / a crash / getting out ends it; the held speed shows by the speedometer.
 - **Checks:** 0-100 km/h, braking distance from 100, top speed and corner speed per type printed by `test_move`; same result at 30, 60 and 144 Hz; every level case of phase 5 still passes; a drift can be held 5 s and ended straight by the test driver;
   no more than +2 draw calls, no allocation per frame, physics step cost at most +30 %.
 
