@@ -1,9 +1,23 @@
 # Status
 
-Updated 2026-12-24. Plan and order of work: `PLAN.md`.
+Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-24): the whole city, streamed, with start menu, saved games, all CTA lines and the owner's notes below.
-**Next:** buildings standing in roads, then landmarks.
+**Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
+**Next release:** overpasses, ramps and highway exits; station details (done, waiting: real-size station houses, open steel under the L, roofed Loop stairs). Then landmarks.
+
+## Owner's notes, second round (released 2026-12-25)
+- Mouse: locked before fullscreen can use up the click; a lost lock is taken back silently, never a pause or prompt; F3 ends with the lock state and the build id. Not confirmed on the owner's computer.
+- Ground: curbs and sidewalks from the city's survey (2010-2011), Overture where rebuilt since; empty land is grass or lots; Grant Park and the zoo are lawns; generated park trees up to full size.
+- Whole-city audit, before -> after: buildings in a road 2,082 -> 102 (96 on O'Hare's apron), over a road edge 10,907 -> 41, walls across a lane 188 -> 0, station stairs in a road 66 -> 0,
+  dead ends within 8 m of another street 702 -> 179. Slightly worse: stoops over water or no ground 19 -> 57.
+- Businesses (`tools/places.py`, `tools/bake_shops.mjs`): about 18,000 signs, 608 gas stations (some 550 with canopy and pumps), store fronts for big and freestanding stores, 41 hospitals with H signs.
+  After every city build run `node tools/bake_shops.mjs`, then `node tools/audit_shops.mjs`.
+- Stations: platforms as mapped at 107 of 115 stations; Red Line on the middle tracks; Purple Express calls at Wilson.
+- Traffic changes lanes round a parked car. Credits page in the menus.
+- Measured against the previous release (software renderer): playable 1.67 -> 1.69 s, draw calls downtown 103 -> 105, triangles +4%, city files 31.6 -> 32.4 MB gzipped, tile building level;
+  after fast travel the city filled in somewhat slower in this test (about 45 against 58 tiles after 7 s, runs vary by half). test_life p99.9 2.5 ms, test_cta 2.3 ms.
+- Known gaps: rail beds at ground level are plain brown strips; at 9 hospitals the emergency entrance does not use the mapped position (Northwestern, Rush, UI Health, Rush Oak Park, Saint Francis,
+  University of Chicago, Trinity, Resurrection, Saint Joseph); about a dozen smaller hospitals not confirmed as open in 2026.
 
 ## Released: full map and start menu
 204 regions (39 MB, median 208 KB each), streaming, neighbourhood look, traffic and people everywhere, city map with fast travel, vehicles around the city,
@@ -35,11 +49,11 @@ Overlapping buildings had walls on exactly the same plane: up to 190,945 of 518,
 Distant shadows vanished for a second or more when tiles loaded (6 of 27 maps, now 0 of 26). `tools/audit_flicker.mjs` checks both.
 Left: small wood trim on houses, thin lane lines shimmering far away. Not tested on a real graphics card.
 
-**Next:** 66 station stair feet and 3 subway entrances in a roadway, and 4,776 buildings standing in roads, 32 in water, 1,992 overlapping (map data).
-
 ## After that, in the owner's order
 | Piece | Owner | State |
 |---|---|---|
+| Overpasses, ramps and highway exits | MAP + all | drafted (`tools/levels.py`, not in the repository yet) |
+| Station details, second part | LIFE | done, needs the next city build |
 | Landmarks outside downtown, with Wrigley Field | MAP | not started |
 | Wrigleyville matched to photos | MAP + WORLD | not started |
 | Underground: Lower Wacker, Red/Blue subway stations, opening bridges | | not started |

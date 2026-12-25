@@ -47,6 +47,7 @@ Overture places (free, open licence) has 334,000 places here with brand names, a
    LIFE's traffic and MOVE's cars follow the height. Starts when 2 is in; MAP writes the format proposal into this file first. Lake Shore Drive, the Circle Interchange and the Ohio St ramps are the test cases.
 
 **Release (owner's decision, 2026-12-24):** items 1-4 go live together in one release once all have passed; nothing earlier on its own. Item 5 is the release after that.
+**Done 2026-12-25:** items 1-4, and hospitals (owner's request of the same day). Item 5 is next, together with the station details already built.
 
 ## World
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
