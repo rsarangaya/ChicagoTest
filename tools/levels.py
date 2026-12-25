@@ -247,6 +247,61 @@ def footprint(e, s, half):
     return [e.idx[i] for i in range(min(lo, k), max(hi, k + 1) + 1)]
 
 
+def overlaps(edges, apart):
+    """Carriageways of one kind (expressway or street) on one level that lie over each other or side by side without a gap (a ramp by its gore, the two
+    directions of a road): (sample, other edge's two samples with the distance to each, edge, other, s on the other).
+    apart: pairs of edges that cross one over the other, which are left alone."""
+    pts, who = [], []
+    for i, e in enumerate(edges):
+        k = np.searchsorted(e.cum, e.s, "right").clip(1, len(e.pts) - 1) - 1
+        t = ((e.s - e.cum[k]) / np.maximum(1e-9, e.cum[k + 1] - e.cum[k]))[:, None]
+        d = e.pts[k + 1] - e.pts[k]
+        pts.append(e.pts[k] + d * t)
+        who.extend((i, m, float(d[m, 0] / max(1e-9, np.hypot(*d[m]))), float(d[m, 1] / max(1e-9, np.hypot(*d[m])))) for m in range(len(e.s)))
+    pts = np.concatenate(pts)
+    lines = [LineString(e.pts) for e in edges]
+    tree = STRtree(lines)
+    wmax = max(e.w for e in edges)
+    q, hit = tree.query(shapely.points(pts), predicate="dwithin", distance=wmax)
+    half = np.array([e.w / 2 for e in edges]); level = np.array([e.level for e in edges])
+    mine = np.array([w[0] for w in who])
+    ok = (mine[q] != hit) & (level[mine[q]] == level[hit])
+    q, hit = q[ok], hit[ok]
+    geo = np.array(lines, dtype=object)[hit]
+    P = shapely.points(pts[q])
+    ok = shapely.distance(P, geo) <= half[mine[q]] + half[hit] + 0.3
+    q, hit, geo, P = q[ok], hit[ok], geo[ok], P[ok]
+    foot = shapely.line_locate_point(geo, P)
+    out = []
+    for n, j, s in zip(q.tolist(), hit.tolist(), foot.tolist()):
+        i, m, tx, tz = who[n]
+        if (i, j) in apart or (j, i) in apart: continue
+        if (edges[i].cls in MOTOR) != (edges[j].cls in MOTOR): continue   # a street beside an expressway is another road
+        f = edges[j]
+        k = max(0, min(len(f.pts) - 2, int(np.searchsorted(f.cum, s, "right")) - 1))
+        d = f.pts[k + 1] - f.pts[k]
+        if abs(d[0] * tx + d[1] * tz) < 0.85 * math.hypot(*d): continue   # crossing at an angle: not one surface
+        a = max(0, min(len(f.s) - 2, int(np.searchsorted(f.s, s, "right")) - 1))
+        out.append((edges[i].idx[m], ((f.idx[a], abs(s - float(f.s[a]))), (f.idx[a + 1], abs(float(f.s[a + 1]) - s))), i, j, s))
+    return out
+
+def mismatch(edges, y, pairs):
+    """Of the raised places where carriageways overlap, how many differ by more than 0.4 m, and the worst."""
+    n = off = 0; worst, at = 0.0, None
+    for k, _, i, j, s in pairs:
+        f = edges[j]
+        other = float(np.interp(s, f.s, [y.get(v, 0.0) for v in f.idx]))
+        h = y.get(k, 0.0)
+        if max(h, other) < 0.3: continue
+        n += 1
+        if abs(h - other) > 0.4:
+            off += 1
+            if abs(h - other) > worst:
+                worst = abs(h - other); e = edges[i]; m = e.idx.index(k)
+                p = LineString(e.pts).interpolate(float(e.s[m])); at = (round(p.x), round(p.y))
+    return dict(samples=n, off=off, worst=round(worst, 2), at=at)
+
+
 # ---------------------------------------------------------------- solve
 def solve(D, city, root):
     t0 = time.time()
@@ -261,6 +316,7 @@ def solve(D, city, root):
     say("crossings without a connector:", len(X))
 
     stat = collections.Counter()
+    apart = set()
     pins = {}            # sample -> highest it may be
     pinned, ramps = [], []   # lower roads that stay on the ground; motorway under motorway, which may rise too
     def pin(keys, v):
@@ -277,6 +333,7 @@ def solve(D, city, root):
             unresolved.append((x, z, "both streets on one level with no junction: a gap in the data, left as a junction"))
             continue
         if not up: e, f, si, sj = f, e, sj, si
+        apart.add((i, j))
         sine = max(sine, 0.25)
         top = footprint(e, si, (f.w / 2 + 2.0) / sine)
         low = footprint(f, sj, (e.w / 2 + 1.5) / sine)
@@ -311,6 +368,14 @@ def solve(D, city, root):
     for e in edges:
         if e.cls not in MOTOR and DT[0] < e.pts[0][0] < DT[2] and DT[1] < e.pts[0][1] < DT[3]: pin([e.idx[m] for m in over_water(e)[0]], 0.0)
 
+    # one surface, one height: overlapping carriageways are tied together like a stretch of road
+    pairs = overlaps(edges, apart)
+    bare = [list(a) for a in adj]   # the roads as connected: the bounds from the pins run along these only
+    for k, ends, *_ in pairs:
+        for v, d in ends:
+            if v != k: adj[k].append((v, d)); adj[v].append((k, d))
+    say("overlapping samples", len(pairs))
+
     # an elevated expressway stays up between its crossings, except over water
     soft = []
     for e in edges:
@@ -321,10 +386,19 @@ def solve(D, city, root):
 
     # bounds from the pinned samples, at the limit slope and at the fallback slope
     for n, low in pinned: pin(low, 0.0)
+    def close(y):
+        """Overlapping carriageways come to the higher one's height, as far as the pins allow. Raising only."""
+        stack = [k for k, v in y.items() if v > 0.02]
+        while stack:
+            a = stack.pop()
+            for b, d in adj[a]:
+                nv = min(y.get(a, 0.0) - LAST * d, U2.get(b, TOP))
+                if nv > y.get(b, 0.0) + 0.02: y[b] = nv; stack.append(b)
+
     held = set()
     for turn in range(6):
-        U = cone(adj, pins, STEEP, True)
-        U2 = cone(adj, pins, LAST, True)
+        U = cone(bare, pins, STEEP, True)
+        U2 = cone(bare, pins, LAST, True)
         y = {}
         failed = set()
         for it in range(8):
@@ -350,6 +424,7 @@ def solve(D, city, root):
                 tg = set(tight)
                 near = set(cone(adj, {k: TOP - 1 for top, _, _, n, *_ in reqs if n in tg for k in top}, 0.12, False))
             new = {k: min(v, (U2 if k in near else U).get(k, TOP)) for k, v in lift.items()}
+            close(new)
             moved = max((abs(new.get(k, 0) - y.get(k, 0)) for k in set(new) | set(y)), default=0)
             y = new
             say("pass", it, "largest change", round(moved, 2))
@@ -357,16 +432,14 @@ def solve(D, city, root):
         # where the two bounds meet the fallback area a step can be left: no slope beyond the fallback one
         for _ in range(4):
             worst = 0
-            for e in edges:
-                d = e.len / (len(e.s) - 1)
-                for a, b in zip(e.idx, e.idx[1:]):
-                    ya, yb = y.get(a, 0.0), y.get(b, 0.0)
-                    over = abs(ya - yb) - LAST * d
+            for a in [k for k, v in y.items() if v > 0.02]:
+                for b, d in bare[a]:
+                    over = y.get(a, 0.0) - y.get(b, 0.0) - LAST * d
                     if over > 0.02:
                         worst = max(worst, over)
-                        if ya > yb: y[a] = yb + LAST * d
-                        else: y[b] = ya + LAST * d
+                        y[a] = y.get(b, 0.0) + LAST * d
             if not worst: break
+        close(y)
         # An expressway lifted by the one below it can end up lifting that one in turn and climb for ever, or stand
         # absurdly high: there the lower one is held on the ground again
         climbing = {n for n, low in ramps if n not in held and any(y.get(k, 0.0) > 7.5 for k in low)
@@ -391,7 +464,7 @@ def solve(D, city, root):
             why = (f"no room: a junction with the road below is too near (room for {room:.1f} m)" if room < TOP
                    else "stacked requirements did not settle")
             unresolved.append((x, z, f"{what}: {why}; got {max(0, got):.1f} of {H} m"))
-    return dict(nodes=nodes, edges=edges, y=y, crossings=len(X), stat=stat, done=done, unresolved=unresolved, lost=lost)
+    return dict(overlap=mismatch(edges, y, pairs), nodes=nodes, edges=edges, y=y, crossings=len(X), stat=stat, done=done, unresolved=unresolved, lost=lost)
 
 
 # ---------------------------------------------------------------- output
@@ -579,7 +652,7 @@ def report(res):
     return dict(edges=len(edges), raised_edges=len(slopes), steepest=round(max(slopes, default=0), 3), slopes=dict(over), highest=round(top, 1),
                 crossings_without_connector=res["crossings"], notes=dict(res["stat"]),
                 requirements={f"{a}: {b}": v for (a, b), v in sorted(res["done"].items())},
-                unresolved=len(res["unresolved"]),
+                unresolved=len(res["unresolved"]), overlapping=res["overlap"],
                 section_bytes_raw=dict(total=sum(s for s, _ in size), median_raised_region=nz[len(nz) // 2] if nz else 0,
                                        largest=size[-1][0] if size else 0, largest_region=f"{size[-1][1][0]}_{size[-1][1][1]}"))
 
