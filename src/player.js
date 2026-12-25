@@ -438,7 +438,7 @@ export class Player {
     const hud = this.game.hud;
     if (!this.seatFound || this.sitting || this.mode !== 'foot' || !hud?.hint) return;
     const other = hud.hintText || hud.text;
-    hud.hint(other ? `${other}\n${SIT}` : SIT);
+    hud.hint(!other ? SIT : typeof other === 'string' ? `${other}\n${SIT}` : [...other, `\n${SIT}`]); // a list: with line chips (chip.js)
   }
 
   stand(x, y, z) {

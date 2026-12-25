@@ -4,6 +4,7 @@
 import { Vector3, BufferGeometry, BufferAttribute, Mesh, MeshBasicMaterial, DoubleSide } from 'three/webgpu';
 import * as cta from './cta.js';
 import { boxes, instanced, signBoards, glazing, addTriangles, wheel } from './bus.js';
+import { chip, ink as inkOn } from './chip.js';
 import { yawOf, addInteract } from './traffic.js';
 
 export const FLOOR = 7.6, ROOF = FLOOR + 2.55;
@@ -40,8 +41,6 @@ export function destination(L, s) {
 
 const PANELS = 26; // lit panels and lettering per car
 
-// line colours brightened to read as LEDs on black
-const LED = { Red: '#ff4a4a', Blue: '#4ad0ff', Yellow: '#ffe94a', Brown: '#d9995a', Purple: '#b48cff', Orange: '#ff7a3c', Pink: '#ff9ec4', Green: '#35e06f' };
 
 const hex = c => typeof c === 'string' ? parseInt(c.replace('#', ''), 16) : c;
 
@@ -515,15 +514,15 @@ export class Train {
     this._cabMeshes(scene);
     // lit signs, lamps and lettering: one draw call
     const labels = [], clear = 'rgba(0,0,0,0)', ink = '#0b0c0e';
-    const made = new Map();   // one pair of labels per line and destination
+    const made = new Map();   // one label per line colour and destination, for the side and the end signs
     this.labelOf = this.data.LINES.map(L => {   // the data, as the built lines come later
       const out = {};
       const dests = (L.dest ?? 'Loop') !== 'Loop' ? [L.dest] : ['Loop', OUTBOUND[L.name] ?? 'Loop'];
       for (const d of dests) {
-        const key = `${L.name} ${d}`, fg = LED[L.name] ?? '#ffffff';
+        const key = `${L.color} ${d}`;
         if (!made.has(key)) {
           made.set(key, labels.length);
-          labels.push({ text: `${lineName(L)} ${d}`.toUpperCase(), bg: ink, fg, w: 640, h: 96 }, { text: d.toUpperCase(), bg: ink, fg, w: 384, h: 96 });
+          labels.push({ text: d.toUpperCase(), bg: L.color, fg: inkOn(L.color), w: 512, h: 128, size: 0.68 });
         }
         out[d] = made.get(key);
       }
@@ -721,7 +720,7 @@ export class Train {
       const d = this.local(car, -u, -v, FLOOR, this._v);   // the car itself has not turned, only its heading
       P.carry(d.x - P.pos.x, d.z - P.pos.z);
       P.pos.y = d.y;
-      this.game.hud?.toast?.(`End of the line. This train now runs to ${t.dest}.`);
+      this.game.hud?.toast?.(['End of the line. This train now runs to ', chip(M.color, t.dest)]);
     }
   }
 
@@ -857,7 +856,7 @@ export class Train {
       b.label(k, label); b.place(k++, v.x, v.y + y, v.z, c.hx * way, c.hz * way, w, h);
     };
     for (const sd of [-1, 1]) {
-      side(sd, 0, 1.73, 2.5, 0.34, l);                       // LED sign in the windows
+      side(sd, 0, 1.73, 1.44, 0.36, l);                      // destination sign in the windows
       side(sd, 6.55, 2.22, 0.55, 0.24, num);                 // car number high up behind the cab
       side(sd, 6.55, 0.6, 1.0, 1.0, x + 3);                  // round cta logo: ring, disc, letters
       side(sd, 6.55, 0.6, 0.86, 0.86, x + 2, 0.004);
@@ -868,7 +867,7 @@ export class Train {
       const shown = i === (way > 0 ? 0 : CARS_PER - 1);
       if (!shown) { b.hide(k, 4); k += 4; }
       else {
-        end(way, 0, 2.27, 1.08, 0.28, l + 1);
+        end(way, 0, 2.27, 1.12, 0.28, l);
         end(way, -way * 0.905, 1.83, 0.32, 0.18, x + 5 + SLOTS * CARS_PER + t.slot);
         for (const s of [-1, 1]) end(way, s * 0.88, 0.6, 0.36, 0.36, way > 0 ? x : x + 1, 0.012);
       }
@@ -1111,17 +1110,18 @@ export class Train {
         this.riding = { train: t };
         hud?.trains?.(null);
         this._hintT = 0;
-        hud?.toast?.(`${lineName(t.line)} to ${t.dest}`);
+        hud?.toast?.([chip(t.line.color, t.dest)]);
         t.said = 0;
       }
       const stop = t.atStop ?? t.line.stops[t.next];
       if (stop) {
         const side = stop.side > 0 ? 'right' : 'left', shut = !stop.platform;
         const doors = shut ? `${stop.name} isn't open yet, the doors stay shut.` : `Doors open on the ${side}.`;
-        if (t.atStop && t.said < 3) { t.said = 3; hud?.toast?.(`This is ${stop.name}. ${lineName(t.line)} to ${t.dest}. ${doors}`); audio?.chime?.('door'); }
-        else if (!t.atStop && t.said < 1 && t.v > 3) { t.said = 1; hud?.toast?.(`${lineName(t.line)} to ${t.dest}. Next stop: ${stop.name}`); audio?.chime?.('cta'); }
+        const to = chip(t.line.color, t.dest);
+        if (t.atStop && t.said < 3) { t.said = 3; hud?.toast?.([`This is ${stop.name}. `, to, ` ${doors}`]); audio?.chime?.('door'); }
+        else if (!t.atStop && t.said < 1 && t.v > 3) { t.said = 1; hud?.toast?.([to, `  Next stop: ${stop.name}`]); audio?.chime?.('cta'); }
         else if (!t.atStop && t.said === 1 && stop.head - t.s < 90) { t.said = 2; hud?.toast?.(shut ? `Arriving at ${stop.name}, not open yet` : `Arriving at ${stop.name}, doors on the ${side}`); audio?.chime?.('cta'); }
-        this._hint(`${lineName(t.line)} to ${t.dest},  ${t.atStop ? 'at ' : 'next: '}${stop.name}${shut ? ' (not open yet)' : ''}`);
+        this._hint([to, `  ${t.atStop ? 'at ' : 'next: '}${stop.name}${shut ? ' (not open yet)' : ''}`]);
       }
       return;
     }
@@ -1133,7 +1133,7 @@ export class Train {
       this._hintText = P.mode === 'foot' ? this._shut(pos) : null;
     }
     if (P.mode !== 'foot') return;
-    if (this._openDoor(pos)) { this._hint(`F  board ${lineName(this._t.line)} to ${this._t.dest}`); return; }
+    if (this._openDoor(pos)) { this._hint(['F  board ', chip(this._t.line.color, this._t.dest)]); return; }
     if (this._hintText) this._hint(this._hintText);
   }
 

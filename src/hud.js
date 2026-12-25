@@ -4,12 +4,11 @@
 import { unpackCity } from './city.worker.js';
 import { openSource, REGION } from './regions.js';
 import { LINES, STATIONS } from './cta.js';
+import { chip } from './chip.js';
 
 const MAP_S = 0.5, MAP_PX = REGION * MAP_S; // pixels per metre of a region's picture
 const KEPT = 20;                             // region pictures held at once
 const WATER = '#4f86a6';
-// line names as lit signs on black show them (the trains' own colours for it)
-const LED = { Red: '#ff4a4a', Blue: '#4ad0ff', Yellow: '#ffe94a', Brown: '#d9995a', Purple: '#b48cff', Orange: '#ff7a3c', Pink: '#ff9ec4', Green: '#35e06f' };
 
 // ---------------------------------------------------------------- map painting (worker)
 function paintRegion(region) {
@@ -159,11 +158,10 @@ body:has(#pause:not([hidden])) #hud{display:none}
 #hud-toasts div{padding:8px 16px;text-align:center}
 #hud-trains{position:absolute;right:20px;top:42%;min-width:250px;max-width:380px;padding:9px 0 4px;background:#0b0c0ef0;border:2px solid #c3c9cf;border-radius:5px;box-shadow:0 4px 18px #0007;text-shadow:none}
 #hud-trains h4{margin:0 14px 6px;font-size:14px;color:#f2f4f6}
-#hud-trains p{display:flex;align-items:center;gap:10px;margin:0;padding:4px 14px 4px 0;font:700 15px ui-monospace,monospace;text-transform:uppercase;border-top:1px solid #2a2d33}
-#hud-trains i{width:7px;align-self:stretch}
+#hud-trains p{display:flex;align-items:center;gap:14px;margin:3px 6px;padding:6px 9px;border-radius:3px;font:700 15px ui-monospace,monospace;text-transform:uppercase;text-shadow:none}
 #hud-trains span{flex:1;line-height:1.2}
-#hud-trains small{display:block;font-size:11px;opacity:.75}
 #hud-trains b{white-space:nowrap}
+.hud-line{display:inline-block;padding:0 8px;border-radius:3px;font-weight:700;text-transform:uppercase;white-space:nowrap;text-shadow:none}
 #hud-mission{position:absolute;right:20px;top:20px;padding:12px 18px;text-align:right;max-width:440px}
 #hud-mission b{display:block;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#f2b661}
 #hud-mission em{display:block;font:800 34px/1.15 system-ui;font-style:normal;font-variant-numeric:tabular-nums}
@@ -415,29 +413,37 @@ export class Hud {
   prompt(text) { this.text = text; }
   /** The next trains at the player's platform edge ({ station, rows }), or null away from a platform. Stays until changed. */
   trains(info) {
-    let html = '';
-    if (info) {
-      // brightened to read as lit signs on black, as on the trains themselves
-      html = `<h4>${info.station}</h4>` + info.rows.map(r => {
-        const lit = LED[r.line.split(' ')[0]] ?? '#ffffff', when = r.s < 0 ? '' : r.s < 60 ? 'Due' : `${Math.round(r.s / 60)} min`;
-        return `<p style="color:${lit}"><i style="background:#${r.color.toString(16).padStart(6, '0')}"></i><span><small>${r.line}</small>${r.dest}</span><b>${when}</b></p>`;
-      }).join('');
-    }
-    if (html === this._trains) return;
-    this._trains = html;
+    const rows = (info?.rows ?? []).map(r => ({ ...chip(r.color, r.dest), when: r.s < 0 ? '' : r.s < 60 ? 'Due' : `${Math.round(r.s / 60)} min` }));
+    const key = info ? JSON.stringify([info.station, rows]) : '';
+    if (key === this._trains) return;
+    this._trains = key;
+    const make = (tag, ...children) => { const el = document.createElement(tag); el.append(...children); return el; };
     const el = this.root.querySelector('#hud-trains');
-    el.innerHTML = html;
-    el.hidden = !html;
+    el.replaceChildren(...(info ? [make('h4', info.station)] : []), ...rows.map(r => {
+      const row = make('p', make('span', r.dest), make('b', r.when));
+      row.style.background = r.color; row.style.color = r.ink;
+      return row;
+    }));
+    el.hidden = !info;
+  }
+  /** A prompt's or toast's text: a string, or a list of strings and line chips (chip.js), built as elements. */
+  _fill(el, text) {
+    el.replaceChildren(...[].concat(text).map(p => {
+      if (typeof p === 'string') return p;
+      const s = document.createElement('span');
+      s.className = 'hud-line'; s.textContent = p.dest; s.style.background = p.color; s.style.color = p.ink;
+      return s;
+    }));
   }
   /** Like prompt(), but lasts for this frame only. */
   hint(text) { this.hintText = text; }
   toast(text) {
-    const last = this.toasts[this.toasts.length - 1];
-    if (last && last.text === text) { last.t = 4.5; return; }
+    const last = this.toasts[this.toasts.length - 1], key = JSON.stringify(text);
+    if (last && last.key === key) { last.t = 4.5; return; }
     const el = document.createElement('div');
-    el.className = 'p'; el.textContent = text;
+    el.className = 'p'; this._fill(el, text);
     this.el.toasts.append(el);
-    this.toasts.push({ el, text, t: 4.5 });
+    this.toasts.push({ el, key, t: 4.5 });
     if (this.toasts.length > 3) this.toasts.shift().el.remove();
   }
   setMission(m) {
@@ -475,7 +481,8 @@ export class Hud {
     const hint = this.talking ? null : this.hintText || this.text;
     this.hintText = null;
     this._set(this.el.prompt, 'hidden', !hint || this.full);
-    if (hint) this._set(this.el.prompt, 'text', hint);
+    const said = hint ? JSON.stringify(hint) : null;
+    if (hint && said !== this._said) { this._said = said; this._fill(this.el.prompt, hint); }
     for (let i = this.toasts.length - 1; i >= 0; i--) {
       const t = this.toasts[i];
       if ((t.t -= dt) <= 0) { t.el.remove(); this.toasts.splice(i, 1); }
