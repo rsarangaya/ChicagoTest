@@ -53,8 +53,12 @@ def pieces(s, extra=()):
     # would stop there; long tunnels, and everything underground downtown (where streets lie over one another), are left out
     under = sum(b - a for a, b, tunnel, lv in parts if tunnel or lv < 0) * g.length
     short = s.get("subtype") == "road" and s.get("class") in CLS and s.get("class") != "unclassified" and under < UNDERPASS and not g.intersects(shapely.box(*DT)) and "Lower" not in ((s.get("names") or {}).get("primary") or "")
+    main = s.get("subtype") == "road" and s.get("class") in CLS[:4]
     for a, b, tunnel, lv in parts:
-        if (tunnel or lv < 0) and not short: continue
+        # a main road tagged as a tunnel but not below ground runs through or under a building (the Eisenhower under the
+        # Old Post Office): it is drawn, or the road would end there. On the expressway that stretch is part of the deck
+        if tunnel and lv == 0 and main and not short: lv = 1 if s["class"] == "motorway" else 0
+        elif (tunnel or lv < 0) and not short: continue
         p = ops.substring(g, a, b, normalized=True)
         if p.geom_type == "LineString": yield a, b, lv, p
 
