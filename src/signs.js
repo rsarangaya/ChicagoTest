@@ -4,6 +4,7 @@ import { attribute, float, frontFacing, mix, step, texture, uv, vec2, vec3 } fro
 import { STATIONS, LINES } from './cta.js';
 import { ROAD, SPEEDS } from './stops.js';
 import { culled } from './cull.js';
+import { shove } from './clearance.js';
 
 // ---------------------------------------------------------------- text atlas
 // labels: [{ text, bg, fg, stripe?, sub?, w, h }]
@@ -275,10 +276,25 @@ export class StreetSigns {
 // ---------------------------------------------------------------- station name boards
 const hex = (c) => css(c, '#888888');
 // appends boards to items / labels: names on the platforms and at the foot of each stair
-function stationBoards(labels, items) {
+export function stationBoards(labels, items) {
   const cta = labels.push({ text: 'cta', bg: '#00458c', fg: '#ffffff', w: 130, h: 92 }) - 1;
   const colours = new Map(LINES.map((l) => [l.name, hex(l.color)]));
-  const add = (x, y, z, yaw, w, h, d, l) => items.push(x, y, z, yaw, w, h, d, l);
+  // every board and post stays out of the trains' way: moved straight from the track until both ends are clear
+  const add = (x, y, z, yaw, w, h, d, l) => {
+    for (let round = 0; round < 3; round++) {
+      let mx = 0, mz = 0;
+      for (const a of [-0.5, -0.25, 0, 0.25, 0.5]) {
+        for (const v of [-h / 2, h / 2]) {
+          const [px, pz] = shove(x + Math.cos(yaw) * a * w, y + v, z - Math.sin(yaw) * a * w, d / 2 + 0.02);
+          if (Math.hypot(px, pz) > Math.hypot(mx, mz)) { mx = px; mz = pz; }
+        }
+      }
+      if (!mx && !mz) break;
+      x += mx;
+      z += mz;
+    }
+    items.push(x, y, z, yaw, w, h, d, l);
+  };
   for (const st of STATIONS) {
     const stripe = st.lines.map((n) => colours.get(n) || colours.get(`${n} Line`) || '#888888');
     const big = labels.push({ text: st.name, bg: '#10151b', fg: '#ffffff', stripe, w: 440, h: 92 }) - 1;
@@ -325,8 +341,9 @@ function stationBoards(labels, items) {
         if (d < best) { best = d; pl = c; }
       }
       const len = Math.hypot(pl.dirx, pl.dirz) || 1, dx = pl.dirx / len, dz = pl.dirz / len;
-      // facing along the track, hung above head height on a post at the side of the steps
-      const x = foot.x - dz * 1.5, z = foot.z + dx * 1.5, yaw = Math.atan2(-dx, -dz);
+      // along the track like every other name board (front and back both lettered), above head height on a post
+      // at the side of the steps
+      const x = foot.x - dz * 1.5, z = foot.z + dx * 1.5, yaw = Math.atan2(-dz, dx);
       add(x, 2.95, z, yaw, 2.2, 0.46, 0.07, big);
       add(x, 1.42, z, yaw, 0.09, 2.6, 0.09, 0);
     }

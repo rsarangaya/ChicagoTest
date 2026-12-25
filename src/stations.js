@@ -1,6 +1,7 @@
 // What makes each elevated station look like itself: canopies, station house trim, mezzanines, railings,
 // stair handrails. Walkable and solid parts are boxes in city.json (tools/stations.py); everything here is
 // visual, merged into four meshes by area so that off-screen ones are culled. Facts: docs/stations.md.
+import { shove } from './clearance.js';
 import * as THREE from 'three/webgpu';
 import { vertexColor, normalWorld } from 'three/tsl';
 import { STATIONS, LINES } from './cta.js';
@@ -52,10 +53,14 @@ function frameOf(pl) {
   const P = (a, o, y) => {
     const [i, f] = sample(a), q = pl.axis, x0 = q[i * 2], z0 = q[i * 2 + 1], dx = q[i * 2 + 2] - x0, dz = q[i * 2 + 3] - z0;
     const l = Math.hypot(dx, dz), over = a - Math.max(-half, Math.min(half, a));   // beyond the ends: straight on
-    return [x0 + dx * f + dx / l * over - dz / l * o * pl.side, y, z0 + dz * f + dz / l * over + dx / l * o * pl.side];
+    const x = x0 + dx * f + dx / l * over - dz / l * o * pl.side, z = z0 + dz * f + dz / l * over + dx / l * o * pl.side;
+    // out of the trains' way: curves swing the cars out, and some platforms have a second track close behind
+    // (asked at window height for all of it, so that a post moves as a whole and does not lean)
+    const [mx, mz] = y > FLOOR - 0.05 && y < FLOOR + 3.6 ? shove(x, (pl.floor ?? FLOOR) + 1, z, y > FLOOR + 0.1 ? 0.1 : 0) : [0, 0];
+    return [x + mx, y, z + mz];
   };
   const edge = (a) => { const [i, f] = sample(a); return pl.edge[i] + (pl.edge[i + 1] - pl.edge[i]) * f; };
-  return { P, edge, half, c: pl.cover, w: pl.w, mid: pl.mid, o1: IN + pl.w, oc: IN + pl.w / 2 };
+  return { P, edge, half, floor: pl.floor ?? FLOOR, c: pl.cover, w: pl.w, mid: pl.mid, o1: IN + pl.w, oc: IN + pl.w / 2 };
 }
 
 const steps = (a0, a1, step, fn) => {
@@ -83,7 +88,12 @@ const arc = (o0, o1, y0, rise, n = 6) => Array.from({ length: n + 1 }, (_, i) =>
 
 // ---------------------------------------------------------------- canopies
 const flip = (m, f, pts, col) => m.both(...pts.map(([a, o, y]) => f.P(a, o, y)), col);
-const stick = (m, f, p, q, r, col, sides = 4) => m.beam(f.P(...p), f.P(...q), r, col, r, sides, false);
+// (a long rail whose ends pass but whose middle would cross a track is left out; it holds nothing up)
+const stick = (m, f, p, q, r, col, sides = 4) => {
+  const a = f.P(...p), b = f.P(...q);
+  if (a[1] < FLOOR + 1.5 && b[1] < FLOOR + 1.5 && Math.hypot(b[0] - a[0], b[2] - a[2]) > 1 && [0.2, 0.35, 0.5, 0.65, 0.8].some((t) => Math.hypot(...shove(a[0] + (b[0] - a[0]) * t, f.floor + 1, a[2] + (b[2] - a[2]) * t)) > 0.15)) return;
+  m.beam(a, b, r, col, r, sides, false);
+};
 const bays = (f, c, step, fn) => steps(-c, c, step, (s, t, i, n) => { fn(s, t, i); if (i === n - 1) fn(t, null, n); });
 
 // pitched corrugated roof on centre posts; `under` paints the underside; hipped ends
@@ -816,10 +826,20 @@ function stationHouse(m, st, h, line) {
     const l = Math.hypot(x1 - x0, z1 - z0);
     if (l < 0.6) continue;
     const ux = (x1 - x0) / l, uz = (z1 - z0) / l;
-    const P = (a, o, y) => [x0 + ux * a + uz * o, y + base, z0 + uz * a - ux * o];   // o > 0: out of the house
+    // on a wall the trains pass close by, everything is painted nearly flat (o > 0: out of the house)
+    const flat = [0, 0.25, 0.5, 0.75, 1].some((f) => {
+      const [nx, nz] = shove(x0 + (x1 - x0) * f + uz * 0.12, (st.floor ?? FLOOR) + 1, z0 + (z1 - z0) * f - ux * 0.12);
+      return nx || nz;
+    }) ? 0.2 : 1;
+    const P = (a, o, y) => { const out = o <= 0.1 ? o * flat : o; return [x0 + ux * a + uz * out, y + base, z0 + uz * a - ux * out]; };
     const panel = (a0, a1, o, y0, y1, col) => m.both(P(a0, o, y0), P(a1, o, y0), P(a1, o, y1), P(a0, o, y1), col);
     // the roof edge and the underside of its overhang
-    const o = s.over, a0 = -o * 0.7, a1 = l + o * 0.7;
+    // (no further over a track than there is room for)
+    let o = s.over;
+    const over = (a) => { const q = P(a, o, 0), [mx, mz] = shove(q[0], (st.floor ?? FLOOR) + 1, q[2]); return mx || mz; };
+    while (o > 0.05 && [0, 0.25, 0.5, 0.75, 1].some((f) => over(-o * 0.7 + (l + o * 1.4) * f))) o -= 0.15;
+    o = Math.max(0.05, o);
+    const a0 = -o * 0.7, a1 = l + o * 0.7;
     m.both(P(0, 0, top), P(l, 0, top), P(a1, o, top), P(a0, o, top), 0xc8cacc);
     panel(a0, a1, o, top - 0.05, top + 0.4, s.fascia);
     if (s.fascia !== line) panel(a0, a1, o + 0.02, top - 0.05, top + 0.08, line);
