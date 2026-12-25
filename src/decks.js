@@ -11,6 +11,7 @@ const SAME = 2.2; // heights closer than this are one level: the roads join
 const WALLED = 2.5; // a ramp lower than this stands on a wall, not on air
 const OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
 const CLEAR = 1.1, TAPER = 16;
+const AHEAD = 4.5; // m: how far past a road's end another road still makes a crossing of it
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
 
 const models = new WeakMap();
@@ -95,7 +96,32 @@ export function deckModel(city) {
     const h = at(g, x, z);
     return h.d < g.e.w / 2 + SHOULDER + room && h.y > 0.15 && h.y - THICK < height;
   });
-  models.set(city, m = { edges, ends, near, surface, covered, passes, pierces, blocks, inLane });
+  // Raised roads that stop in the air. Where another road's surface at the same height begins within AHEAD m, it is a
+  // crossing: the gap is closed (stubs, with no parapet across them). Where none does, a barrier closes the end.
+  const stubs = [], dead = [];
+  for (const [node, arms] of ends) {
+    const y = city.graph.ny[node], x = city.graph.nx[node], z = city.graph.nz[node];
+    if (arms.length !== 1 || !(y > 0.6) || !arms[0].e.lv) continue;
+    const e = arms[0].e, [ix, iz] = away(e, arms[0].end), dx = -ix, dz = -iz; // onwards, past the end
+    // another carriageway takes over a step further back: it is no end
+    if ([-0.6, 0, 0.6].some((k) => covered(e, x + ix * 1.5 - iz * k * e.w / 2, z + iz * 1.5 + ix * k * e.w / 2, y, 0.3))) continue;
+    let gap = -1;
+    for (let k = 0.25; k <= AHEAD && gap < 0; k += 0.25) {
+      const px = x + dx * k, pz = z + dz * k;
+      if (near(px, pz).some((g) => {
+        if (g.e === e) return false;
+        const h = at(g, px, pz);
+        return h.d < g.e.w / 2 + SHOULDER && Math.abs(h.y - y) < 0.3;
+      })) gap = k;
+    }
+    (gap < 0 ? dead : stubs).push({ e, x, z, y, dx, dz, hw: e.w / 2 + SHOULDER, len: gap + 0.6 });
+  }
+  // is (x, z) at height y on the way across a closed gap of a road other than e?
+  const bridged = (e, x, z, y) => stubs.some((g) => {
+    const u = (x - g.x) * g.dx + (z - g.z) * g.dz;
+    return g.e !== e && u > -0.5 && u < g.len + 1 && Math.abs((x - g.x) * g.dz - (z - g.z) * g.dx) < g.hw + 0.2 && Math.abs(y - g.y) < 0.6;
+  });
+  models.set(city, m = { edges, ends, near, surface, covered, passes, pierces, blocks, inLane, stubs, dead, bridged });
   return m;
 }
 
@@ -270,15 +296,23 @@ export function meshDecks(m, col, t, city, simple) {
     }
     if (!simple) piers(m, col, D, t, city, e, own, ballast);
   }
-  // where a deck simply ends in the air (nothing goes on there), a barrier closes it
-  if (!simple) for (const [node, arms] of D.ends) {
-    const y = city.graph.ny[node], x = city.graph.nx[node], z = city.graph.nz[node];
-    if (arms.length !== 1 || !(y > 0.6) || !own(x, z) || !arms[0].e.lv) continue;
-    const e = arms[0].e, [dx, dz] = away(e, arms[0].end), hw = e.w / 2 + SHOULDER;
-    // another carriageway takes over a step further on: it is no end
-    if ([-0.6, 0, 0.6].some((k) => D.covered(e, x - dx * 1.5 - dz * k * e.w / 2, z - dz * 1.5 + dx * k * e.w / 2, y, 0.3))) continue;
-    const a = [x - dz * hw, z + dx * hw], b = [x + dz * hw, z - dx * hw];
-    for (const [nx, nz, o] of [[dx, dz, 0], [-dx, -dz, 0.25]]) {
+  if (!simple) for (const g of D.stubs) {
+    if (!own(g.x, g.z)) continue;
+    const { x, z, y, dx, dz, hw, len } = g, top = y + LIFT - 0.002;
+    const q = [[x - dz * hw, top, z + dx * hw], [x + dz * hw, top, z - dx * hw], [x + dz * hw + dx * len, top, z - dx * hw + dz * len], [x - dz * hw + dx * len, top, z + dx * hw + dz * len]];
+    for (const [u, v, w] of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
+      m.tri(u, v, w, ...ASPHALT, S.asphalt);
+      const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
+      col.tri(...u, ...(up ? v : w), ...(up ? w : v));
+    }
+    for (const [a, b, side] of [[q[0], q[3], 1], [q[1], q[2], -1]]) {
+      quad(m, [a[0], y - THICK, a[2]], [b[0], y - THICK, b[2]], [b[0], top, b[2]], [a[0], top, a[2]], -dz * side, 0, dx * side, CONCRETE, S.plain);
+    }
+  }
+  if (!simple) for (const g of D.dead) {
+    if (!own(g.x, g.z)) continue;
+    const { x, z, y, dx, dz, hw } = g, a = [x + dz * hw, z - dx * hw], b = [x - dz * hw, z + dx * hw];
+    for (const [nx, nz, o] of [[-dx, -dz, 0], [dx, dz, 0.25]]) {
       const P = [a[0] + dx * o, a[1] + dz * o], Q = [b[0] + dx * o, b[1] + dz * o];
       quad(m, [P[0], y - THICK, P[1]], [Q[0], y - THICK, Q[1]], [Q[0], y + PARAPET, Q[1]], [P[0], y + PARAPET, P[1]], nx, 0, nz, CONCRETE, S.plain);
     }
@@ -332,6 +366,7 @@ function railRuns(D, e, rows, side) {
       const h = heightAt(e, s);
       // the parapet line itself in another carriageway, or asphalt going on beyond it. The road that carries on past a
       // fork at a slight angle touches the line without either, and the parapet must not break off there
+      if (D.bridged(e, x + rx * hw * side, z + rz * hw * side, h)) return null;
       // no wall within CLEAR of the middle of another road's lane, where it would reach up into or down onto a car
       if (D.inLane(e, x + rx * hw * side, z + rz * hw * side, CLEAR, (v) => h - v > -0.55 && h - v < WALLED)) return null;
       // on the inside of a sharp bend the line can fold back into the road it belongs to
