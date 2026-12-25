@@ -101,12 +101,13 @@ def network(segs):
 
 # Places where a street, which tools/levels.py cannot raise there, meets the track: the track goes over it (x, z, rail
 # height at least), or under it (at most). Stations stay as they are; elsewhere the track eases back at its grade.
-OVER = [(-453, 3470, 6.0), (-394, 4225, 6.0), (-421, 4617, 6.0), (-409, 4537, 6.0), (-439, 4943, 6.0),
+OVER = [(-453, 3470, 6.0), (-394, 4225, 6.0), (-421, 4617, 6.0), (-409, 4537, 6.0), (-439, 4943, 6.0), (-19492, -10521, 6.0),
          (-20223, -10474, 6.0), (-19497, -10492, 6.0), (-20002, -10478, 6.0), (-21525, -9899, 6.0), (-8655, -7178, 6.0),
          (-8431, -7008, 6.0), (-3903, -1992, 6.0), (-9307, -7667, 6.0), (-8830, -7313, 6.0), (-15682, 1650, 7.9),
          (-15568, 1702, 6.0), (-11472, 2099, 6.0), (-19988, -10551, 6.0), (-20179, -10516, 6.0), (-1486, 4501, 6.0),
          (-1042, 4105, 6.0), (-1226, 4352, 6.0), (-9283, 10655, 6.0), (-8593, 3908, 6.0), (-1500, 4495, 6.0),
         (-432, 4700, 6.2), (-436, 4991, 6.2), (-1458, 4488, 6.2)]
+RAISE = {"Rosemont": HIGH}   # N River Rd passes under both tracks just past the platform's end
 UNDER = [(-2197, -2750, -4.7)]
 
 
@@ -185,7 +186,7 @@ def heights(E, stations):
             groups.append(group)
         for group in groups:
             h = float(np.median([y[n] for n in group]))
-            h = HIGH if h > 4.6 else LOW if -1 < h < 1.8 else DEEP if h < -5 else h
+            h = RAISE.get(s["name"], HIGH if h > 4.6 else LOW if -1 < h < 1.8 else DEEP if h < -5 else h)
             for n in group: fixed[n] = h; y[n] = h
     for sign in (1, -1):
         q = [(-sign * h, n) for n, h in fixed.items()]; heapq.heapify(q); seen = dict(fixed)
