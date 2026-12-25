@@ -13,7 +13,7 @@
 // shin, foot) are children of PARENTS[part]: apply the own rotation first, then the parent's.
 // Knees bend with a negative angle, elbows with a positive one.
 import * as THREE from 'three/webgpu';
-import { attribute, instanceColor, mix, uniform } from 'three/tsl';
+import { Fn, attribute, instance, instanceColor, int, ivec2, mix, normalLocal, positionLocal, textureLoad, uniform, vertexIndex } from 'three/tsl';
 
 export const PARTS = { hips: 0, chest: 1, head: 2, upperArmL: 3, foreArmL: 4, upperArmR: 5, foreArmR: 6, thighL: 7, shinL: 8, thighR: 9, shinR: 10, footL: 11, footR: 12 };
 export const PIVOTS = [
@@ -131,8 +131,8 @@ class Flat {
     const vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const l = Math.hypot(nx, ny, nz);
-    if (l < 1e-7) return;
-    nx /= l; ny /= l; nz /= l;
+    if (l < 1e-7) { if (!this.keep) return; ny = 1; nx = nz = 0; } // kept where every shape must have the same triangles
+    else { nx /= l; ny /= l; nz /= l; }
     const out = nx * ((a[0] + b[0] + d[0]) / 3 - c[0]) + ny * ((a[1] + b[1] + d[1]) / 3 - c[1]) + nz * ((a[2] + b[2] + d[2]) / 3 - c[2]);
     const flip = out < 0;
     if (flip) { nx = -nx; ny = -ny; nz = -nz; }
@@ -204,11 +204,11 @@ export const CAR_KINDS = [
   { name: 'suv', length: 4.8, width: 1.98, height: 1.85 },
   { name: 'compact', length: 3.9, width: 1.8, height: 1.62 },
   { name: 'sports', length: 4.4, width: 1.96, height: 1.2 },
-  { name: 'taxi', length: 4.5, width: 1.86, height: 1.7 },
+  { name: 'taxi', length: 4.5, width: 1.86, height: 1.63 },
 ];
 
-function addWheel(f, x, y, z, part) {
-  const R = CAR.wheelR, W = 0.13, N = 10, c = [x, y, z];
+function addWheel(f, x, y, z, part, R = CAR.wheelR) {
+  const W = 0.13, N = 10, c = [x, y, z];
   const pt = (i, r, dx) => {
     const a = i / N * Math.PI * 2;
     return [x + dx, y + Math.cos(a) * r, z + Math.sin(a) * r];
@@ -229,27 +229,87 @@ export function wheelGeometry() {
   return f.geometry();
 }
 
+/*
+ * The five shapes. All have the same stations, panels and boxes in the same order, only other numbers, so their
+ * vertices match one for one (fleetGeometry relies on that).
+ *   front, rear: how far the body reaches ahead of and behind the middle. axles: z of the front and rear wheels.
+ *   clear: height of the underside. top: height of the body at its 15 stations, nose to tail.
+ *   cab: [sill y, roof y, half width below, half width at the roof, z of its front and back below, the same at the roof]
+ */
+const SEDAN = {
+  front: 2.25, rear: 2.27, axles: [-1.4, 1.4], R: 0.34, clear: 0.27,
+  top: [0.68, 0.77, 0.82, 0.84, 0.87, 0.9, 0.92, 0.95, 0.97, 0.98, 0.99, 0.99, 0.98, 0.95, 0.82],
+  cab: [0.9, 1.43, 0.85, 0.69, -0.98, 1.55, -0.28, 0.93],
+};
+export const CAR_SHAPES = [
+  SEDAN,
+  {
+    front: 2.38, rear: 2.42, axles: [-1.5, 1.5], R: 0.41, clear: 0.36,
+    top: [0.88, 1.02, 1.07, 1.09, 1.11, 1.13, 1.15, 1.17, 1.18, 1.18, 1.19, 1.19, 1.18, 1.16, 1.04],
+    cab: [1.1, 1.85, 0.93, 0.82, -0.92, 2.34, -0.46, 2.2],
+  },
+  {
+    front: 1.93, rear: 1.95, axles: [-1.22, 1.22], R: 0.32, clear: 0.27,
+    top: [0.7, 0.81, 0.87, 0.9, 0.93, 0.95, 0.97, 1.0, 1.01, 1.02, 1.03, 1.03, 1.02, 1.0, 0.9],
+    cab: [0.93, 1.62, 0.83, 0.72, -0.92, 1.86, -0.36, 1.62],
+  },
+  {
+    front: 2.2, rear: 2.2, axles: [-1.38, 1.32], R: 0.32, clear: 0.19,
+    top: [0.47, 0.57, 0.68, 0.73, 0.76, 0.76, 0.75, 0.77, 0.83, 0.86, 0.9, 0.9, 0.88, 0.85, 0.74],
+    cab: [0.74, 1.2, 0.82, 0.6, -0.36, 1.5, 0.3, 0.86],
+  },
+  SEDAN, // the taxi, with its sign
+];
+const TAXI = 4, SIGN = [0.98, 0.9, 0.45];
+// TAXI in strokes: four corners in a letter's own square, u to the reader's right, v up
+const bar = (u0, v0, u1, v1) => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+const slant = (from, to) => [[from - 0.13, -0.5], [from + 0.13, -0.5], [to + 0.13, 0.5], [to - 0.13, 0.5]];
+const LETTERS = [
+  [bar(-0.5, 0.28, 0.5, 0.5), bar(-0.13, -0.5, 0.13, 0.28)],
+  [slant(-0.37, -0.05), slant(0.37, 0.05), bar(-0.24, -0.2, 0.24, 0.0)],
+  [slant(-0.37, 0.37), slant(0.37, -0.37)],
+  [bar(-0.13, -0.5, 0.13, 0.5)],
+];
+
+// the plain sign on a taxi's roof; on the other shapes it is shrunk to a point inside the cabin
+function addSign(f, on, roof, letters = true) {
+  const y = roof + 0.11, z = 0.34, k = on ? 1 : 0;
+  const at = on ? (x, v) => [x, y + v, z] : () => [0, 1.0, z];
+  f.box(0, on ? y : 1.0, z, 0.72 * k, 0.19 * k, 0.22 * k, SIGN);
+  for (const face of letters ? [-1, 1] : []) {
+    LETTERS.forEach((letter, i) => {
+      // read from in front the car's right is on the left
+      const x = (i - 1.5) * 0.16 * face;
+      for (const q of letter) {
+        const c = q.map(([u, v]) => { const p = at(x + u * 0.11 * face, v * 0.12); if (on) p[2] = z + face * 0.114; return p; });
+        f.quad(c[0], c[1], c[2], c[3], DARK, [x, y, z], 0);
+      }
+    });
+  }
+}
+
 // brake and reverse give the same car with those lamps lit: colours past 1, so they show in shade too
-export function carGeometry({ wheels = true, brake = false, reverse = false } = {}) {
+export function carGeometry({ kind = 0, wheels = true, brake = false, reverse = false } = {}) {
   const f = new Flat();
-  // [z, yBottom, yTop, halfWidth] - the bottom rises over the axles to make wheel arches
-  const S = [
-    [-2.25, 0.4, 0.68, 0.74], [-2.1, 0.28, 0.77, 0.87], [-1.86, 0.3, 0.82, 0.92], [-1.74, 0.64, 0.84, 0.93],
-    [-1.4, 0.74, 0.87, 0.94], [-1.06, 0.64, 0.9, 0.93], [-0.94, 0.27, 0.92, 0.92], [0.0, 0.27, 0.95, 0.93],
-    [0.94, 0.27, 0.97, 0.93], [1.06, 0.64, 0.98, 0.94], [1.4, 0.74, 0.99, 0.94], [1.74, 0.64, 0.99, 0.93],
-    [1.86, 0.32, 0.98, 0.92], [2.15, 0.36, 0.95, 0.87], [2.27, 0.46, 0.82, 0.76],
-  ];
-  const rings = S.map(([z, b, t, w]) => {
-    const m1 = Math.min(b + 0.16, t - 0.07), m2 = Math.max(m1, t - 0.1);
-    return [[-w * 0.93, b, z], [-w, m1, z], [-w, m2, z], [-w * 0.88, t, z], [w * 0.88, t, z], [w, m2, z], [w, m1, z], [w * 0.93, b, z]];
+  f.keep = true;
+  const S = CAR_SHAPES[kind] ?? SEDAN, w = (CAR_KINDS[kind] ?? CAR_KINDS[0]).width / 1.86, R = S.R, [za, zb] = S.axles;
+  const F = -S.front, B = S.rear, arch = 2 * R - 0.04, top = 2 * R + 0.06, c0 = S.clear, d = c0 - 0.27;
+  const Z = [F, F + 0.15, za - R - 0.12, za - R, za, za + R, za + R + 0.12, (za + zb) / 2, zb - R - 0.12, zb - R, zb, zb + R, zb + R + 0.12, B - 0.12, B];
+  const bottom = [0.4 + d, 0.28 + d, 0.3 + d, arch, top, arch, c0, c0, c0, arch, top, arch, 0.32 + d, 0.36 + d, 0.46 + d];
+  const half = [0.74, 0.87, 0.92, 0.93, 0.94, 0.93, 0.92, 0.93, 0.93, 0.94, 0.94, 0.93, 0.92, 0.87, 0.76];
+  const rings = Z.map((z, i) => {
+    const b = bottom[i], t = S.top[i], h = half[i] * w;
+    const m1 = Math.min(b + 0.16, t - 0.05), m2 = Math.max(m1, t - 0.1);
+    return [[-h * 0.93, b, z], [-h, m1, z], [-h, m2, z], [-h * 0.88, t, z], [h * 0.88, t, z], [h, m2, z], [h, m1, z], [h * 0.93, b, z]];
   });
-  f.loft(rings, (j, i) => (i === 7 || (i === 0 && S[j][1] < 0.6) ? [TRIM, 0] : [WHITE, 1]));
+  const arches = [3, 4, 9, 10];
+  f.loft(rings, (j, i) => (i === 7 || (i === 0 && !arches.includes(j) && j !== 2 && j !== 8) ? [TRIM, 0] : [WHITE, 1]));
 
   // greenhouse
-  const by = 0.9, ty = 1.43, bw = 0.85, tw = 0.69, zf = -0.98, zr = 1.55, tf = -0.28, tr = 0.93;
+  const [by, ty, bw, tw, zf, zr, tf, tr] = S.cab;
   const b = [[-bw, by, zf], [bw, by, zf], [bw, by + 0.07, zr], [-bw, by + 0.07, zr]];
   const t = [[-tw, ty, tf], [tw, ty, tf], [tw, ty - 0.01, tr], [-tw, ty - 0.01, tr]];
-  const c = [0, 1.05, 0.25];
+  const c = [0, by + 0.15, (zf + zr) / 2];
   f.quad(b[0], b[1], t[1], t[0], WHITE, c, 1); // windscreen frame
   f.quad(b[2], b[3], t[3], t[2], WHITE, c, 1);
   f.quad(b[1], b[2], t[2], t[1], WHITE, c, 1);
@@ -261,26 +321,93 @@ export function carGeometry({ wheels = true, brake = false, reverse = false } = 
     f.panel(a0, a1, a2, a3, 0.1, 0.5, 0.1, 0.87, GLASS, c);
     f.panel(a0, a1, a2, a3, 0.54, 0.87, 0.1, 0.87, GLASS, c);
   }
+  const nose = S.top[0] - 0.08, tail = S.top[14] - 0.07, belt = S.top[7];
   for (const s of [-1, 1]) {
-    f.box(0.98 * s, 1.02, -0.78, 0.2, 0.11, 0.13, WHITE, 1); // mirrors
-    f.box(0.9 * s, 0.94, -0.78, 0.1, 0.05, 0.07, TRIM);
-    f.box(0.933 * s, 0.56, 0.0, 0.02, 0.05, 1.7, TRIM); // side strip
-    f.box(0.938 * s, 0.8, -0.12, 0.02, 0.035, 0.16, TRIM); // handles
-    f.box(0.938 * s, 0.82, 0.72, 0.02, 0.035, 0.16, TRIM);
-    f.box(0.5 * s, 0.6, -2.255, 0.34, 0.1, 0.05, HEAD);
-    f.box(0.5 * s, 0.75, 2.26, 0.36, 0.11, 0.05, brake ? [3.2, 0.2, 0.15] : TAIL);
-    if (reverse) f.box(0.23 * s, 0.75, 2.27, 0.13, 0.09, 0.05, [2.6, 2.6, 2.4]);
+    f.box(0.98 * w * s, by + 0.12, zf + 0.2, 0.2, 0.11, 0.13, WHITE, 1); // mirrors
+    f.box(0.9 * w * s, by + 0.04, zf + 0.2, 0.1, 0.05, 0.07, TRIM);
+    f.box(0.933 * w * s, c0 + 0.29, (za + zb) / 2, 0.02, 0.05, zb - za - 2 * R - 0.42, TRIM); // side strip
+    f.box(0.938 * w * s, belt - 0.15, -0.12, 0.02, 0.035, 0.16, TRIM); // handles
+    f.box(0.938 * w * s, belt - 0.13, 0.72, 0.02, 0.035, 0.16, TRIM);
+    f.box(0.5 * w * s, nose, F - 0.005, 0.34, 0.1, 0.05, HEAD);
+    f.box(0.5 * w * s, tail, B - 0.01, 0.36, 0.11, 0.05, brake ? [3.2, 0.2, 0.15] : TAIL);
+    if (reverse) f.box(0.23 * w * s, tail, B, 0.13, 0.09, 0.05, [2.6, 2.6, 2.4]);
   }
-  f.box(0, 0.54, -2.255, 0.56, 0.13, 0.05, DARK); // grille
-  f.box(0, 0.4, -2.22, 1.5, 0.14, 0.14, TRIM); // bumpers
-  f.box(0, 0.47, 2.23, 1.56, 0.16, 0.14, TRIM);
-  f.box(0, 0.64, 2.27, 0.42, 0.11, 0.02, CREAM); // plate
-  for (const z of [CAR.frontZ, CAR.rearZ]) f.box(0, 0.48, z, 1.3, 0.5, 0.78, DARK); // wheel wells
+  f.box(0, nose - 0.06, F - 0.005, 0.56 * w, 0.13, 0.05, DARK); // grille
+  f.box(0, c0 + 0.13, F + 0.03, 1.5 * w, 0.14, 0.14, TRIM); // bumpers
+  f.box(0, c0 + 0.2, B - 0.04, 1.56 * w, 0.16, 0.14, TRIM);
+  f.box(0, c0 + 0.37, B, 0.42, 0.11, 0.02, CREAM); // plate
+  for (const z of S.axles) f.box(0, R + 0.14, z, 1.3 * w, 0.5, 2 * R + 0.1, DARK); // wheel wells
+  addSign(f, kind === TAXI, ty);
   if (wheels) {
     let part = 1;
-    for (const z of [CAR.frontZ, CAR.rearZ]) for (const s of [-1, 1]) addWheel(f, CAR.trackHalf * s, CAR.wheelR, z, part++);
+    for (const z of S.axles) for (const s of [-1, 1]) addWheel(f, CAR.trackHalf * w * s, R, z, part++, R);
   }
   return f.geometry();
+}
+
+// a car at the kerb in as few triangles as will do, one shape per type
+function lowCarGeometry(kind) {
+  const f = new Flat();
+  f.keep = true;
+  const S = CAR_SHAPES[kind], h = CAR_KINDS[kind].width / 2, [by, ty, bw, tw, zf, zr, tf, tr] = S.cab;
+  const low = S.clear + 0.05, Z = [-S.front, S.axles[0], S.axles[1], S.rear], tops = [S.top[0], S.top[4], S.top[10], S.top[14]];
+  f.loft(Z.map((z, i) => {
+    const x = i === 0 || i === 3 ? h * 0.85 : h;
+    return [[-x, low, z], [-x, tops[i], z], [x, tops[i], z], [x, low, z]];
+  }), () => [WHITE, 1]);
+  const b = [[-bw, by, zf], [bw, by, zf], [bw, by, zr], [-bw, by, zr]];
+  const t = [[-tw, ty, tf], [tw, ty, tf], [tw, ty, tr], [-tw, ty, tr]], c = [0, by + 0.1, (zf + zr) / 2];
+  for (let i = 0; i < 4; i++) f.quad(b[i], b[(i + 1) % 4], t[(i + 1) % 4], t[i], GLASS, c, 0);
+  f.quad(t[0], t[1], t[2], t[3], WHITE, c, 1);
+  for (const z of S.axles) f.box(0, S.R, z, h * 2 + 0.06, S.R * 2, S.R * 1.9, DARK);
+  f.box(0, S.top[0] - 0.08, -S.front - 0.005, h * 1.7, 0.12, 0.03, HEAD);
+  f.box(0, S.top[14] - 0.07, S.rear + 0.005, h * 1.7, 0.12, 0.03, TAIL);
+  addSign(f, kind === TAXI, ty, false);
+  return f.geometry();
+}
+
+/*
+ * The fleet: traffic and parked cars of every type in one draw call each. The geometry is the sedan's; where the
+ * vertices of each type are (and their normals) is in a small float texture, a column per vertex and two rows per
+ * type, and the vertex shader takes the row of its instance. The caller adds an instanced vec4 attribute 'tint':
+ * the paint in xyz, the type (CAR_KINDS) in w.
+ */
+const fleets = [];
+function fleet(low) {
+  return fleets[+low] ??= (() => {
+    const shapes = CAR_KINDS.map((k, i) => (low ? lowCarGeometry(i) : carGeometry({ kind: i })));
+    const geometry = shapes[0], n = geometry.attributes.position.count, data = new Float32Array(n * 4 * 2 * shapes.length);
+    shapes.forEach((g, k) => {
+      const at = [g.attributes.position.array, g.attributes.normal.array];
+      for (let row = 0; row < 2; row++) for (let i = 0; i < n; i++) data.set(at[row].subarray(i * 3, i * 3 + 3), ((k * 2 + row) * n + i) * 4);
+    });
+    geometry.deleteAttribute('part');
+    // nothing of the sedan's own size may cull an SUV
+    geometry.boundingSphere.radius += 0.6;
+    const texture = new THREE.DataTexture(data, n, 2 * shapes.length, THREE.RGBAFormat, THREE.FloatType);
+    texture.needsUpdate = true;
+    return { geometry, texture };
+  })();
+}
+
+/** The geometry for an InstancedMesh of cars; a fresh one each call, so the caller may add its attributes. */
+export const fleetGeometry = ({ low = false } = {}) => fleet(low).geometry.clone();
+
+/** Its material. Shadows come out in each type's shape too, since the shape is taken in positionNode. */
+export function fleetMaterial({ low = false, roughness = 0.55 } = {}) {
+  const { texture } = fleet(low);
+  const m = low ? new THREE.MeshLambertNodeMaterial() : new THREE.MeshStandardNodeMaterial({ roughness, metalness: 0.05 });
+  const tint = attribute('tint', 'vec4');
+  m.positionNode = Fn((builder) => {
+    const row = int(tint.w.add(0.5)).mul(2);
+    normalLocal.assign(textureLoad(texture, ivec2(vertexIndex, row.add(1))).xyz);
+    positionLocal.assign(textureLoad(texture, ivec2(vertexIndex, row)).xyz);
+    instance(builder.object.instanceMatrix); // placed again, now that the shape is the right one
+    return positionLocal;
+  })();
+  const vc = attribute('color', 'vec3');
+  m.colorNode = mix(vc, vc.mul(tint.xyz), attribute('paint', 'float'));
+  return m;
 }
 
 // origin at the waterline; SEAT is where the driver's feet go
