@@ -13,12 +13,13 @@ from roads import CLS, rule, cuts
 from downtown import is_water
 
 STEP = 6.0                      # sample spacing along an edge
-EASY, STEEP, LAST = 0.05, 0.07, 0.09   # slopes: preferred, limit, and the fallback where the limit cannot separate
+EASY, STEEP, LAST = 0.05, 0.07, 0.088  # slopes: preferred, limit, and the fallback where the limit cannot separate
 DECK = 0.9                      # deck surface to underside
 OVER_ROAD, OVER_RAIL = 5.0 + DECK, 6.5 + DECK
 TIGHT_ROAD = 4.3 + DECK         # fallback clearance (a CTA bus is 3.2 m)
 L_LOW, L_HIGH = 5.6 - 4.3, 11.5   # highest road under the L, lowest road over it
 TOP = 24.0
+LEVEL, LOW, LOW_RAIL = 0.4, 3.8, 2.2   # two roads this near are level; a gap under LOW cuts through
 TALL = 14.0   # a deck higher than this over a lower deck is a sign the two are chasing each other
 HIGH_BRIDGE, CALUMET_X = 18.0, 6000   # the Skyway over the Calumet River (the real deck is higher still)
 MOTOR = (0, 1)                  # motorway, trunk
@@ -319,6 +320,7 @@ def solve(D, city, root):
     stat = collections.Counter()
     apart = set()
     pins = {}            # sample -> highest it may be
+    same_level = []
     pinned, ramps = [], []   # lower roads that stay on the ground; motorway under motorway, which may rise too
     def pin(keys, v):
         for k in keys: pins[k] = min(v, pins.get(k, TOP))
@@ -331,6 +333,7 @@ def solve(D, city, root):
         elif e.cls <= 1: up = e.cls < f.cls or e.len >= f.len; stat["same level: two expressways, longer on top"] += 1
         else:
             stat["same level: two streets, no junction in the data"] += 1
+            same_level.append((i, j, si, sj))
             unresolved.append((x, z, "both streets on one level with no junction: a gap in the data, left as a junction"))
             continue
         if not up: e, f, si, sj = f, e, sj, si
@@ -355,6 +358,8 @@ def solve(D, city, root):
             stat["road under the L"] += 1
             pin(footprint(e, s, 4 / max(sine, 0.25)), L_LOW)
     say("requirements", len(reqs))
+    kept = len(unresolved)
+    tops_of = {r[3]: r[0] for r in reqs}
     reqs_by = {r[3]: r[0] for r in reqs}
 
     water = [p for r in rows(table(f"{D}/d_water.parquet", columns=["class", "names", "geometry", "bbox"])) if is_water(r) for p in polys(r["g"])]
@@ -420,77 +425,123 @@ def solve(D, city, root):
                 nv = min(y.get(a, 0.0) - LAST * d, U2.get(b, TOP))
                 if nv > y.get(b, 0.0) + 0.02: y[b] = nv; stack.append(b)
 
-    held = set()
-    for turn in range(6):
-        U = cone(bare, pins, STEEP, True)
-        U2 = cone(bare, pins, LAST, True)
-        y = {}
-        failed = set()
-        for it in range(8):
-            seeds, tight = {}, []
-            for top, low, H, n, what, x, z in reqs:
-                base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
-                want = base + H
-                room = min(U.get(k, TOP) for k in top)
-                if room < want - 0.05:
-                    mid = base + min(H, TIGHT_ROAD if what == "road" else H)
-                    room2 = min(U2.get(k, TOP) for k in top)
-                    if room2 >= mid - 0.05: want = min(mid if room < mid else room, H + base); tight.append(n)
-                    else:
-                        failed.add(n); continue
-                want = min(want, TOP - 1)
-                for k in top: seeds[k] = max(seeds.get(k, 0.0), want)
-            for k, _ in soft:
-                seeds[k] = max(seeds.get(k, 0.0), min(OVER_ROAD, U.get(k, TOP)))
-            for k in high: seeds[k] = max(seeds.get(k, 0.0), min(HIGH_BRIDGE, U.get(k, TOP)))
-            lift = cone(adj, seeds, EASY, False)
-            # where the fallback slope is needed the bound is the looser one
-            near = set()
-            if tight:
-                tg = set(tight)
-                near = set(cone(adj, {k: TOP - 1 for top, _, _, n, *_ in reqs if n in tg for k in top}, 0.12, False))
-            new = {k: min(v, (U2 if k in near else U).get(k, TOP)) for k, v in lift.items()}
-            close(new)
-            moved = max((abs(new.get(k, 0) - y.get(k, 0)) for k in set(new) | set(y)), default=0)
-            y = new
-            say("pass", it, "largest change", round(moved, 2))
-            if moved < 0.05: break
-        # where the two bounds meet the fallback area a step can be left: no slope beyond the fallback one
-        for _ in range(4):
-            worst = 0
-            for a in [k for k, v in y.items() if v > 0.02]:
-                for b, d in bare[a]:
-                    over = y.get(a, 0.0) - y.get(b, 0.0) - LAST * d
-                    if over > 0.02:
-                        worst = max(worst, over)
-                        y[a] = y.get(b, 0.0) + LAST * d
-            if not worst: break
-        close(y)
-        # An expressway lifted by the one below it can end up lifting that one in turn and climb for ever, or stand
-        # absurdly high: there the lower one is held on the ground again
-        climbing = {n for n, low in ramps if n not in held and any(y.get(k, 0.0) > 7.5 for k in low)
-                    and max(y.get(k, 0.0) for k in reqs_by[n]) > TALL}
-        if not climbing: break
-        for n, low in ramps:
-            if n in climbing: pin(low, 0.0)
-        held |= climbing
-        say("held on the ground again", len(climbing))
+    def tie(a, b):
+        for p, q in ((a, b), (b, a)):
+            adj[p].append((q, 0.0)); bare[p].append((q, 0.0))
+    def around(e, s):
+        """The two samples either side of s on e."""
+        m = max(0, min(len(e.s) - 2, int(np.searchsorted(e.s, s, "right")) - 1))
+        return e.idx[m], e.idx[m + 1]
+    def at(e, s, y):
+        return float(np.interp(s, e.s, [y.get(k, 0.0) for k in e.idx]))
+    # What cannot be separated must not cut through: a deck across another road's headroom is made one level
+    # junction with it (rail: brought down to the track), and the heights are solved again without that requirement
+    flat, every_req = [], list(reqs)
+    for i, j, si, sj in same_level:
+        for p in around(edges[i], si):
+            for q in around(edges[j], sj): tie(p, q)
+    while True:
+        held = set()
+        for turn in range(6):
+            U = cone(bare, pins, STEEP, True)
+            U2 = cone(bare, pins, LAST, True)
+            y = {}
+            failed = set()
+            for it in range(8):
+                seeds, tight = {}, []
+                for top, low, H, n, what, x, z in reqs:
+                    base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
+                    want = base + H
+                    room = min(U.get(k, TOP) for k in top)
+                    if room < want - 0.05:
+                        mid = base + min(H, TIGHT_ROAD if what == "road" else H)
+                        room2 = min(U2.get(k, TOP) for k in top)
+                        if room2 >= mid - 0.05: want = min(mid if room < mid else room, H + base); tight.append(n)
+                        else:
+                            failed.add(n); continue
+                    want = min(want, TOP - 1)
+                    for k in top: seeds[k] = max(seeds.get(k, 0.0), want)
+                for k, _ in soft:
+                    seeds[k] = max(seeds.get(k, 0.0), min(OVER_ROAD, U.get(k, TOP)))
+                for k in high: seeds[k] = max(seeds.get(k, 0.0), min(HIGH_BRIDGE, U.get(k, TOP)))
+                lift = cone(adj, seeds, EASY, False)
+                # where the fallback slope is needed the bound is the looser one
+                near = set()
+                if tight:
+                    tg = set(tight)
+                    near = set(cone(adj, {k: TOP - 1 for top, _, _, n, *_ in reqs if n in tg for k in top}, 0.12, False))
+                new = {k: min(v, (U2 if k in near else U).get(k, TOP)) for k, v in lift.items()}
+                close(new)
+                moved = max((abs(new.get(k, 0) - y.get(k, 0)) for k in set(new) | set(y)), default=0)
+                y = new
+                say("pass", it, "largest change", round(moved, 2))
+                if moved < 0.05: break
+            # where the two bounds meet the fallback area a step can be left: no slope beyond the fallback one
+            for _ in range(4):
+                worst = 0
+                for a in [k for k, v in y.items() if v > 0.02]:
+                    for b, d in bare[a]:
+                        over = y.get(a, 0.0) - y.get(b, 0.0) - LAST * d
+                        if over > 0.02:
+                            worst = max(worst, over)
+                            y[a] = y.get(b, 0.0) + LAST * d
+                if not worst: break
+            close(y)
+            # An expressway lifted by the one below it can end up lifting that one in turn and climb for ever, or stand
+            # absurdly high: there the lower one is held on the ground again
+            climbing = {n for n, low in ramps if n not in held and any(y.get(k, 0.0) > 7.5 for k in low)
+                        and max(y.get(k, 0.0) for k in reqs_by[n]) > TALL}
+            if not climbing: break
+            for n, low in ramps:
+                if n in climbing: pin(low, 0.0)
+            held |= climbing
+            say("held on the ground again", len(climbing))
 
-    # what is actually separated, measured on the finished heights
-    done = collections.Counter()
-    tightened = set()
-    for top, low, H, n, what, x, z in reqs:
-        base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
-        got = min(y.get(k, 0.0) for k in top) - base
-        if got >= H - 0.15: done[what, "full clearance"] += 1
-        elif got >= (TIGHT_ROAD if what == "road" else H - 0.9) - 0.15: done[what, "reduced clearance"] += 1
-        else:
-            done[what, "not separated"] += 1
-            room = min(U2.get(k, TOP) for k in top)
-            why = (f"no room: a junction with the road below is too near (room for {room:.1f} m)" if room < TOP
-                   else "stacked requirements did not settle")
-            unresolved.append((x, z, f"{what}: {why}; got {max(0, got):.1f} of {H} m"))
-    return dict(overlap=mismatch(edges, y, pairs), nodes=nodes, edges=edges, y=y, crossings=len(X), stat=stat, done=done, unresolved=unresolved, lost=lost)
+        # what is actually separated, measured on the finished heights
+        done = collections.Counter()
+        missed = []
+        del unresolved[kept:]
+        tightened = set()
+        for top, low, H, n, what, x, z in reqs:
+            base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
+            got = min(y.get(k, 0.0) for k in top) - base
+            if got >= H - 0.15: done[what, "full clearance"] += 1
+            elif got >= (TIGHT_ROAD if what == "road" else H - 0.9) - 0.15: done[what, "reduced clearance"] += 1
+            else:
+                done[what, "not separated"] += 1
+                missed.append((n, what, x, z))
+                room = min(U2.get(k, TOP) for k in top)
+                why = (f"no room: a junction with the road below is too near (room for {room:.1f} m)" if room < TOP
+                       else "stacked requirements did not settle")
+                unresolved.append((x, z, f"{what}: {why}; got {max(0, got):.1f} of {H} m"))
+        made = []
+        for n, what, x, z in missed:
+            if what == "road":
+                i, j, _, _, si, sj, _ = X[n]
+                gap = abs(at(edges[i], si, y) - at(edges[j], sj, y))
+                if not LEVEL < gap < LOW: continue
+                for p in around(edges[i], si):
+                    for q in around(edges[j], sj): tie(p, q)
+            else:
+                top = tops_of[n]
+                got = max(y.get(k, 0.0) for k in top)
+                if not LEVEL < got < LOW_RAIL: continue
+                pin(top, 0.0)
+            made.append(n)
+        if not made: break
+        flat.extend(made)
+        reqs[:] = [r for r in reqs if r[3] not in made]
+        say("made level", len(made))
+
+    # what a player sees where two roads, or a road and a track, cross without a junction
+    cuts = []
+    for i, j, x, z, si, sj, _ in X:
+        gap = abs(at(edges[i], si, y) - at(edges[j], sj, y))
+        if LEVEL < gap < LOW: cuts.append((x, z, "road", gap, i, j))
+    for i, x, z, s, sine in strip_crossings(edges, rail):
+        h = at(edges[i], s, y)
+        if edges[i].level >= 1 and LEVEL < h < LOW + 1.0: cuts.append((x, z, "rail", h, i, None))
+    return dict(cuts=cuts, reqs=every_req, X=X, overlap=mismatch(edges, y, pairs), nodes=nodes, edges=edges, y=y, crossings=len(X), stat=stat, done=done, unresolved=unresolved, lost=lost, flat=len(flat))
 
 
 # ---------------------------------------------------------------- output
@@ -701,7 +752,7 @@ def report(res):
     return dict(edges=len(edges), raised_edges=len(slopes), steepest=round(max(slopes, default=0), 3), slopes=dict(over), highest=round(top, 1),
                 crossings_without_connector=res["crossings"], notes=dict(res["stat"]),
                 requirements={f"{a}: {b}": v for (a, b), v in sorted(res["done"].items())},
-                unresolved=len(res["unresolved"]), overlapping=res["overlap"],
+                unresolved=len(res["unresolved"]), overlapping=res["overlap"], made_level=res["flat"], cutting_through=collections.Counter(c[2] for c in res["cuts"]),
                 section_bytes_raw=dict(total=sum(s for s, _ in size), median_raised_region=nz[len(nz) // 2] if nz else 0,
                                        largest=size[-1][0] if size else 0, largest_region=f"{size[-1][1][0]}_{size[-1][1][1]}"))
 
