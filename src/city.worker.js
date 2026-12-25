@@ -509,8 +509,10 @@ function building(m, col, b, rnd, details) {
     const len = Math.hypot(bx - ax, bz - az);
     if (len < 0.05) continue;
     const bays = style === 0 || len < 1.6 ? 0 : Math.max(1, Math.round(len / BAY[style]));
-    if (hi > lo) m.wall(ax, az, bx, bz, lo, hi, 0, bays, v0, v0 + floors, r, g, bl, style);
-    if (hi - lo > 0.3) col.wall(ax, az, bx, bz, lo, hi);
+    facade(b, ax, az, bx, bz, (px, pz, qx, qz, y, u, v) => {
+      if (hi > y) m.wall(px, pz, qx, qz, y, hi, bays * u, bays * v, v0 + floors * (y - lo) / h, v0 + floors, r, g, bl, style);
+      if (hi - y > 0.3) col.wall(px, pz, qx, qz, y, hi);
+    });
   }
   if (lo > 0.3) {
     if (r === 0x5B && g === 0x46 && bl === 0x36) openDeck(m, col, ring, lo);
@@ -1141,12 +1143,87 @@ function separate(own, lists) {
 }
 
 /** simple: shell only (no roof detail, kerbs, garages or collision). ox, oz: origin of the returned positions. */
+// Buildings a real road runs through (the Old Post Office over Ida B. Wells Drive): a point on each. Over the
+// carriageway and THROUGH_SIDE beyond it they are drawn, and solid, only from THROUGH_HIGH above the road.
+const THROUGH = [[-545, 1476], [-2057.5, -542.5]];
+const THROUGH_HIGH = 5.5, THROUGH_SIDE = 1;
+
+// the pieces of road that run into building b, or null: {ax, az, tx, tz, l, half, top}
+function openings(b, city) {
+  const { ring } = b;
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < ring.length; i += 2) { x0 = Math.min(x0, ring[i]); x1 = Math.max(x1, ring[i]); z0 = Math.min(z0, ring[i + 1]); z1 = Math.max(z1, ring[i + 1]); }
+  if (!THROUGH.some(([x, z]) => x > x0 - 3 && x < x1 + 3 && z > z0 - 3 && z < z1 + 3)) return null;
+  const out = [];
+  for (const e of city.graph.edges) {
+    if (!e || e.cls > 6) continue;
+    const p = e.pts, half = e.w / 2 + THROUGH_SIDE;
+    for (let k = 0, s = 0; k + 3 < p.length; k += 2) {
+      const l = Math.hypot(p[k + 2] - p[k], p[k + 3] - p[k + 1]);
+      if (l > 0.1 && Math.min(p[k], p[k + 2]) < x1 + half && Math.max(p[k], p[k + 2]) > x0 - half && Math.min(p[k + 1], p[k + 3]) < z1 + half && Math.max(p[k + 1], p[k + 3]) > z0 - half) {
+        const tx = (p[k + 2] - p[k]) / l, tz = (p[k + 3] - p[k + 1]) / l;
+        let far = l;
+        // a road that only ends in the building (the map drops what is under a roof) carries on to its other side
+        if (k + 4 === p.length && inRing(ring, p[k + 2] + tx * 0.5, p[k + 3] + tz * 0.5) && city.graph.edges.every((o) => !o || o === e || (o.a !== e.b && o.b !== e.b))) {
+          while (far < l + 150 && inRing(ring, p[k] + tx * far, p[k + 1] + tz * far)) far += 1;
+        }
+        out.push({ ax: p[k], az: p[k + 1], tx, tz, l: far, half, top: heightAt(e, s + l / 2) + THROUGH_HIGH });
+      }
+      s += l;
+    }
+  }
+  return out.length ? out : null;
+}
+// the height the opening reaches at (x, z), or 0 where there is none
+const openTo = (cuts, x, z, not) => cuts.reduce((top, c) => {
+  const u = (x - c.ax) * c.tx + (z - c.az) * c.tz;
+  return c !== not && u > -1 && u < c.l + 1 && Math.abs((x - c.ax) * c.tz - (z - c.az) * c.tx) < c.half - 0.01 ? Math.max(top, c.top) : top;
+}, 0);
+// a facade of b from a to b, in pieces: f(ax, az, bx, bz, foot, share of the facade before and after)
+function facade(b, ax, az, bx, bz, f) {
+  if (!b.cuts) return f(ax, az, bx, bz, b.lo, 0, 1);
+  const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.5));
+  const foot = (i) => Math.max(b.lo, Math.min(b.hi, openTo(b.cuts, ax + (bx - ax) * (i + 0.5) / n, az + (bz - az) * (i + 0.5) / n)));
+  for (let i = 0, from = 0, y = foot(0); i < n; i++) {
+    const next = i + 1 < n ? foot(i + 1) : NaN;
+    if (next === y) continue;
+    const u = from / n, v = (i + 1) / n;
+    f(ax + (bx - ax) * u, az + (bz - az) * u, ax + (bx - ax) * v, az + (bz - az) * v, y, u, v);
+    from = i + 1; y = next;
+  }
+}
+// the plain walls and ceiling inside an opening
+function lining(m, col, b) {
+  const { ring, cuts } = b, c3 = [b.r * 0.8, b.g * 0.8, b.b * 0.8];
+  for (const c of cuts) {
+    const at = (u, v) => [c.ax + c.tx * u + c.tz * v, c.az + c.tz * u - c.tx * v], top = Math.min(c.top, b.hi);
+    const n = Math.max(1, Math.ceil(c.l));
+    for (let i = 0; i < n; i++) {
+      const u0 = c.l * i / n, u1 = c.l * (i + 1) / n, um = (u0 + u1) / 2;
+      for (const v of [-c.half, c.half]) {
+        const [x, z] = at(um, v);
+        if (!inRing(ring, x, z) || openTo(cuts, x, z, c) || top - b.lo < 0.3) continue;
+        const [px, pz] = at(u0, v), [qx, qz] = at(u1, v);
+        m.wall(px, pz, qx, qz, b.lo, top, 0, 0, 0, 1, ...c3, S.plain);
+        m.wall(qx, qz, px, pz, b.lo, top, 0, 0, 0, 1, ...c3, S.plain);
+        col.wall(px, pz, qx, qz, b.lo, top);
+      }
+      if (c.top >= b.hi || !inRing(ring, ...at(um, 0))) continue;
+      const [p, q, r, s] = [at(u0, -c.half), at(u1, -c.half), at(u1, c.half), at(u0, c.half)].map(([x, z]) => [x, c.top, z]);
+      m.tri(p, q, r, ...c3, S.under, -1);
+      m.tri(p, r, s, ...c3, S.under, -1);
+    }
+  }
+}
+
 export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = null } = {}) {
   const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
   const poles = [];
   setRoofs(t.buildings);
   const shaped = separate(t.buildings, city.tiles.map((o) => o.buildings));
   for (let i = 0; i < shaped.length; i++) {
+    const cuts = openings(shaped[i], city);
+    if (cuts) { shaped[i] = { ...shaped[i], cuts }; lining(m, col, shaped[i]); }
     const b = shaped[i], seed = seedOf(t.buildings[i]); // colours and roof boxes come from the mapped footprint
     if (!b.front && (b.style === HOUSE || b.style === INDUSTRIAL)) {
       if (b.style === HOUSE) house(m, col, b, rand(seed), simple, city, poles, t);
