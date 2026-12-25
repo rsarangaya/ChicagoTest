@@ -3,18 +3,23 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next:** Wrigley Field and the owner's third round of notes (below), each live as soon as it passes. Then Wrigleyville and the other landmarks.
+**Next:** the rest of the owner's third round of notes (below), each live as soon as it passes. Then Wrigleyville and the other landmarks.
 
 ## Owner's notes, third round (in work, 2026-12-25)
-- Riders flicker in a moving train (LIFE, first).
-- The train view (V) switches off by itself (MOVE).
-- Name boards on platforms must stand parallel to the track, clear of the trains, at every station (WORLD).
 - Cars stop on level crossings and trains pass through them: gates, bells, wait for room (LIFE).
 - Bus stops: one bench, in the shelter, on the ground, to sit on; bus stop signs with routes (LIFE).
 - Kimball: three tracks, island and side platform, station house, yard; then the other terminals and yards (MAP).
 - Buildings that look incomplete: search by script, fix by kind (WORLD).
 - Highway signs beside the exit signs: route shields, overhead guide signs, on-ramp signs, mile markers, speed limits (WORLD, after the buildings).
 - Train announcements by the browser's own voice; the CTA's recordings are not used, no licence found (LIFE).
+
+## Wrigley Field and four fixes for the trains (released 2026-12-25)
+- **Wrigley Field** (src/wrigley.js; hook for more landmarks: src/sites.js, sites.worker.js, sitesview.js): marquee, two decks, ivy wall, scoreboard,
+  bleachers, field; walk in at Clark and Addison or the bleacher gate. 56.6k triangles near, 527 far, loaded within 2 km. Not compared with photos
+  (Wikimedia limited us). The camera touches geometry in 0.24 % of frames inside.
+- Riders keep their place in a moving train (they trailed it by one frame).
+- The train view (V) ends only by V, getting off, or holding a walking key for 0.25 s.
+- Name boards stand along the track; 73 of 1,126 hung in a train's way, now 0 (tools/audit_stations.mjs). Left: posts at Sheridan (up to 0.5 m).
 
 ## Only what is in sight is drawn (released 2026-12-25)
 - src/cull.js: props, signs, trains, cars, buses and people are drawn only in the camera's view, and cast only near the shadow box.
