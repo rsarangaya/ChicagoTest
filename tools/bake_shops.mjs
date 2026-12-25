@@ -8,7 +8,7 @@ import { gzipSync } from 'node:zlib';
 import { context, regionFromData, regionsFor, regionKey } from '../src/regions.js';
 import { unpackCity, prepareRoads } from '../src/city.worker.js';
 import { BOX, QUAD, LOT, DROP, FRONT } from '../src/shopsite.js';
-import { placeShops, TALLY, isCanopy } from './shops_place.mjs';
+import { placeShops, TALLY, isCanopy, onCta } from './shops_place.mjs';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { inRing } from '../src/city.worker.js';
 
@@ -165,7 +165,7 @@ for (const [key, list] of Object.entries(places)) {
     for (const [brand, x, z] of list.b) {
       if (!isGas(brand) || x >> 9 !== i || z >> 9 !== j) continue;
       const wx = rx * 2048 + x, wz = rz * 2048 + z;
-      const found = grid.tiles.flatMap((t) => t.buildings).filter((b) => isCanopy(b) && !edits.has(id(b)) && area(b.ring) >= 40 && toRing(b.ring, wx, wz) < 30);
+      const found = grid.tiles.flatMap((t) => t.buildings).filter((b) => isCanopy(b) && !edits.has(id(b)) && area(b.ring) >= 40 && toRing(b.ring, wx, wz) < 30 && !onCta(b.ring[0], b.ring[1])); // not a station's
       count('gas stations');
       if (!found.length) continue;
       count('gas stations with a mapped canopy');
