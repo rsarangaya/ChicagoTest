@@ -19,7 +19,8 @@ OVER_ROAD, OVER_RAIL = 5.0 + DECK, 6.5 + DECK
 TIGHT_ROAD = 4.3 + DECK         # fallback clearance (a CTA bus is 3.2 m)
 L_LOW, L_HIGH = 5.6 - 4.3, 11.5   # highest road under the L, lowest road over it
 TOP = 24.0
-TALL = 14.0                     # a deck higher than this over a lower deck is a sign the two are chasing each other
+TALL = 14.0   # a deck higher than this over a lower deck is a sign the two are chasing each other
+HIGH_BRIDGE, CALUMET_X = 18.0, 6000   # the Skyway over the Calumet River (the real deck is higher still)
 MOTOR = (0, 1)                  # motorway, trunk
 CITY = REGION * 10              # region size in file units (0.1 m)
 
@@ -382,7 +383,21 @@ def solve(D, city, root):
         if e.level >= 1 and e.cls in MOTOR:
             wet, p = over_water(e)
             soft.extend((e.idx[m], tuple(p[m])) for m in range(len(e.s)) if m not in wet)
+    # The Chicago Skyway is on an embankment or a viaduct nearly all the way, which the data marks only at its
+    # bridges: it stays up, and the high bridge over the Calumet River stands clear of it
+    named = [r["g"] for r in rows(table(f"{D}/d_seg.parquet", columns=["names", "subtype", "geometry"]))
+             if r["subtype"] == "road" and r["names"] and "Skyway" in str(r["names"].get("primary"))]
+    high = []
+    if named:
+        stree = STRtree(named)
+        for e in edges:
+            if e.cls not in MOTOR: continue
+            wet, p = over_water(e)
+            on = set(stree.query(shapely.points(p), predicate="dwithin", distance=2.0)[0].tolist())
+            soft.extend((e.idx[m], tuple(p[m])) for m in on - wet)
+            high.extend(e.idx[m] for m in on & wet if p[m][0] > CALUMET_X)
     say("elevated expressway samples", len(soft))
+    say("samples of the high bridge", len(high))
 
     # bounds from the pinned samples, at the limit slope and at the fallback slope
     for n, low in pinned: pin(low, 0.0)
@@ -417,6 +432,7 @@ def solve(D, city, root):
                 for k in top: seeds[k] = max(seeds.get(k, 0.0), want)
             for k, _ in soft:
                 seeds[k] = max(seeds.get(k, 0.0), min(OVER_ROAD, U.get(k, TOP)))
+            for k in high: seeds[k] = max(seeds.get(k, 0.0), min(HIGH_BRIDGE, U.get(k, TOP)))
             lift = cone(adj, seeds, EASY, False)
             # where the fallback slope is needed the bound is the looser one
             near = set()
