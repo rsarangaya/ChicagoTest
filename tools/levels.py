@@ -1,0 +1,507 @@
+"""Heights for the road graph: overpasses, ramps and expressways (docs/levels.md).
+A pass over finished region files, so it does not depend on how they were built. The levels come from d_seg.parquet
+(level_rules, bridge and tunnel flags), the L from src/cta.js, the ground stays at y = 0.
+Usage: python tools/levels.py <data_dir> [--city public/city] [--write rx,rz ... | --write all] [--report file.json]
+needs: pyarrow shapely numpy, node"""
+import sys, os, json, gzip, base64, math, heapq, subprocess, collections, time
+import numpy as np, pyarrow.compute as pc, shapely
+from shapely import ops
+from shapely.geometry import LineString, Point, box
+from shapely.strtree import STRtree
+from common import *
+from roads import CLS, rule, cuts
+from downtown import is_water
+
+STEP = 6.0                      # sample spacing along an edge
+EASY, STEEP, LAST = 0.05, 0.07, 0.09   # slopes: preferred, limit, and the fallback where the limit cannot separate
+DECK = 0.9                      # deck surface to underside
+OVER_ROAD, OVER_RAIL = 5.0 + DECK, 6.5 + DECK
+TIGHT_ROAD = 4.3 + DECK         # fallback clearance (a CTA bus is 3.2 m)
+L_LOW, L_HIGH = 5.6 - 4.3, 11.5   # highest road under the L, lowest road over it
+TOP = 24.0
+MOTOR = (0, 1)                  # motorway, trunk
+CITY = REGION * 10              # region size in file units (0.1 m)
+
+
+# ---------------------------------------------------------------- region files
+def read_words(path):
+    d = json.load(open(path))
+    return np.frombuffer(gzip.decompress(base64.b64decode(d[0])), "<i2"), d[1]
+
+def walk(s):
+    """A region file taken apart: tiles (with the span of each ground layer), the graph, how many of the two trailing
+    sections (parking lots, park zones) it has, and where they end. Heights go after those."""
+    u = s.view("<u2"); i = 0
+    def n():
+        nonlocal i; v = int(u[i]); i += 1; return v
+    def ring():
+        nonlocal i
+        c = n(); a = np.cumsum(s[i:i + 2 * c].reshape(c, 2).astype(np.int64), 0); i += 2 * c; return a
+    def poly(): return [ring() for _ in range(n())]
+    nx, nz = n(), n(); i += 3
+    tiles = []
+    for _ in range(nx * nz):
+        for _ in range(n()): i += 5; ring()
+        layers = []
+        for _ in range(6):
+            a = i; ps = [poly() for _ in range(n())]; layers.append((a, i, ps))
+        for _ in range(n()): ring()
+        for _ in range(n()): ring()
+        c = n(); i += 2 * c
+        tiles.append(layers)
+    nn = n()
+    nodes = s[i:i + 3 * nn].reshape(nn, 3).astype(np.int64); i += 3 * nn
+    edges = []
+    for _ in range(n()):
+        a, b, c, o, w = (n() for _ in range(5))
+        edges.append((a, b, c, o, w / 10, ring()))
+    ring()
+    for _ in range(n()): ring()
+    for _ in range(n()): poly()
+    for _ in range(n()): i += 3; ring()
+    tail = 0
+    while tail < 2 and i < len(u):   # parking lots, then park zones (tools/parks.py): per tile, count x (number, polygon)
+        for _ in range(16):
+            for _ in range(n()): n(); poly()
+        tail += 1
+    return tiles, nodes, edges, tail, i
+
+
+class Edge:
+    __slots__ = "a b cls w pts cum len level bridge tunnel region local s idx".split()
+
+def load(city):
+    nodes, ids, edges = [], {}, []
+    files = sorted(f for f in os.listdir(city) if f.startswith("r_"))
+    for f in files:
+        rx, rz = map(int, f[2:-5].split("_"))
+        s, _ = read_words(f"{city}/{f}")
+        _, nd, eds, _, _ = walk(s)
+        o = np.array((rx * CITY, rz * CITY))
+        def node(k):
+            p = (int(nd[k, 0]) + int(o[0]), int(nd[k, 1]) + int(o[1]))
+            if p not in ids: ids[p] = len(nodes); nodes.append((p[0] / 10, p[1] / 10))
+            return ids[p]
+        for k, (a, b, c, _o, w, q) in enumerate(eds):
+            e = Edge()
+            e.a, e.b, e.cls, e.w, e.region, e.local = node(a), node(b), c, w, (rx, rz), k
+            e.pts = (q + o) / 10.0
+            e.cum = np.concatenate(([0], np.cumsum(np.hypot(*np.diff(e.pts, axis=0).T))))
+            e.len = float(e.cum[-1])
+            edges.append(e)
+    return nodes, edges
+
+
+# ---------------------------------------------------------------- what the data says
+def source(D):
+    """Drivable pieces (class, level, bridge, tunnel, line) and rail pieces at grade."""
+    t = table(f"{D}/d_seg.parquet", columns="class subtype road_flags rail_flags level_rules geometry".split(),
+              extra=pc.field("class").isin(CLS + ["subway", "standard_gauge"]))
+    road, rail = [], []
+    for s in rows(t):
+        g = s["g"]
+        if g.geom_type != "LineString" or g.length < 0.5: continue
+        for a, b in cuts(s):
+            m = (a + b) / 2
+            fl = rule(s["road_flags"] or s["rail_flags"], m, "values") or []
+            lv = rule(s["level_rules"], m, "value") or 0
+            p = g if (a, b) == (0.0, 1.0) else ops.substring(g, a, b, normalized=True)
+            if p.geom_type != "LineString": continue
+            if s["subtype"] == "road":
+                if s["class"] in CLS: road.append((CLS.index(s["class"]), lv, "is_bridge" in fl, "is_tunnel" in fl, p))
+            elif "is_tunnel" not in fl and lv == 0: rail.append(p)
+    return road, rail
+
+def classify(edges, road):
+    """Level, bridge and tunnel of each edge: the data's piece under its middle (pieces are already cut where a rule changes)."""
+    tree = STRtree([r[4] for r in road])
+    mids = []
+    for e in edges:
+        k = max(0, int(np.searchsorted(e.cum, e.len / 2)) - 1)
+        t = (e.len / 2 - e.cum[k]) / max(1e-9, e.cum[k + 1] - e.cum[k])
+        mids.append(e.pts[k] + (e.pts[k + 1] - e.pts[k]) * t)
+    q, hit = tree.query(shapely.points(np.array(mids)), predicate="dwithin", distance=2.5)
+    near = collections.defaultdict(list)
+    for i, j in zip(q.tolist(), hit.tolist()): near[i].append(j)
+    lost = 0
+    for i, e in enumerate(edges):
+        e.level = 0; e.bridge = e.tunnel = False
+        if not near[i]: lost += 1; continue
+        p = Point(mids[i])
+        j = min(near[i], key=lambda j: road[j][4].distance(p) + (0 if road[j][0] == e.cls else 1.0) + (5 if road[j][3] else 0))
+        e.level, e.bridge, e.tunnel = road[j][1], road[j][2], road[j][3]
+        if e.bridge and e.level == 0: e.level = 1
+    return lost
+
+def lines_of_the_L(root):
+    """Elevated CTA track as (ax, az, bx, bz) pieces."""
+    js = "import('%s/src/cta.js').then(m=>console.log(JSON.stringify(m.LINES.map(l=>[l.pts,l.y||null]))))" % root
+    out = []
+    for pts, y in json.loads(subprocess.check_output(["node", "-e", js])):
+        for i in range(len(pts) // 2 - 1):
+            if (y[i] if y else 6.6) > 4.5 or (y[i + 1] if y else 6.6) > 4.5:
+                out.append(LineString([pts[2 * i:2 * i + 2], pts[2 * i + 2:2 * i + 4]]))
+    return out
+
+
+# ---------------------------------------------------------------- the sample network
+def sample(edges, n_nodes):
+    """Samples every STEP metres; the two ends of an edge are its nodes, so heights are continuous by construction."""
+    nxt = n_nodes
+    adj = [[] for _ in range(n_nodes)]
+    for e in edges:
+        k = max(1, math.ceil(e.len / STEP))
+        e.s = np.linspace(0, e.len, k + 1)
+        e.idx = [e.a] + list(range(nxt, nxt + k - 1)) + [e.b]
+        nxt += k - 1
+        adj.extend([] for _ in range(k - 1))
+        d = e.len / k
+        for i in range(k):
+            a, b = e.idx[i], e.idx[i + 1]
+            if a != b: adj[a].append((b, d)); adj[b].append((a, d))
+    return adj, nxt
+
+def cone(adj, seeds, grade, upper):
+    """upper: the lowest of seed + grade * distance (upper bounds); else the highest of seed - grade * distance, down to 0."""
+    sign = 1 if upper else -1
+    best = {}
+    heap = [(sign * v, k) for k, v in seeds.items()]
+    heapq.heapify(heap)
+    while heap:
+        v, k = heapq.heappop(heap)
+        if k in best: continue
+        best[k] = sign * v
+        for j, d in adj[k]:
+            if j in best: continue
+            w = v + grade * d
+            if (w < TOP) if upper else (-w > 0.02): heapq.heappush(heap, (w, j))
+    return best
+
+
+# ---------------------------------------------------------------- crossings
+def crossings(nodes, edges):
+    """Every place two edges cross in plan without sharing a node there: (i, j, x, z, si, sj, sine of the angle)."""
+    segs, own = [], []
+    for i, e in enumerate(edges):
+        for k in range(len(e.pts) - 1):
+            segs.append((e.pts[k], e.pts[k + 1])); own.append((i, k))
+    a = np.array([s[0] for s in segs]); b = np.array([s[1] for s in segs])
+    tree = STRtree(shapely.linestrings(np.stack((a, b), 1)))
+    q, hit = tree.query(tree.geometries, predicate="intersects")
+    out, seen = [], set()
+    for m, n in zip(q.tolist(), hit.tolist()):
+        i, k = own[m]; j, l = own[n]
+        if i >= j: continue
+        r, s = b[m] - a[m], b[n] - a[n]
+        den = r[0] * s[1] - r[1] * s[0]
+        lr, ls = math.hypot(*r), math.hypot(*s)
+        if abs(den) < 0.03 * lr * ls: continue   # touching end to end or lying along each other
+        d = a[n] - a[m]
+        t = (d[0] * s[1] - d[1] * s[0]) / den; u = (d[0] * r[1] - d[1] * r[0]) / den
+        if not (-1e-6 <= t <= 1 + 1e-6 and -1e-6 <= u <= 1 + 1e-6): continue
+        p = a[m] + r * t
+        e, f = edges[i], edges[j]
+        si, sj = float(e.cum[k] + lr * t), float(f.cum[l] + ls * u)
+        shared = {e.a, e.b} & {f.a, f.b}
+        # at (or a hair past) a shared node it is a junction, not a crossing
+        if any(math.hypot(p[0] - nodes[v][0], p[1] - nodes[v][1]) < 1.5 for v in shared): continue
+        if any((v == e.a and si < 1.5) or (v == e.b and si > e.len - 1.5) for v in shared): continue
+        key = (i, j, round(p[0]), round(p[1]))
+        if key in seen: continue
+        seen.add(key)
+        out.append((i, j, float(p[0]), float(p[1]), si, sj, abs(den) / (lr * ls)))
+    return out
+
+def strip_crossings(edges, others):
+    """Edges against fixed lines (rail, the L): (edge, x, z, s, sine)."""
+    tree = STRtree(others)
+    geo = shapely.linestrings(np.concatenate([e.pts for e in edges]),
+                              indices=np.repeat(np.arange(len(edges)), [len(e.pts) for e in edges]))
+    out = []
+    for i, j in zip(*(v.tolist() for v in tree.query(geo, predicate="intersects"))):
+        e, o = edges[i], others[j]
+        for p in points(geo[i].intersection(o)):
+            s = float(geo[i].project(p))
+            k = min(len(e.pts) - 2, max(0, int(np.searchsorted(e.cum, s)) - 1))
+            r = e.pts[k + 1] - e.pts[k]
+            c = o.coords
+            t = np.subtract(c[-1], c[0])
+            sine = abs(r[0] * t[1] - r[1] * t[0]) / max(1e-9, math.hypot(*r) * math.hypot(*t))
+            out.append((i, p.x, p.y, s, sine))
+    return out
+
+def points(g):
+    if g.geom_type == "Point": return [g]
+    return [p for h in getattr(g, "geoms", []) for p in points(h)]
+
+def footprint(e, s, half):
+    """Samples of e within `half` metres of s along it (at least the two around s)."""
+    k = max(0, min(len(e.s) - 2, int(np.searchsorted(e.s, s)) - 1))
+    lo = max(0, int(np.searchsorted(e.s, s - half, "right")) - 1)
+    hi = min(len(e.s) - 1, int(np.searchsorted(e.s, s + half)))
+    return [e.idx[i] for i in range(min(lo, k), max(hi, k + 1) + 1)]
+
+
+# ---------------------------------------------------------------- solve
+def solve(D, city, root):
+    t0 = time.time()
+    say = lambda *a: print(*a, f"({time.time() - t0:.0f} s)", file=sys.stderr, flush=True)
+    nodes, edges = load(city)
+    say("graph", len(nodes), "nodes", len(edges), "edges")
+    road, rail = source(D)
+    lost = classify(edges, road)
+    say("levels read; edges without a source piece:", lost)
+    adj, ns = sample(edges, len(nodes))
+    X = crossings(nodes, edges)
+    say("crossings without a connector:", len(X))
+
+    stat = collections.Counter()
+    pins = {}            # sample -> highest it may be
+    def pin(keys, v):
+        for k in keys: pins[k] = min(v, pins.get(k, TOP))
+    reqs = []            # (upper samples, lower samples or None, clearance, crossing id, what, x, z)
+    unresolved = []
+    for n, (i, j, x, z, si, sj, sine) in enumerate(X):
+        e, f = edges[i], edges[j]
+        if e.level != f.level: up = e.level > f.level
+        elif (e.cls in MOTOR) != (f.cls in MOTOR): up = e.cls in MOTOR; stat["same level: expressway put on top"] += 1
+        elif e.cls <= 1: up = e.cls < f.cls or e.len >= f.len; stat["same level: two expressways, longer on top"] += 1
+        else:
+            stat["same level: two streets, no junction in the data"] += 1
+            unresolved.append((x, z, "both streets on one level with no junction: a gap in the data, left as a junction"))
+            continue
+        if not up: e, f, si, sj = f, e, sj, si
+        sine = max(sine, 0.25)
+        top = footprint(e, si, (f.w / 2 + 2.0) / sine)
+        low = footprint(f, sj, (e.w / 2 + 1.5) / sine)
+        stat["road over road"] += 1
+        if f.level <= 0 and e.level > f.level or f.level < 0 or (e.level == f.level): pin(low, 0.0)
+        reqs.append((top, low, OVER_ROAD, n, "road", x, z))
+    for i, x, z, s, sine in strip_crossings(edges, rail):
+        e = edges[i]
+        if e.level < 1: stat["rail crossings at grade (left)" if e.level == 0 else "road under rail"] += 1; continue
+        stat["road over rail"] += 1
+        reqs.append((footprint(e, s, 5 / max(sine, 0.25)), None, OVER_RAIL, len(X) + len(reqs), "rail", x, z))
+    for i, x, z, s, sine in strip_crossings(edges, lines_of_the_L(root)):
+        e = edges[i]
+        if e.level >= 2:
+            stat["road over the L"] += 1
+            reqs.append((footprint(e, s, 5 / max(sine, 0.25)), None, L_HIGH, len(X) + len(reqs), "L", x, z))
+        else:
+            stat["road under the L"] += 1
+            pin(footprint(e, s, 4 / max(sine, 0.25)), L_LOW)
+    say("requirements", len(reqs))
+
+    # an elevated expressway stays up between its crossings, except over water, where the river bridges stay as they are
+    water = [p for r in rows(table(f"{D}/d_water.parquet", columns=["class", "names", "geometry", "bbox"])) if is_water(r) for p in polys(r["g"])]
+    wtree = STRtree(water)
+    soft = []
+    for e in edges:
+        if e.level >= 1 and e.cls in MOTOR:
+            k = np.searchsorted(e.cum, e.s, "right").clip(1, len(e.pts) - 1) - 1
+            t = ((e.s - e.cum[k]) / np.maximum(1e-9, e.cum[k + 1] - e.cum[k]))[:, None]
+            p = e.pts[k] + (e.pts[k + 1] - e.pts[k]) * t
+            wet = set(wtree.query(shapely.points(p), predicate="intersects")[0].tolist())
+            soft.extend((e.idx[m], tuple(p[m])) for m in range(len(e.s)) if m not in wet)
+    say("elevated expressway samples", len(soft))
+
+    # bounds from the pinned samples, at the limit slope and at the fallback slope
+    U = cone(adj, pins, STEEP, True)
+    U2 = cone(adj, pins, LAST, True)
+    y = {}
+    failed = set()
+    for it in range(8):
+        seeds, tight = {}, []
+        for top, low, H, n, what, x, z in reqs:
+            base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
+            want = base + H
+            room = min(U.get(k, TOP) for k in top)
+            if room < want - 0.05:
+                mid = base + min(H, TIGHT_ROAD if what == "road" else H)
+                room2 = min(U2.get(k, TOP) for k in top)
+                if room2 >= mid - 0.05: want = min(mid if room < mid else room, H + base); tight.append(n)
+                else:
+                    failed.add(n); continue
+            want = min(want, TOP - 1)
+            for k in top: seeds[k] = max(seeds.get(k, 0.0), want)
+        for k, _ in soft:
+            seeds[k] = max(seeds.get(k, 0.0), min(OVER_ROAD, U.get(k, TOP)))
+        lift = cone(adj, seeds, EASY, False)
+        # where the fallback slope is needed the bound is the looser one
+        near = set()
+        if tight:
+            tg = set(tight)
+            near = set(cone(adj, {k: TOP - 1 for top, _, _, n, *_ in reqs if n in tg for k in top}, 0.12, False))
+        new = {k: min(v, (U2 if k in near else U).get(k, TOP)) for k, v in lift.items()}
+        moved = max((abs(new.get(k, 0) - y.get(k, 0)) for k in set(new) | set(y)), default=0)
+        y = new
+        say("pass", it, "largest change", round(moved, 2))
+        if moved < 0.05: break
+    # where the two bounds meet the fallback area a step can be left: no slope beyond the fallback one
+    for _ in range(4):
+        worst = 0
+        for e in edges:
+            d = e.len / (len(e.s) - 1)
+            for a, b in zip(e.idx, e.idx[1:]):
+                ya, yb = y.get(a, 0.0), y.get(b, 0.0)
+                over = abs(ya - yb) - LAST * d
+                if over > 0.02:
+                    worst = max(worst, over)
+                    if ya > yb: y[a] = yb + LAST * d
+                    else: y[b] = ya + LAST * d
+        if not worst: break
+
+    # what is actually separated, measured on the finished heights
+    done = collections.Counter()
+    tightened = set()
+    for top, low, H, n, what, x, z in reqs:
+        base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
+        got = min(y.get(k, 0.0) for k in top) - base
+        if got >= H - 0.15: done[what, "full clearance"] += 1
+        elif got >= (TIGHT_ROAD if what == "road" else H - 0.9) - 0.15: done[what, "reduced clearance"] += 1
+        else:
+            done[what, "not separated"] += 1
+            room = min(U2.get(k, TOP) for k in top)
+            why = (f"no room: a junction with the road below is too near (room for {room:.1f} m)" if room < TOP
+                   else "stacked requirements did not settle")
+            unresolved.append((x, z, f"{what}: {why}; got {max(0, got):.1f} of {H} m"))
+    return dict(nodes=nodes, edges=edges, y=y, crossings=len(X), stat=stat, done=done, unresolved=unresolved, lost=lost)
+
+
+# ---------------------------------------------------------------- output
+def profile(e, y):
+    """(s, y) breakpoints of one edge, or None if it lies on the ground."""
+    v = [y.get(k, 0.0) for k in e.idx]
+    if max(v) < 0.05: return None
+    pts = list(zip(e.s.tolist(), v))
+    keep = {0, len(pts) - 1}
+    stack = [(0, len(pts) - 1)]
+    while stack:   # Douglas-Peucker on the height
+        a, b = stack.pop()
+        (s0, y0), (s1, y1) = pts[a], pts[b]
+        worst, at = 0.08, None
+        for i in range(a + 1, b):
+            d = abs(pts[i][1] - (y0 + (y1 - y0) * (pts[i][0] - s0) / (s1 - s0)))
+            if d > worst: worst, at = d, i
+        if at is not None: keep.add(at); stack += [(a, at), (at, b)]
+    return [(pts[i][0], pts[i][1]) for i in sorted(keep)]
+
+def section(edges, y):
+    """Words appended to a region file: count of raised edges, then per edge: index, count, (ds, y) pairs, both in 0.1 m."""
+    out, n = [], 0
+    for e in sorted(edges, key=lambda e: e.local):
+        p = profile(e, y)
+        if not p: continue
+        n += 1
+        out += [e.local, len(p)]
+        last = 0
+        for s, h in p:
+            q = round(s * 10)
+            out += [q - last, round(h * 10)]; last = q
+    return [n] + out
+
+def under_decks(edges, y):
+    """Where the ground must lose its asphalt: under raised carriageway with no road on the ground."""
+    up, ground = [], []
+    for e in edges:
+        v = np.array([y.get(k, 0.0) for k in e.idx])
+        for i in range(len(v) - 1):
+            a, b = e.s[i], e.s[i + 1]
+            seg = ops.substring(LineString(e.pts), a, b)
+            (up if max(v[i], v[i + 1]) > 0.15 else ground).append((seg, e.w))
+    strips = lambda ss, grow, cap: union([s.buffer(w / 2 + grow, cap_style=cap, quad_segs=1) for s, w in ss])
+    return diff(strips(up, 0.35, "round"), strips(ground, 0.05, "round")) if up else Polygon()
+
+def write(res, city, which):
+    by = collections.defaultdict(list)
+    for e in res["edges"]: by[e.region].append(e)
+    y = res["y"]
+    raised = [e for e in res["edges"] if any(y.get(k, 0) > 0.15 for k in e.idx)]
+    geo = STRtree([LineString(e.pts) for e in raised]) if raised else None
+    everything = STRtree([LineString(e.pts) for e in res["edges"]])
+    sizes = {}
+    every = sorted(tuple(map(int, f[2:-5].split("_"))) for f in os.listdir(city) if f.startswith("r_"))
+    for rx, rz in (every if which == "all" else which):
+        path = f"{city}/r_{rx}_{rz}.json"
+        s, meta = read_words(path)
+        before = os.path.getsize(path)
+        tiles, _, _, tail, end = walk(s)
+        if end < len(s): sys.exit(f"{path}: heights are already there; start from a fresh build")
+        R = box(*rbox(rx, rz, 20))
+        remove = Polygon()
+        if geo is not None and len(geo.query(R)):
+            remove = under_decks([res["edges"][i] for i in everything.query(R)], y).intersection(R)
+        words = s.view("<u2")
+        out, at = [], 0
+        if not remove.is_empty:
+            ox, oz = rx * REGION, rz * REGION
+            def poly(rings):
+                r = [(q / 10.0 + (ox, oz)) for q in rings]
+                return poly_only(shapely.make_valid(Polygon(r[0], r[1:])))
+            for t, layers in enumerate(tiles):
+                (a0, a1, road), (b0, b1, walk_) = layers[0], layers[1]
+                cell = box(ox + t % 4 * TILE, oz + t // 4 * TILE, ox + (t % 4 + 1) * TILE, oz + (t // 4 + 1) * TILE)
+                cut = poly_only(remove.intersection(cell))
+                if cut.is_empty: continue
+                R0 = union([poly(p) for p in road])
+                gone = inter(R0, cut)
+                if gone.is_empty or gone.area < 1: continue
+                for start, stop, g in ((a0, a1, diff(R0, gone)), (b0, b1, join(union([poly(p) for p in walk_]), gone))):
+                    W = Writer(10, ox, oz)
+                    ps = [p for p in polys(g) if p.area > 0.3]
+                    W.put(len(ps))
+                    for p in ps: W.poly(p)
+                    out += [words[at:start], (np.array(W.out, np.int64) & 0xFFFF).astype("<u2")]
+                    at = stop
+        out.append(words[at:])
+        if tail < 2: out.append(np.zeros(16 * (2 - tail), "<u2"))   # the reader tells the sections apart by their order
+        sec = section(by[rx, rz], y)
+        out.append((np.array(sec, np.int64) & 0xFFFF).astype("<u2"))
+        save(path, np.concatenate(out).astype("<u2").tobytes(), meta)
+        sizes[f"{rx}_{rz}"] = (before, os.path.getsize(path), len(sec) * 2)
+    return sizes
+
+
+def report(res):
+    y, edges = res["y"], res["edges"]
+    slopes, top = [], 0
+    over = collections.Counter()
+    for e in edges:
+        v = [y.get(k, 0.0) for k in e.idx]
+        if max(v) < 0.05: continue
+        d = e.len / (len(e.s) - 1)
+        g = max(abs(a - b) / max(d, 0.1) for a, b in zip(v, v[1:]))
+        slopes.append(g); top = max(top, max(v))
+        over["<=5%" if g <= 0.051 else "<=7%" if g <= 0.071 else "<=9%" if g <= 0.091 else ">9%"] += 1
+    per = collections.defaultdict(list)
+    for e in edges: per[e.region].append(e)
+    size = sorted((len(section(v, y)) * 2, k) for k, v in per.items())
+    nz = [s for s, _ in size if s > 2]
+    return dict(edges=len(edges), raised_edges=len(slopes), steepest=round(max(slopes, default=0), 3), slopes=dict(over), highest=round(top, 1),
+                crossings_without_connector=res["crossings"], notes=dict(res["stat"]),
+                requirements={f"{a}: {b}": v for (a, b), v in sorted(res["done"].items())},
+                unresolved=len(res["unresolved"]),
+                section_bytes_raw=dict(total=sum(s for s, _ in size), median_raised_region=nz[len(nz) // 2] if nz else 0,
+                                       largest=size[-1][0] if size else 0, largest_region=f"{size[-1][1][0]}_{size[-1][1][1]}"))
+
+
+def main():
+    a = sys.argv[1:]
+    def opt(name, default=None):
+        if name not in a: return default
+        i = a.index(name); v = a[i + 1]; del a[i:i + 2]; return v
+    city = opt("--city", "public/city")
+    rep = opt("--report")
+    which = None
+    if "--write" in a:
+        i = a.index("--write"); w = a[i + 1:]; del a[i:]
+        which = "all" if w == ["all"] else [tuple(map(int, v.split(","))) for v in w]
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    res = solve(a[0], city, root)
+    r = report(res)
+    print(json.dumps(r, indent=1))
+    if rep: json.dump(dict(r, list=[(round(x, 1), round(z, 1), w) for x, z, w in res["unresolved"]]), open(rep, "w"))
+    if which:
+        for k, v in write(res, city, which).items(): print(k, "file bytes", v[0], "->", v[1], "section", v[2])
+
+if __name__ == "__main__": main()
