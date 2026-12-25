@@ -509,9 +509,9 @@ function building(m, col, b, rnd, details) {
     const len = Math.hypot(bx - ax, bz - az);
     if (len < 0.05) continue;
     const bays = style === 0 || len < 1.6 ? 0 : Math.max(1, Math.round(len / BAY[style]));
-    facade(b, ax, az, bx, bz, (px, pz, qx, qz, y, u, v) => {
-      if (hi > y) m.wall(px, pz, qx, qz, y, hi, bays * u, bays * v, v0 + floors * (y - lo) / h, v0 + floors, r, g, bl, style);
-      if (hi - y > 0.3) col.wall(px, pz, qx, qz, y, hi);
+    facade(b, ax, az, bx, bz, (px, pz, qx, qz, y0, y1, u, v) => {
+      if (y1 > y0) m.wall(px, pz, qx, qz, y0, y1, bays * u, bays * v, v0 + floors * (y0 - lo) / h, v0 + floors * (y1 - lo) / h, r, g, bl, style);
+      if (y1 - y0 > 0.3) col.wall(px, pz, qx, qz, y0, y1);
     });
   }
   if (lo > 0.3) {
@@ -1145,9 +1145,12 @@ function separate(own, lists) {
 /** simple: shell only (no roof detail, kerbs, garages or collision). ox, oz: origin of the returned positions. */
 // Buildings a real road runs through (the Old Post Office over Ida B. Wells Drive): a point on each. Over the
 // carriageway and THROUGH_SIDE beyond it they are drawn, and solid, only from THROUGH_HIGH above the road.
-const THROUGH = [[-545, 1476], [-2057.5, -542.5]];
+// Also the Old Post Office over the Eisenhower, and W Randolph at the river.
+const THROUGH = [[-545, 1476], [-2057.5, -542.5], [-1050, 1487], [-1206, 505]];
 const THROUGH_HIGH = 5.5, THROUGH_SIDE = 1;
 
+// what is left open for a road at height y: up to the room over it, and on a deck only from just under the deck
+const span = (y) => ({ foot: y > 1.5 ? y - 1 : 0, top: y + THROUGH_HIGH });
 // the pieces of road that run into building b, or null: {ax, az, tx, tz, l, half, top}
 function openings(b, city) {
   const { ring } = b;
@@ -1167,46 +1170,55 @@ function openings(b, city) {
         if (k + 4 === p.length && inRing(ring, p[k + 2] + tx * 0.5, p[k + 3] + tz * 0.5) && city.graph.edges.every((o) => !o || o === e || (o.a !== e.b && o.b !== e.b))) {
           while (far < l + 150 && inRing(ring, p[k] + tx * far, p[k + 1] + tz * far)) far += 1;
         }
-        out.push({ ax: p[k], az: p[k + 1], tx, tz, l: far, half, top: heightAt(e, s + l / 2) + THROUGH_HIGH });
+        out.push({ ax: p[k], az: p[k + 1], tx, tz, l: far, half, ...span(heightAt(e, s + l / 2)) });
       }
       s += l;
     }
   }
   return out.length ? out : null;
 }
-// the height the opening reaches at (x, z), or 0 where there is none
-const openTo = (cuts, x, z, not) => cuts.reduce((top, c) => {
+// is (x, z) within the corridor of a piece of road?
+const inCut = (c, x, z) => {
   const u = (x - c.ax) * c.tx + (z - c.az) * c.tz;
-  return c !== not && u > -1 && u < c.l + 1 && Math.abs((x - c.ax) * c.tz - (z - c.az) * c.tx) < c.half - 0.01 ? Math.max(top, c.top) : top;
-}, 0);
-// a facade of b from a to b, in pieces: f(ax, az, bx, bz, foot, share of the facade before and after)
+  return u > -1 && u < c.l + 1 && Math.abs((x - c.ax) * c.tz - (z - c.az) * c.tx) < c.half - 0.01;
+};
+// the solid parts [from, to] of the facade of b at (x, z)
+function solid(b, x, z) {
+  let parts = [[b.lo, b.hi]];
+  for (const c of b.cuts) {
+    if (!inCut(c, x, z)) continue;
+    parts = parts.flatMap(([u, v]) => [[u, Math.min(v, c.foot)], [Math.max(u, c.top), v]].filter(([p, q]) => q - p > 0.05));
+  }
+  return parts;
+}
+// a facade of b from a to b, in pieces: f(ax, az, bx, bz, from, to, share of the facade before and after)
 function facade(b, ax, az, bx, bz, f) {
-  if (!b.cuts) return f(ax, az, bx, bz, b.lo, 0, 1);
+  if (!b.cuts) return f(ax, az, bx, bz, b.lo, b.hi, 0, 1);
   const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.5));
-  const foot = (i) => Math.max(b.lo, Math.min(b.hi, openTo(b.cuts, ax + (bx - ax) * (i + 0.5) / n, az + (bz - az) * (i + 0.5) / n)));
-  for (let i = 0, from = 0, y = foot(0); i < n; i++) {
-    const next = i + 1 < n ? foot(i + 1) : NaN;
-    if (next === y) continue;
+  const at = (i) => solid(b, ax + (bx - ax) * (i + 0.5) / n, az + (bz - az) * (i + 0.5) / n);
+  for (let i = 0, from = 0, now = at(0); i < n; i++) {
+    const next = i + 1 < n ? at(i + 1) : null;
+    if (next && String(next) === String(now)) continue;
     const u = from / n, v = (i + 1) / n;
-    f(ax + (bx - ax) * u, az + (bz - az) * u, ax + (bx - ax) * v, az + (bz - az) * v, y, u, v);
-    from = i + 1; y = next;
+    for (const [y0, y1] of now) f(ax + (bx - ax) * u, az + (bz - az) * u, ax + (bx - ax) * v, az + (bz - az) * v, y0, y1, u, v);
+    from = i + 1; now = next;
   }
 }
 // the plain walls and ceiling inside an opening
 function lining(m, col, b) {
   const { ring, cuts } = b, c3 = [b.r * 0.8, b.g * 0.8, b.b * 0.8];
   for (const c of cuts) {
-    const at = (u, v) => [c.ax + c.tx * u + c.tz * v, c.az + c.tz * u - c.tx * v], top = Math.min(c.top, b.hi);
+    const at = (u, v) => [c.ax + c.tx * u + c.tz * v, c.az + c.tz * u - c.tx * v], foot = Math.max(b.lo, c.foot), top = Math.min(c.top, b.hi);
     const n = Math.max(1, Math.ceil(c.l));
     for (let i = 0; i < n; i++) {
       const u0 = c.l * i / n, u1 = c.l * (i + 1) / n, um = (u0 + u1) / 2;
       for (const v of [-c.half, c.half]) {
         const [x, z] = at(um, v);
-        if (!inRing(ring, x, z) || openTo(cuts, x, z, c) || top - b.lo < 0.3) continue;
+        if (!inRing(ring, x, z) || cuts.some((o) => o !== c && inCut(o, x, z)) || top - foot < 0.3) continue;
         const [px, pz] = at(u0, v), [qx, qz] = at(u1, v);
-        m.wall(px, pz, qx, qz, b.lo, top, 0, 0, 0, 1, ...c3, S.plain);
-        m.wall(qx, qz, px, pz, b.lo, top, 0, 0, 0, 1, ...c3, S.plain);
-        col.wall(px, pz, qx, qz, b.lo, top);
+        m.wall(px, pz, qx, qz, foot, top, 0, 0, 0, 1, ...c3, S.plain);
+        m.wall(qx, qz, px, pz, foot, top, 0, 0, 0, 1, ...c3, S.plain);
+        col.wall(px, pz, qx, qz, foot, top);
       }
       if (c.top >= b.hi || !inRing(ring, ...at(um, 0))) continue;
       const [p, q, r, s] = [at(u0, -c.half), at(u1, -c.half), at(u1, c.half), at(u0, c.half)].map(([x, z]) => [x, c.top, z]);
