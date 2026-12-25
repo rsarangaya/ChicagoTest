@@ -197,7 +197,7 @@ Dry run of `tools/levels.py` on the live city: 1,460 road crossings without a ju
 - **Drawing (WORLD):** deck 0.9 m thick, concrete parapet 0.85 m, piers no more than about 30 m apart and never in a carriageway, on tracks or on a crosswalk; earth or a wall under ramps lower than 2.5 m, open above.
   Markings, lamps and signs sit on the deck. Decks are part of the tile mesh (no new draw call); far tiles get a plain ribbon. Collision: deck top walkable and drivable, underside solid, parapets solid.
 - **Ground under a deck (MAP):** the asphalt that belonged only to the raised road becomes pavement or grass; buildings, trees and props must not reach into a deck or its clearance.
-- **Exits (MAP data, WORLD signs):** green signs at the real ramps, with exit number and destination where Overture has them; no invented names.
+- **Exits (MAP data, WORLD signs):** green signs at the real ramps with route, destination and street from Overture (1,184 of 1,286 ramps have them); it has no exit numbers, so none are shown. `tools/exits.json`, baked into the `p_` files.
 - **Traffic, buses, people (LIFE):** height and pitch from `heightAt`; vehicles on different levels (more than 3 m apart) ignore each other; no pedestrians on motorways or ramps.
 - **Driving (MOVE):** cars keep contact on slopes to 9 % and crests, never drop through or snap between levels, respawn on the level they were on; camera does not cut through a deck from below; city map and prompts take the nearest level.
 - **Budget:** at most +6 draw calls, +5 % triangles, tile building at most +10 %, and nothing on the first screen's download beyond the heights.
