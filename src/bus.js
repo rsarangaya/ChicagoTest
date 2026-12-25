@@ -651,11 +651,11 @@ export class Buses {
     const city = this.game.city;
     if (!city.streetAt) return 'next stop';
     // from the road beside the stop, look ahead for the cross street
-    const x = st.x + st.hz * 4, z = st.z - st.hx * 4, own = city.streetAt(x, z);
+    const x = st.x + st.hz * 4, z = st.z - st.hx * 4, own = city.streetAt(x, z, 0);
     let cross = null;
     for (let k = 6; k <= 90 && !cross; k += 4) {
       for (const off of [-16, 16]) {
-        const n = city.streetAt(x + st.hx * k - st.hz * off, z + st.hz * k + st.hx * off);
+        const n = city.streetAt(x + st.hx * k - st.hz * off, z + st.hz * k + st.hx * off, 0);
         if (n && n !== own) { cross = n; break; }
       }
     }
