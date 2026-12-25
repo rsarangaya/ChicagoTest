@@ -454,6 +454,45 @@ function bigFront(m, col, b, rnd) {
   m.flat(ring, null, roofY(b), 1, grey, grey - 2, grey - 5, S.roof, col);
 }
 
+// Under the L: open steel, not a ceiling. Ties across the track with daylight between them, a heavier cross girder
+// every sixth, a plate girder along each side. The whole underside still stops the camera and feet.
+function openDeck(m, col, ring, y) {
+  const n = ring.length / 2;
+  const idx = earcut(ring, null, 2);
+  for (let j = 0; j < idx.length; j += 3) col.tri(ring[idx[j] * 2], y, ring[idx[j] * 2 + 1], ring[idx[j + 1] * 2], y, ring[idx[j + 1] * 2 + 1], ring[idx[j + 2] * 2], y, ring[idx[j + 2] * 2 + 1]);
+  const quad = (a, b, c, d, k) => {
+    m.tri(a, b, c, 0x5B * k, 0x46 * k, 0x36 * k, S.under, -1);
+    m.tri(a, c, d, 0x5B * k, 0x46 * k, 0x36 * k, S.under, -1);
+  };
+  let longest = 0, ux = 1, uz = 0;   // the longest side runs with the track
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, dx = ring[j * 2] - ring[i * 2], dz = ring[j * 2 + 1] - ring[i * 2 + 1], l = Math.hypot(dx, dz);
+    if (l > longest) { longest = l; ux = dx / l; uz = dz / l; }
+    if (l < 1.5) continue;
+    let nx = -dz / l * 0.3, nz = dx / l * 0.3;
+    if (!inRing(ring, ring[i * 2] + dx / 2 + nx, ring[i * 2 + 1] + dz / 2 + nz)) { nx = -nx; nz = -nz; }
+    const a = [ring[i * 2], y, ring[i * 2 + 1]], b = [ring[j * 2], y, ring[j * 2 + 1]];
+    quad(a, b, [b[0] + nx, y, b[2] + nz], [a[0] + nx, y, a[2] + nz], 0.8);
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < n; i++) { const a = ring[i * 2] * ux + ring[i * 2 + 1] * uz; lo = Math.min(lo, a); hi = Math.max(hi, a); }
+  // ties stand at fixed places along the world, so neighbouring pieces carry on from each other
+  for (let k = Math.ceil(lo / 0.8); k * 0.8 < hi; k++) {
+    const heavy = k % 6 === 0, a0 = k * 0.8, a1 = Math.min(hi, a0 + (heavy ? 0.5 : 0.28)), at = (a0 + a1) / 2, cuts = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const pa = ring[i * 2] * ux + ring[i * 2 + 1] * uz, pb = ring[j * 2] * ux + ring[j * 2 + 1] * uz;
+      if ((pa <= at) === (pb <= at)) continue;
+      const t = (at - pa) / (pb - pa);
+      const x = ring[i * 2] + (ring[j * 2] - ring[i * 2]) * t, z = ring[i * 2 + 1] + (ring[j * 2 + 1] - ring[i * 2 + 1]) * t;
+      cuts.push(z * ux - x * uz);
+    }
+    cuts.sort((p, q) => p - q);
+    const P = (a, v) => [a * ux - v * uz, y + 0.01, a * uz + v * ux];
+    for (let c = 0; c + 1 < cuts.length; c += 2) quad(P(a0, cuts[c]), P(a1, cuts[c]), P(a1, cuts[c + 1]), P(a0, cuts[c + 1]), heavy ? 0.75 : 1);
+  }
+}
+
 function building(m, col, b, rnd, details) {
   const { lo, hi, apex, r, g, style, ring } = b;
   const bl = b.b, n = ring.length / 2;
@@ -471,7 +510,10 @@ function building(m, col, b, rnd, details) {
     if (hi > lo) m.wall(ax, az, bx, bz, lo, hi, 0, bays, v0, v0 + floors, r, g, bl, style);
     if (hi - lo > 0.3) col.wall(ax, az, bx, bz, lo, hi);
   }
-  if (lo > 0.3) m.flat(ring, null, lo, -1, r * 0.85, g * 0.85, bl * 0.85, S.under, col);
+  if (lo > 0.3) {
+    if (r === 0x5B && g === 0x46 && bl === 0x36) openDeck(m, col, ring, lo);
+    else m.flat(ring, null, lo, -1, r * 0.85, g * 0.85, bl * 0.85, S.under, col);
+  }
   // roof colour: wall colour greyed, varied per building
   const k = 0.3 + rnd() * 0.25, grey = 95 + rnd() * 75;
   const rr = r + (grey - r) * (1 - k), rg = g + (grey - g) * (1 - k), rb = bl + (grey - 4 - bl) * (1 - k);
