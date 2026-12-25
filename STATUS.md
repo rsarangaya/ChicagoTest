@@ -3,9 +3,15 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next release:** third-person train view. Then landmarks.
+**Next release:** railings without clipping, and only what is in sight is drawn (triangles). Then landmarks, Wrigley Field first.
 
-## Next: third-person view of the train (V while riding), PLAN.md. Then the landmarks, Wrigley Field first.
+## Train view, train signs and graphics card (released 2026-12-25)
+- V while riding shows the train from outside, like the car's camera; from the side it comes down to the windows.
+- Trains, the platform panel and all prompts name only the destination, on the line's colour ("LOOP" on brown).
+- The menus show the card in use. If WebGPU gets a weak chip, WebGL2 is asked for the strong one. A page cannot force it:
+  the note gives the Windows setting and a start command (`--force_high_performance_gpu`).
+- Measured on the owner's laptop (RTX A3000 + Intel UHD): Intel 28 fps at scale 0.60; with the start command 120 fps at scale 1.00,
+  115 draw calls, 2.08 M triangles, playable 4.7 s.
 
 ## Road levels, exit signs, train tracks and driving (released 2026-12-25)
 - **Road levels.** Heights for about 5,200 road stretches (`tools/levels.py`), overlapping roads eased to one height (`tools/slope.mjs` and the drape in `src/decks.js`), decks, ramps, parapets, piers, barriers where a deck ends;
