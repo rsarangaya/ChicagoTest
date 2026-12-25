@@ -591,7 +591,7 @@ function building(m, col, b, rnd, details) {
 
 // ---------------------------------------------------------------- houses and industry
 // Oriented box of a footprint along its longest edge: centre, long axis (ux, uz), half length, half width, fill.
-function footprint(ring) {
+export function footprint(ring) {
   const n = ring.length / 2;
   let ux = 1, uz = 0, best = 0;
   for (let i = 0; i < n; i++) {
@@ -664,7 +664,9 @@ function pitched(m, col, b, f, hip, rise, shingle) {
   const { ux, uz } = f, vx = -uz, vz = ux, eave = 0.25, y = b.hi;
   const at = (a, s, h) => [f.cx + ux * a + vx * s, h, f.cz + uz * a + vz * s];
   const L = f.hl + eave, W = f.hw + eave, R = L - hip * (f.hw + eave);
-  const c0 = at(-L, -W, y - 0.05), c1 = at(L, -W, y - 0.05), c2 = at(L, W, y - 0.05), c3 = at(-L, W, y - 0.05);
+  // the eaves hang as far below the wall's top as brings the slope over the wall exactly onto it: no slit under the roof
+  const drop = Math.min(0.35, eave * rise / Math.max(0.5, f.hw));
+  const c0 = at(-L, -W, y - drop), c1 = at(L, -W, y - drop), c2 = at(L, W, y - drop), c3 = at(-L, W, y - drop);
   const r0 = at(-R, 0, y + rise), r1 = at(R, 0, y + rise), inside = [f.cx, y - 2, f.cz];
   const [r, g, bl] = shingle;
   face(m, c0, c1, r1, inside, r, g, bl, S.roof, col);
@@ -676,7 +678,33 @@ function pitched(m, col, b, f, hip, rise, shingle) {
     face(m, c3, c0, r0, inside, r, g, bl, S.roof, col);
   } else {
     // gable ends in the wall material
-    for (const k of [-1, 1]) face(m, at(k * f.hl, -f.hw, y), at(k * f.hl, f.hw, y), at(k * f.hl, 0, y + rise * f.hw / W), inside, b.r, b.g, b.b, S.plain, col);
+    for (const k of [-1, 1]) face(m, at(k * f.hl, -f.hw, y), at(k * f.hl, f.hw, y), at(k * f.hl, 0, y + rise), inside, b.r, b.g, b.b, S.plain, col);
+  }
+}
+
+// The same roof for a footprint that is not its box: from each wall up to the ridge, so it ends where the walls do (the
+// box's roof hung over the notches with nothing under it, its gable ends in the air).
+function pitchedOver(m, col, b, f, hip, rise, shingle) {
+  const { ux, uz } = f, { ring, hi } = b, n = ring.length / 2;
+  const R = Math.max(0, f.hl - hip * f.hw), [r, g, bl] = shingle;
+  // the point of the ridge a corner of the wall runs up to
+  const top = (x, z) => {
+    const a = Math.max(-R, Math.min(R, (x - f.cx) * ux + (z - f.cz) * uz));
+    return [f.cx + ux * a, hi + rise, f.cz + uz * a];
+  };
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.05) continue;
+    const p = [ax, hi, az], q = [bx, hi, bz], s = top(ax, az), t = top(bx, bz);
+    // a wall across the ridge is a gable: upright, and in the wall's own material
+    const gable = !hip && Math.abs((bx - ax) * ux + (bz - az) * uz) < 0.2 * len;
+    // seen from a point behind the wall and well below: out and up is the front
+    const inside = [(ax + bx) / 2 - (bz - az) / len, hi - (gable ? 0 : 30), (az + bz) / 2 + (bx - ax) / len];
+    const c = gable ? [b.r, b.g, b.b] : [r, g, bl], st = gable ? S.plain : S.roof;
+    const one = Math.hypot(t[0] - s[0], t[2] - s[2]) < 0.05;
+    face(m, p, q, t, inside, ...c, st, col);
+    if (!one) face(m, p, t, s, inside, ...c, st, col);
   }
 }
 
@@ -735,7 +763,8 @@ function house(m, col, b, rnd, simple, city, poles, t) {
   if (garage && simple) return;
   walls(m, col, b, garage ? S.plain : S.house);
   const shingle = SHINGLES[(rnd() * SHINGLES.length) | 0];
-  if (pitch && f.fill > 0.6) pitched(m, col, b, f, hip ? 0.8 : 0, rise, shingle);
+  if (pitch && f.fill > 0.93) pitched(m, col, b, f, hip ? 0.8 : 0, rise, shingle);
+  else if (pitch && f.fill > 0.6) pitchedOver(m, col, b, f, hip ? 0.8 : 0, rise, shingle);
   else if (pitch) {
     // too irregular for a ridge: rise to a point from the footprint itself
     const n = b.ring.length / 2;
@@ -1229,11 +1258,40 @@ function lining(m, col, b) {
   }
 }
 
+// A mapped roof on its own (gas pumps, drive-through, shelter): a thin grey slab a few metres up. The map gives no
+// posts, so it hung in the air.
+const isCanopy = (b) => b.style === 0 && b.r === 0x8A && b.g === 0x8C && b.b === 0x8E && b.lo > 1.9 && b.lo < 8 && b.hi - b.lo <= 1.3;
+export function canopyPosts(m, col, b, around) {
+  const r = b.ring, n = r.length / 2;
+  if (Math.abs(ringArea(r)) < 8) return 0;
+  let cx = 0, cz = 0;
+  for (let i = 0; i < n; i++) { cx += r[i * 2] / n; cz += r[i * 2 + 1] / n; }
+  // the corners furthest out towards the four diagonals of the longest side
+  const f = footprint(r), placed = [];
+  for (const [a, c] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) {
+    let best = -Infinity, x = 0, z = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = r[i * 2] - f.cx, dz = r[i * 2 + 1] - f.cz, v = a * (dx * f.ux + dz * f.uz) + c * (-dx * f.uz + dz * f.ux);
+      if (v > best) { best = v; x = r[i * 2]; z = r[i * 2 + 1]; }
+    }
+    const d = Math.hypot(cx - x, cz - z), k = Math.min(0.5, 0.45 / (d || 1));
+    x += (cx - x) * k;
+    z += (cz - z) * k;
+    // none where something already holds this corner up, and none in a road
+    if (!inRing(r, x, z) || placed.some(([px, pz]) => Math.hypot(px - x, pz - z) < 1.5)) continue;
+    if (around.filled(x, z, b.lo - 0.2, b) || around.road(x, z)) continue;
+    placed.push([x, z]);
+    m.box(x, z, 0, b.lo, 0.11, 0.11, f.ux, f.uz, 120, 122, 126, S.metal, col, false);
+  }
+  return placed.length;
+}
+
 export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = null, bare = false } = {}) {
   const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
   const poles = [];
   setRoofs(t.buildings);
   const shaped = separate(t.buildings, city.tiles.map((o) => o.buildings));
+  let around = null;
   for (let i = 0; i < shaped.length; i++) {
     const cuts = openings(shaped[i], city);
     if (cuts) { shaped[i] = { ...shaped[i], cuts }; lining(m, col, shaped[i]); }
@@ -1242,6 +1300,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
       if (b.style === HOUSE) house(m, col, b, rand(seed), simple, city, poles, t);
       else industrial(m, col, b, rand(seed), simple, city);
     } else building(m, col, b, rand(seed), !simple);
+    if (!simple && isCanopy(b)) canopyPosts(m, col, b, around ||= surroundings(t, city));
   }
   // ground
   for (let l = 0; l < 6; l++) {
