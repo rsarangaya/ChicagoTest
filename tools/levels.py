@@ -327,6 +327,7 @@ def clashes(edges, y):
         i, m, h = who[n]
         e, f = edges[i], edges[j]
         if {e.a, e.b} & {f.a, f.b}: continue
+        if e.level != f.level and min(e.level, f.level) >= 1: continue   # a double deck (Lake Shore Drive at the river)
         if LEVEL < h - float(np.interp(s, f.s, [y.get(k, 0.0) for k in f.idx])) < 3.5: out.append(((i, m), (j, s)))
     return out
 
