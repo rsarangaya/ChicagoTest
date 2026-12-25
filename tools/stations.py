@@ -162,6 +162,7 @@ def build(plats, stations, track, walk, grass, footprints, streets):
             done = False
             # full size within 15 m of the wanted spot, else smaller, else anywhere along the platform
             sizes = [(depth, length), (depth * .75, length), (depth * .55, length * .75), (min(3, depth), min(7, length))]
+            if kind == "tower": sizes += [(2.4, 2.4), (1.9, 1.9)]
             tries = [(sh, z) for z in sizes for sh in sorted(range(-15, 16, 3), key=abs)] + [(sh, z) for sh in sorted(range(-40, 41, 3), key=abs) for z in sizes]
             for shift, (d, length) in tries:
                     b = a + shift
