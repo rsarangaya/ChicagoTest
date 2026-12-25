@@ -68,7 +68,7 @@ export function decode(buf) {
     const a = n(), b = n(), cls = n(), oneway = n(), w = n() * 0.1, pts = ring(0.1);
     let len = 0;
     for (let k = 2; k < pts.length; k += 2) len += Math.hypot(pts[k] - pts[k - 2], pts[k + 1] - pts[k - 1]);
-    return { a, b, cls, oneway, w, pts, len };
+    return { a, b, cls, oneway, w, pts, len, lv: null };
   });
   edges.forEach((e, k) => {
     out[e.a].push(k * 2);
@@ -85,8 +85,20 @@ export function decode(buf) {
   if (i < u.length) for (const t of tiles) t.lots = list(() => [n(), poly(0.1)]);
   // what the grass is, for the park trees (tools/parks.py), after the lots
   if (i < u.length) for (const t of tiles) t.zones = list(() => [n(), poly(0.1)]);
+  // road heights (tools/levels.py), after the zones: per raised edge, (distance along, height) points in 0.1 m
+  const ny = new Float32Array(nn);
+  if (i < u.length) {
+    const count = n();
+    for (let j = 0; j < count; j++) {
+      const e = edges[n()], m = n(), lv = new Float32Array(m * 2);
+      for (let k = 0, s = 0; k < m; k++) { s += n(); lv[k * 2] = s * 0.1; lv[k * 2 + 1] = i16() * 0.1; }
+      e.lv = lv;
+      ny[e.a] = lv[1];
+      ny[e.b] = lv[m * 2 - 1];
+    }
+  }
   if (i !== u.length) throw new Error(`map file: read ${i} of ${u.length} words`);
-  return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, sig, edges, out }, loop, lLines, farLand, farBuildings };
+  return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, ny, sig, edges, out }, loop, lLines, farLand, farBuildings };
 }
 
 // ---------------------------------------------------------------- mesh building

@@ -14,12 +14,29 @@ const emptyTile = (tx, tz) => ({
   tx, tz, x0: tx * TILE, z0: tz * TILE, x1: (tx + 1) * TILE, z1: (tz + 1) * TILE,
   buildings: [], layers: [[], [], [], [], [], []], lots: [], shore: [], rails: [], trees: [],
 });
-const newRegion = (rx, rz) => ({ rx, rz, tiles: new Map(), nx: [], nz: [], sig: [], edges: [], lLines: [] });
+const newRegion = (rx, rz) => ({ rx, rz, tiles: new Map(), nx: [], nz: [], ny: [], sig: [], edges: [], lLines: [] });
 function tileAt(region, x, z) {
   const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE), key = tileKey(tx, tz);
   let t = region.tiles.get(key);
   if (!t) region.tiles.set(key, t = emptyTile(tx, tz));
   return t;
+}
+/**
+ * Height of the road surface of a graph edge, s metres along its pts; linear between the points of edge.lv
+ * ([s0, y0, s1, y1, ..], or null on the ground). No allocation. Everything that follows an edge uses this.
+ */
+export function heightAt(edge, s) {
+  const v = edge.lv;
+  if (!v) return 0;
+  let lo = 0, hi = v.length / 2 - 1;
+  if (s <= v[0]) return v[1];
+  if (s >= v[hi * 2]) return v[hi * 2 + 1];
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (v[mid * 2] <= s) lo = mid; else hi = mid;
+  }
+  const s0 = v[lo * 2], y0 = v[lo * 2 + 1];
+  return y0 + (v[hi * 2 + 1] - y0) * (s - s0) / (v[hi * 2] - s0 || 1);
 }
 function centre(ring) {
   let x = 0, z = 0;
@@ -52,6 +69,7 @@ export function regionFromData(buffer, extra, rx, rz) {
   out.nx = Array.from(g.nx, (v) => v + ox);
   out.nz = Array.from(g.nz, (v) => v + oz);
   out.sig = Array.from(g.sig);
+  out.ny = Array.from(g.ny);
   const names = (extra?.names || []).map(shortName);
   out.edges = g.edges.map((e, k) => ({ ...e, pts: moved(e.pts, ox, oz), name: names[extra?.edges?.[k] ?? -1] ?? null }));
   out.lLines = city.lLines.map((r) => moved(r, ox, oz));
@@ -113,7 +131,7 @@ export function context(regions, tx, tz) {
     tiles.push({ ...(r?.tiles.get(tileKey(gx, gz)) || emptyTile(gx, gz)), tx: x, tz: z });
   }
   const x0 = tx * TILE - MARGIN, x1 = (tx + 1) * TILE + MARGIN, z0 = tz * TILE - MARGIN, z1 = (tz + 1) * TILE + MARGIN;
-  const nx = [], nz = [], sig = [], edges = [], out = [], names = [], edgeName = [], lLines = [];
+  const nx = [], nz = [], ny = [], sig = [], edges = [], out = [], names = [], edgeName = [], lLines = [];
   const ids = new Map(), nameIds = new Map();
   for (const r of regions.values()) {
     const node = (i) => {
@@ -121,8 +139,8 @@ export function context(regions, tx, tz) {
       let n = ids.get(key);
       if (n === undefined) {
         ids.set(key, n = nx.length);
-        nx.push(r.nx[i]); nz.push(r.nz[i]); sig.push(r.sig[i]); out.push([]);
-      }
+        nx.push(r.nx[i]); nz.push(r.nz[i]); ny.push(r.ny[i]); sig.push(r.sig[i]); out.push([]);
+      } else if (r.ny[i] > ny[n]) ny[n] = r.ny[i];
       return n;
     };
     for (const e of r.edges) {
@@ -151,7 +169,7 @@ export function context(regions, tx, tz) {
   return {
     city: {
       NX: 3, NZ: 3, TILE, X0: (tx - 1) * TILE, Z0: (tz - 1) * TILE, tiles, lLines,
-      graph: { nx: Float32Array.from(nx), nz: Float32Array.from(nz), sig: Uint8Array.from(sig), edges, out },
+      graph: { nx: Float32Array.from(nx), nz: Float32Array.from(nz), ny: Float32Array.from(ny), sig: Uint8Array.from(sig), edges, out },
     },
     names, edgeName,
   };
@@ -236,6 +254,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
 export function regionJob(region) {
   const nodes = region.nx.length, count = region.edges.length;
   const nx = Float32Array.from(region.nx), nz = Float32Array.from(region.nz), sig = Uint8Array.from(region.sig);
+  const ny = Float32Array.from(region.ny);
   const roads = prepareRoads({
     NX: 1, NZ: 1, TILE: REGION, X0: region.rx * REGION, Z0: region.rz * REGION, lLines: [],
     tiles: [{ layers: [[], [], [], [], [], []], buildings: [] }], graph: { nx, nz, sig, edges: region.edges },
@@ -250,6 +269,11 @@ export function regionJob(region) {
     start[k + 1] = start[k] + e.pts.length;
   });
   const pts = new Float32Array(start[count]);
+  // edge k's lv is lv.subarray(lvStart[k], lvStart[k + 1]), empty on the ground
+  const lvStart = new Uint32Array(count + 1);
+  region.edges.forEach((e, k) => { lvStart[k + 1] = lvStart[k] + (e.lv?.length ?? 0); });
+  const lv = new Float32Array(lvStart[count]);
+  region.edges.forEach((e, k) => { if (e.lv) lv.set(e.lv, lvStart[k]); });
   const names = [], nameIds = new Map(), edgeName = new Int16Array(count).fill(-1);
   region.edges.forEach((e, k) => {
     pts.set(e.pts, start[k]);
@@ -259,7 +283,7 @@ export function regionJob(region) {
     edgeName[k] = id;
   });
   return {
-    rx: region.rx, rz: region.rz, nx, nz, sig, offset: roads.offsets, owner, info, start, pts, names, edgeName,
+    rx: region.rx, rz: region.rz, nx, nz, ny, sig, lv, lvStart, offset: roads.offsets, owner, info, start, pts, names, edgeName,
     streets: streetGrid(region.edges, edgeName), lLines: region.lLines,
   };
 }

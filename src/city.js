@@ -214,7 +214,7 @@ export class City {
     this.tiles = new Map(); // "tx_tz" -> tile on screen
     this.regions = new Map(); // "rx_rz" -> road graph piece
     this.graph = {
-      nx: new Float32Array(NODES).fill(GONE), nz: new Float32Array(NODES).fill(GONE), sig: new Uint8Array(NODES),
+      nx: new Float32Array(NODES).fill(GONE), nz: new Float32Array(NODES).fill(GONE), ny: new Float32Array(NODES), sig: new Uint8Array(NODES),
       offset: new Float32Array(NODES), owner: new Int32Array(NODES).fill(-1), out: Array.from({ length: NODES }, () => []),
       edges: [], nodeGen: new Uint32Array(NODES), edgeGen: new Uint32Array(NODES * 2), version: 0,
     };
@@ -527,9 +527,11 @@ export class City {
         if (id >= NODES) { console.error('road graph is full'); this._nodeTop = NODES; return; }
         this._nodeKeys.set(k, id);
         this._nodeKey[id] = k;
+        g.ny[id] = 0;
         g.nx[id] = d.nx[i]; g.nz[id] = d.nz[i]; g.sig[id] = d.sig[i]; g.offset[id] = d.offset[i]; g.owner[id] = d.owner[i];
         created.push(id);
       }
+      if (d.ny[i] > g.ny[id]) g.ny[id] = d.ny[i];
       this._refs[id]++;
       ids[i] = id;
     }
@@ -541,6 +543,7 @@ export class City {
       g.edges[id] = {
         a, b, cls: I[o + 2], oneway, w: I[o + 4], len: I[o + 5], pts: d.pts.subarray(d.start[k], d.start[k + 1]),
         name: d.edgeName[k] < 0 ? null : d.names[d.edgeName[k]], gen: g.edgeGen[id],
+        lv: d.lvStart[k + 1] > d.lvStart[k] ? d.lv.subarray(d.lvStart[k], d.lvStart[k + 1]) : null,
       };
       g.out[a].push(id * 2);
       if (!oneway) g.out[b].push(id * 2 + 1);
@@ -575,6 +578,7 @@ export class City {
       if (--this._refs[id]) continue;
       this._nodeKeys.delete(this._nodeKey[id]);
       g.nx[id] = g.nz[id] = GONE;
+      g.ny[id] = 0;
       g.sig[id] = 0;
       g.owner[id] = -1;
       g.out[id].length = 0;
