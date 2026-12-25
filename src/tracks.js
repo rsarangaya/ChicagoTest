@@ -14,35 +14,58 @@ const KIND = { ballast: 0, deck: 1, rail: 2 };
 const EMBANK = [[-4600, -14700, -2500, -10000], [-15000, -60, -11000, 520], [-8600, 4500, -1500, 10000]];
 const banked = (x, z) => EMBANK.some(([a, b, c, d]) => x > a && x < c && z > b && z < d);
 
-let source = null, index = null;
-/** lines: cta.js LINES (pts, y, tunnel); platforms: their x, z, dirx, dirz, len. */
-export function setTracks(lines, platforms = []) { source = lines ? { lines, platforms } : null; index = null; }
+// A tile's runs are worked out when it is meshed, from the track this far around it: enough that which of two
+// overlapping lines is kept, and which side the third rail is on, come out as they would from the whole city.
+const MARGIN = 40;
+
+let source = null;
+/** lines: cta.js LINES (pts, y); platforms: their x, z, dirx, dirz, len. */
+export function setTracks(lines, platforms = []) {
+  if (!lines) { source = null; return; }
+  const along = lines.map((L) => {   // metres from the start of the line to each of its points
+    const p = L.pts, s = new Float64Array(p.length >> 1);
+    for (let i = 0; i + 3 < p.length; i += 2) s[i / 2 + 1] = s[i / 2] + Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
+    return s;
+  });
+  source = { lines, platforms, along };
+}
 
 const cell = (x, z) => (Math.floor(x / CELL) + 8192) * 16384 + Math.floor(z / CELL) + 8192;
 
-/** Every line cut into points STEP apart, above ground only: [{x, z, y, s, tx, tz, line}], null underground. */
-function samples({ lines }) {
-  return lines.map((L, line) => {
-    const p = L.pts, out = [];
-    let s0 = 0, next = 0;
+/**
+ * The track around tile (tx, tz) cut into points STEP apart, counted from each line's start: [{x, z, y, s, tx, tz, line}]
+ * in line order, null where a run cannot go on (under ground, out of reach).
+ */
+function samples({ lines, along }, tx, tz) {
+  const x0 = tx * TILE - MARGIN, x1 = (tx + 1) * TILE + MARGIN, z0 = tz * TILE - MARGIN, z1 = (tz + 1) * TILE + MARGIN;
+  const out = [];
+  lines.forEach((L, line) => {
+    const p = L.pts;
+    let last = -1; // the segment before this one that reached the tile
     for (let i = 0; i + 3 < p.length; i += 2) {
-      const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l = Math.hypot(dx, dz);
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+      if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (az < z0 && bz < z0) || (az > z1 && bz > z1)) continue;
+      if (last !== i - 2) out.push(null);
+      last = i;
+      const k = i / 2, s0 = along[line][k], end = along[line][k + 1], dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz);
       if (!l) continue;
-      for (; next <= s0 + l; next += STEP) {
-        const t = (next - s0) / l, k = i / 2, y = L.y ? L.y[k] + (L.y[k + 1] - L.y[k]) * t : 6.6;
-        out.push(y < -0.5 ? null : { x: p[i] + dx * t, z: p[i + 1] + dz * t, y, s: next, tx: dx / l, tz: dz / l, line });
+      for (let at = s0 ? (Math.floor(s0 / STEP) + 1) * STEP : 0; at <= end; at += STEP) {
+        const t = (at - s0) / l, x = ax + dx * t, z = az + dz * t, y = L.y ? L.y[k] + (L.y[k + 1] - L.y[k]) * t : 6.6;
+        out.push(y < -0.5 || x < x0 || x > x1 || z < z0 || z > z1 ? null : { x, z, y, s: at, tx: dx / l, tz: dz / l, line });
       }
-      s0 += l;
     }
-    return out;
+    out.push(null);
   });
+  return out;
 }
 
 /** The kept points near p that run the same way at its height: fn(q, lateral offset, positive to the right of p). */
 function alongside(grid, p, reach, fn) {
   for (let x = Math.floor((p.x - reach) / CELL); x <= Math.floor((p.x + reach) / CELL); x++) {
     for (let z = Math.floor((p.z - reach) / CELL); z <= Math.floor((p.z + reach) / CELL); z++) {
-      for (const q of grid.get(cell(x * CELL, z * CELL)) ?? []) {
+      const list = grid.get(cell(x * CELL, z * CELL));
+      if (!list) continue;
+      for (const q of list) {
         const dx = q.x - p.x, dz = q.z - p.z, lat = dz * p.tx - dx * p.tz;
         if (Math.abs(dx * p.tx + dz * p.tz) > STEP * 0.75 || Math.abs(lat) > reach || Math.abs(q.y - p.y) > 1) continue;
         if (Math.abs(p.tx * q.tx + p.tz * q.tz) < 0.9 || (q.line === p.line && Math.abs(q.s - p.s) < 12)) continue;
@@ -81,50 +104,48 @@ function thin(run) {
   return out;
 }
 
-/** Runs of CTA track by tile: {pts: [{x, z, y, s}], third, only (rails alone: it lies over another track's bed)}. */
-function build() {
-  const grid = new Map(), lines = samples(source);
+/** The runs of CTA track of tile (tx, tz): [{pts: [{x, z, y, s}], third, only (rails alone: it lies over another track's bed)}]. */
+function build(tx, tz) {
+  const grid = new Map(), pts = samples(source, tx, tz), out = [];
+  const inTile = (p) => Math.floor(p.x / TILE) === tx && Math.floor(p.z / TILE) === tz;
   // one track where lines share it, rails alone where two run into one another at a switch
-  for (const line of lines) {
-    for (const p of line) {
-      if (!p) continue;
-      let near = Infinity;
-      alongside(grid, p, 2.4, (q, lat) => { near = Math.min(near, Math.abs(lat)); });
-      p.drop = near < 1;
-      p.only = near < 2.4;
-      if (p.drop) continue;
-      const k = cell(p.x, p.z);
-      let list = grid.get(k);
-      if (!list) grid.set(k, list = []);
-      list.push(p);
-    }
+  let any = false;
+  for (const p of pts) {
+    if (!p) continue;
+    let near = Infinity;
+    alongside(grid, p, 2.4, (q, lat) => { near = Math.min(near, Math.abs(lat)); });
+    p.drop = near < 1;
+    p.only = near < 2.4;
+    if (p.drop) continue;
+    any ||= inTile(p);
+    const k = cell(p.x, p.z);
+    let list = grid.get(k);
+    if (!list) grid.set(k, list = []);
+    list.push(p);
   }
-  const tiles = new Map();
-  const tileOf = (p) => `${Math.floor(p.x / TILE)}_${Math.floor(p.z / TILE)}`;
-  const put = (run) => {
-    if (run.length < 2) return;
-    const k = tileOf(run[0]);
-    let list = tiles.get(k);
-    if (!list) tiles.set(k, list = []);
-    list.push({ pts: thin(run), third: run[0].third, only: run[0].only });
+  if (!any) return out;
+  // only the platforms that reach this tile
+  const platforms = source.platforms.filter((f) => {
+    const r = f.len / 2 + 8;
+    return f.x + r >= tx * TILE && f.x - r <= (tx + 1) * TILE && f.z + r >= tz * TILE && f.z - r <= (tz + 1) * TILE;
+  });
+  for (const p of pts) if (p && !p.drop && inTile(p)) p.third = p.only ? 0 : thirdSide(grid, platforms, p);
+  let run = [];
+  const put = () => {
+    if (run.length > 1 && inTile(run[0])) out.push({ pts: thin(run), third: run[0].third, only: run[0].only });
+    run = [];
   };
-  for (const line of lines) {
-    for (const p of line) if (p && !p.drop) p.third = p.only ? 0 : thirdSide(grid, source.platforms, p);
-    let run = [];
-    for (const p of line) {
-      const head = run[0];
-      // a run ends where the track goes under ground or another line has it, where its look changes and at a tile edge;
-      // its last point is where the next one begins
-      if (head && (!p || p.drop || p.third !== head.third || p.only !== head.only || tileOf(p) !== tileOf(head))) {
-        if (p) run.push(p);
-        put(run);
-        run = [];
-      }
-      if (p && !p.drop) run.push(p);
+  for (const p of pts) {
+    const head = run[0];
+    // a run ends where the track goes under ground or another line has it, where its look changes and at a tile edge;
+    // its last point is where the next one begins
+    if (head && (!p || p.drop || p.third !== head.third || p.only !== head.only || inTile(p) !== inTile(head))) {
+      if (p) run.push(p);
+      put();
     }
-    put(run);
+    if (p && !p.drop) run.push(p);
   }
-  return tiles;
+  return out;
 }
 
 // One stretch between two points as a strip u0..u1 across; m0, m1: the right-hand normals at its ends (mitred).
@@ -189,8 +210,7 @@ export function meshTracks(m, t, freight, onRoad, xings, st) {
     return false;
   };
   if (source) {
-    index ??= build();
-    const list = index.get(`${Math.floor((t.x0 + 1) / TILE)}_${Math.floor((t.z0 + 1) / TILE)}`) ?? [];
+    const list = build(Math.floor((t.x0 + 1) / TILE), Math.floor((t.z0 + 1) / TILE));
     // the little lifts keep neighbours that touch from fighting
     list.forEach((run, i) => ribbon(m, run, onRoad, crossing, st, (i % 3) * 0.002));
   }
