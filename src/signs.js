@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, float, frontFacing, mix, step, texture, uv, vec2, vec3 } from 'three/tsl';
 import { STATIONS, LINES } from './cta.js';
 import { ROAD, SPEEDS } from './stops.js';
+import { culled } from './cull.js';
 
 // ---------------------------------------------------------------- text atlas
 // labels: [{ text, bg, fg, stripe?, sub?, w, h }]
@@ -223,7 +224,7 @@ export class StreetSigns {
     this.tiles = new Map(); // key -> { boxes, labels }
     this.cell = '';
     this.dirty = false;
-    scene.add(this.boxes.mesh);
+    culled(scene, this.boxes.mesh);
   }
 
   add(key, data) { this.tiles.set(key, data); this.dirty = true; }
@@ -362,7 +363,7 @@ export function stationSigns(scene) {
   const slotOf = new Map();
   const boxes = new SignBoxes({ texture: tex }, 768);
   boxes.mesh.visible = false;
-  scene.add(boxes.mesh);
+  culled(scene, boxes.mesh);
 
   const paint = (label, stamp) => {
     let slot = null;
@@ -552,7 +553,7 @@ export class RoadSigns {
     mesh.frustumCulled = false;
     mesh.visible = false;
     mesh.count = 0;
-    scene.add(mesh);
+    culled(scene, mesh);
     this.capacity = capacity;
     this.tiles = new Map();
     this.cell = '';

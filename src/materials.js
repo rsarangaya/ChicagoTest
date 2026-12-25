@@ -74,7 +74,7 @@ const RADIUS = 2200; // m of ground covered around the player
 const HEIGHT = [-8, 460];
 const MAP_W = 3072, MAP_H = 2176; // about 1.4 m a texel
 const MOVE = 500; // m the player goes before the map is re-centred
-const SLICE_TRIS = 260000; // triangles drawn into it per frame while rebuilding
+const SLICE_TRIS = 130000; // triangles drawn into it per frame while rebuilding
 const FW = RADIUS * 2, FH = RADIUS * 2 * SUN_DIR.y + (HEIGHT[1] - HEIGHT[0]) * Math.hypot(SUN_DIR.x, SUN_DIR.z);
 const FD = RADIUS * 2 * Math.hypot(SUN_DIR.x, SUN_DIR.z) + (HEIGHT[1] - HEIGHT[0]) * SUN_DIR.y;
 

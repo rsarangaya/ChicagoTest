@@ -1,6 +1,7 @@
 // The streamed city on the main thread: picks tiles by ring around the player, uploads what the worker sends
 // a little per frame, keeps the road graph of the loaded regions, instanced props and traffic signals.
 // Interfaces: PLAN.md "Phase 4 interfaces".
+import { culled } from './cull.js';
 import * as THREE from 'three/webgpu';
 import { StreetSigns, stationSigns, RoadSigns } from './signs.js';
 import { STATIONS, LINES } from './cta.js';
@@ -153,14 +154,11 @@ class Props {
   constructor(scene, geo, material, capacity, range, key, { colors = false, extra = null, shadow = true, cull = false } = {}) {
     this.cull = cull; // copy only the instances in range, not whole tiles
     const mesh = this.mesh = new THREE.InstancedMesh(geo, material, capacity);
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     if (colors) {
       mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3);
-      mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
     }
     if (extra) {
       this.extra = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
-      this.extra.setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute(extra, this.extra);
     }
     mesh.matrixAutoUpdate = false;
@@ -169,7 +167,7 @@ class Props {
     mesh.castShadow = shadow;
     mesh.count = 0;
     mesh.visible = !cull; // the near-only kinds wait until there is one, so the first frame compiles nothing for them
-    scene.add(mesh);
+    culled(scene, mesh); // drawn only where seen (src/cull.js); this one is what the tiles fill
     this.capacity = capacity;
     this.range = range;
     this.key = key;

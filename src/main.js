@@ -4,6 +4,7 @@ import { createMaterials, createEnvironment, FarShadow, uTime } from './material
 import { City } from './city.js';
 import { Collision } from './collision.js';
 import { Menu } from './menu.js';
+import { cullAll } from './cull.js';
 
 // east sidewalk of the Michigan Avenue bridge approach, looking north along it
 const SPAWN = { x: 141.9, z: 42, yaw: -0.18 };
@@ -178,6 +179,7 @@ async function main() {
   runSystems(0); // lets the camera rig take its place
   env.setFocus(getFocus());
   game.city.update(getFocus());
+  cullAll(camera, env.sun);
   const tc = performance.now();
   await renderer.compileAsync(scene, camera);
   timings.compileAsync = performance.now() - tc;
@@ -200,6 +202,7 @@ async function main() {
   // ---------- loop ----------
   const statsEl = $('stats');
   let last = performance.now(), acc = 0, frames = 0, cpu = 0, goodFor = 0, windows = 0;
+  let before = 0, settle = 0, hold = 0; // the last step down on trial: frame time before it, and how long not to try again
   const stats = { fps: 0, ms: 0, cpuMs: 0, drawCalls: 0, triangles: 0, backend, gpu, timings, scale: 1 };
   game.stats = stats;
   let ratio = 0; // pending resolution change, applied before drawing so the canvas is never shown empty
@@ -224,6 +227,7 @@ async function main() {
     water.position.z = camera.position.z;
     farShadow.update(renderer, now, at, false);
     if (!timings.allTiles && !game.city.stats.pending && spawnReady) timings.allTiles = performance.now() - t0;
+    cullAll(camera, env.sun); // after everything that moves the camera this frame
     renderer.render(scene, camera);
     warm(now);
     game.input?.endFrame?.();
@@ -239,7 +243,16 @@ async function main() {
     stats.triangles = renderer.info.render.triangles;
     // lower the resolution while slow, raise it again after a calm stretch
     if (++windows > 4 && !view && !game.paused && !document.hidden) {
-      if (stats.fps < 50 && scale > 0.6) { scale = Math.max(0.6, scale - 0.1); ratio = baseRatio * scale; goodFor = 0; }
+      // where the geometry is what limits, fewer pixels only blur: a step down that gains under 8 % is taken back
+      if (before) {
+        if (settle) settle--; // the second in which it changed is half one and half the other
+        else {
+          if (stats.ms > before * 0.92) { scale = Math.min(1, scale + 0.1); ratio = baseRatio * scale; hold = 90; }
+          before = 0;
+        }
+      } else if (hold) hold--;
+      else if (stats.fps < 50 && scale > 0.6) { before = stats.ms; settle = 1; scale = Math.max(0.6, scale - 0.1); ratio = baseRatio * scale; goodFor = 0; }
+      if (before) goodFor = 0;
       else if (stats.fps > 58 && scale < 1 && ++goodFor > 8) { scale = Math.min(1, scale + 0.1); ratio = baseRatio * scale; goodFor = 0; }
     }
     stats.scale = scale;

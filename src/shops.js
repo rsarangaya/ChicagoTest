@@ -1,5 +1,6 @@
 // Names over the shop doors, brand signs, tall roadside signs and gas price boards of the loaded tiles
 // (placed by shopsite.js). One instanced draw, one atlas painted as signs come near.
+import { culled } from './cull.js';
 import * as THREE from 'three/webgpu';
 import { makeSignMaterial } from './signs.js';
 import BRANDS from './brands.json' with { type: 'json' };
@@ -97,7 +98,7 @@ export class ShopSigns {
     mesh.frustumCulled = false;
     mesh.visible = false;
     mesh.count = 0;
-    scene.add(mesh);
+    culled(scene, mesh);
     this.tiles = new Map(); // key -> {items, labels}
     this.byKey = new Map();
     this.cx = this.cz = NaN;
