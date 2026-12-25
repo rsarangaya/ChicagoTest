@@ -1,7 +1,7 @@
 // Movement tests against a tiny mock world: node tools/test_move.mjs
 import * as THREE from 'three/webgpu';
 import { Player, RUN, SPRINT, WATER_Y } from '../src/player.js';
-import { Vehicles } from '../src/vehicles.js';
+import { Vehicles, CAR_TYPES, carKind } from '../src/vehicles.js';
 import { CameraRig } from '../src/camera.js';
 import { capture, restore } from '../src/save.js';
 import { City, raisedSegments } from '../src/city.js';
@@ -129,7 +129,7 @@ compare('slide jump', 2.5, (t, g, i, fps) => {
   if (at(i, fps, 1.1)) g.input.release('KeyC');
 });
 compare('turn', 2, (t, g) => { g.input.moveY = t < 1 ? 1 : 0; g.input.moveX = t < 0.7 ? 0 : 1; });
-const car = (g) => { const v = g.vehicles.spawn('car', 0, 0, 0); g.vehicles.enter(v); return v; };
+const car = (g, kind = 'sedan') => { const v = g.vehicles.spawn('car', 0, 0, 0, undefined, kind); g.vehicles.enter(v); return v; };
 const carPos = (g) => [g.vehicles.list[0].p.x, g.vehicles.list[0].p.z];
 compare('car launch', 4, (t, g) => { g.input.moveY = 1; }, car, carPos);
 compare('car turn + handbrake', 5, (t, g) => {
@@ -137,13 +137,59 @@ compare('car turn + handbrake', 5, (t, g) => {
   if (t > 2.499 && t < 2.999) g.input.held.add('Space'); else g.input.held.delete('Space');
 }, car, carPos);
 
-/* ---- car numbers */
+/* ---- car numbers, per type */
 {
-  const g = world([]), v = car(g);
-  let t100 = null;
-  run(g, 60, 30, () => { g.input.moveY = 1; if (v.p.z < -1500) v.p.z += 3000, v.prev.z += 3000; }, (t) => { if (t100 === null && v.speed >= 27.78) t100 = t; });
-  check('car 0-100', t100 > 4 && t100 < 6, `${t100.toFixed(2)} s`);
-  check('car top speed', v.speed * 3.6 > 170 && v.speed * 3.6 < 200, `${(v.speed * 3.6).toFixed(0)} km/h`);
+  const wrapZ = (v) => { if (v.p.z < -1500) v.p.z += 3000, v.prev.z += 3000; };
+  const wrapXZ = (v) => { wrapZ(v); if (v.p.z > 1500) v.p.z -= 3000, v.prev.z -= 3000; if (v.p.x > 150) v.p.x -= 1500, v.prev.x -= 1500; if (v.p.x < -1500) v.p.x += 1500, v.prev.x += 1500; };
+  const n = {};
+  for (const kind of Object.keys(CAR_TYPES)) {
+    const o = n[kind] = {};
+    const g = world([]), v = car(g, kind);
+    run(g, 60, 40, () => { g.input.moveY = 1; wrapZ(v); }, (t) => { if (!o.t100 && v.speed >= 27.78) o.t100 = t; });
+    o.top = v.speed * 3.6;
+    const g2 = world([]), b = car(g2, kind);
+    let on = false, last = 0;
+    o.brake = 0;
+    run(g2, 120, 16, () => { wrapZ(b); if (!on && b.speed >= 27.78) { on = true; last = b.p.z; } g2.input.moveY = on ? -1 : 1; },
+      () => { if (on && b.vel.z < -0.3) { if (Math.abs(b.p.z - last) < 100) o.brake += Math.abs(b.p.z - last); last = b.p.z; } });
+    // corner: full lock held at several speeds; the most it turns the path, as the speed for a bend of 50 m
+    let most = 0;
+    for (const target of [15, 20, 25, 30, 40]) {
+      const g3 = world([]), c = car(g3, kind);
+      g3.player.teleport(-700, 0); c.p.set(-700, 0, 0); c.prev.copy(c.p);
+      run(g3, 60, 8, () => { g3.input.moveY = c.speed < target ? 1 : 0; wrapXZ(c); });
+      let a = 0, k = 0;
+      run(g3, 60, 5, () => { g3.input.moveX = 1; g3.input.moveY = c.speed < target ? 1 : 0; wrapXZ(c); }, (t) => { if (t > 2) { a += Math.abs(c.yawRate) * c.speed; k++; } });
+      most = Math.max(most, a / k);
+    }
+    o.corner = Math.sqrt(most * 50) * 3.6;
+    // a drift held and ended straight
+    const g4 = world([]), d = car(g4, kind);
+    const slip = () => Math.abs(Math.atan2(d.vel.x * Math.cos(d.yaw) - d.vel.z * Math.sin(d.yaw), -d.vel.x * Math.sin(d.yaw) - d.vel.z * Math.cos(d.yaw)));
+    run(g4, 60, 4, () => { g4.input.moveY = 1; });
+    run(g4, 60, 0.6, () => { g4.input.moveX = 1; g4.input.held.add('Space'); });
+    let lo = 9, hi = 0;
+    run(g4, 60, 5, () => { g4.input.held.delete('Space'); }, () => { lo = Math.min(lo, slip()); hi = Math.max(hi, slip()); });
+    run(g4, 60, 1.5, () => { g4.input.moveX = 0; });
+    o.drift = lo > 0.25 && hi < 1.2 && slip() < 0.05;
+    console.log(`     ${kind.padEnd(8)} 0-100 ${o.t100?.toFixed(2)} s, braking from 100 ${o.brake.toFixed(1)} m, top ${o.top.toFixed(0)} km/h, round a 50 m bend ${o.corner.toFixed(0)} km/h, drift held 5 s ${o.drift ? 'yes' : 'NO'}`);
+  }
+  const all = Object.values(n);
+  check('car 0-100', all.every((o) => o.t100 > 3 && o.t100 < 8), `${Math.min(...all.map((o) => o.t100)).toFixed(1)}-${Math.max(...all.map((o) => o.t100)).toFixed(1)} s`);
+  check('car braking', all.every((o) => o.brake > 22 && o.brake < 40));
+  check('car top speed', all.every((o) => o.top > 155 && o.top < 235) && n.sports.top > n.sedan.top && n.sedan.top > n.compact.top);
+  check('car corner speed', all.every((o) => o.corner > 80) && n.sports.corner > n.sedan.corner && n.sedan.corner > n.suv.corner);
+  check('every car type holds a drift and ends it straight', all.every((o) => o.drift));
+  const kinds = new Set([0xc8382f, 0xe8e4da, 0x2b2e33, 0x3763a6, 0xb9bec4, 0x2f7a5a, 0xd9a32b, 0x7a2d3a, 0x59626e, 0xeae7df, 0x1d1f23].map(carKind));
+  check('paint gives every type, yellow a taxi', kinds.size === 4 && carKind(0xf2c230) === 'taxi', [...kinds].join(' '));
+}
+{
+  // a car taken from traffic keeps its type
+  const g = world([]);
+  g.traffic = { takeNearest: () => ({ x: 2, z: 0, yaw: 0, color: 0xf2c230 }) };
+  g.player.teleport(0, 0);
+  run(g, 60, 0.1, (t, g2, i) => { if (i === 0) g.input.press('KeyF'); });
+  check('a taken cab drives as a taxi', g.vehicles.current?.kind === 'taxi');
 }
 {
   // six gears, the revs falling on each change, and the lamps
@@ -752,7 +798,7 @@ class Levels extends Mock {
 const levels = () => { const g = world([]); g.col = new Levels(); return g; };
 // a car at s going forward (-z) at the given speed
 const carAt = (g, x, s, yaw, speed, y = deckY(s)) => {
-  const v = g.vehicles.spawn('car', x, -s, yaw);
+  const v = g.vehicles.spawn('car', x, -s, yaw, undefined, 'sedan');
   for (const p of [v.p, v.prev, v.pos]) p.set(x, y, -s);
   v.vel.set(-Math.sin(yaw) * speed, 0, -Math.cos(yaw) * speed);
   g.player.teleport(x, -s, y);

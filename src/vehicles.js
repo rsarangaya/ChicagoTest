@@ -24,12 +24,23 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
 const COLORS = [0xd8432f, 0x2f6fd8, 0xf2b632, 0x2fa37a, 0xe8e4da, 0x5b4a9e, 0x333842];
 
-// How a car drives, one row per type. Accelerations in m/s2, speeds in m/s; front and rear are the axles' distances
-// from the middle. grip is the most the tyres give sideways on dry asphalt, inertia the yaw inertia per kg (m2),
-// loose how readily power steps the tail out, soft how far the body leans.
+// How a car drives, one row per type. Accelerations in m/s2 (accel: the pull of first gear), speeds in m/s; front
+// and rear are the axles' distances from the middle. grip is the most the tyres give sideways on dry asphalt,
+// inertia the yaw inertia per kg (m2), loose how readily power steps the tail out, soft how far the body leans,
+// note the engine's pitch.
 export const CAR_TYPES = {
-  sedan: { mass: 1450, accel: 8, top: 53, brake: 12, grip: 15.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1 },
+  compact: { mass: 1150, accel: 7.2, top: 46, brake: 11.5, grip: 15.2, front: 1.3, rear: 1.3, inertia: 1.8, loose: 0.4, soft: 1.1, note: 1.12 },
+  sedan: { mass: 1450, accel: 8, top: 53, brake: 12, grip: 15.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1, note: 1 },
+  suv: { mass: 2100, accel: 7, top: 47, brake: 10.8, grip: 13.8, front: 1.45, rear: 1.45, inertia: 2.8, loose: 0.4, soft: 1.5, note: 0.84 },
+  taxi: { mass: 1700, accel: 7.4, top: 49, brake: 11.2, grip: 14.5, front: 1.45, rear: 1.45, inertia: 2.5, loose: 0.48, soft: 1.2, note: 0.93 },
+  sports: { mass: 1350, accel: 11, top: 64, brake: 14.5, grip: 18.5, front: 1.35, rear: 1.4, inertia: 1.9, loose: 0.55, soft: 0.6, note: 1.28 },
 };
+/** The type of a car nobody has named one for: paint is all that a car in traffic keeps. Yellow cabs are taxis. */
+export function carKind(color) {
+  if (color === 0xf2c230) return 'taxi';
+  const n = Math.imul(color | 0, 0x9e3779b1) >>> 28; // 0..15
+  return n < 4 ? 'compact' : n < 9 ? 'sedan' : n < 13 ? 'suv' : 'sports';
+}
 // the automatic box, as shares of the top speed where each gear ends and of the first gear's pull
 const GEAR_TOP = [0.18, 0.31, 0.45, 0.61, 0.78, 1], GEAR_PULL = [1, 0.84, 0.7, 0.58, 0.47, 0.39];
 const SHIFT = 0.18; // s with little pull while it changes
@@ -124,7 +135,7 @@ class Vehicle {
     this.prev = this.pos.clone();
     this.pyaw = yaw; this.prevYaw = yaw;
     this.yawRate = 0; this.steer = 0; this.throttle = 0; this.drift = false;
-    this.kind = 'sedan';
+    this.kind = type === 'car' ? carKind(color) : '';
     this.driftK = 0; this.driftDir = 0; this.calm = 0; this.lastIn = 0; this.flickT = 0; // drifting: how far, which way
     this.ax = 0; this.ay = 0; this.pitchV = 0; this.rollV = 0; // filtered accelerations (forward, right), the body's springs
     this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
@@ -185,7 +196,7 @@ export class Vehicles {
     this.game.scene?.add(this.wake);
   }
 
-  spawn(type, x, z, yaw = 0, color = COLORS[this.list.length % COLORS.length]) {
+  spawn(type, x, z, yaw = 0, color = COLORS[this.list.length % COLORS.length], kind) {
     let y = type === 'boat' ? WATER_Y : this.game.col?.floor(x, z, 2) ?? 0;
     if (y === -Infinity) y = 0;
     let v = this.free[type].pop();
@@ -194,6 +205,7 @@ export class Vehicles {
       v = new Vehicle(type, x, y, z, yaw, color);
       this._build(v);
     }
+    if (kind && CAR_TYPES[kind]) v.kind = kind;
     this.list.push(v);
     return v;
   }
@@ -405,7 +417,7 @@ export class Vehicles {
     if (near) { this.enter(near); return; }
     const t = g.traffic?.takeNearest?.(player.pos, 4);
     if (t) {
-      const v = this.spawn('car', t.x, t.z, t.yaw, t.color);
+      const v = this.spawn('car', t.x, t.z, t.yaw, t.color, t.kind);
       v.transient = true;
       this.enter(v);
     }
