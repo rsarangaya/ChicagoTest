@@ -19,6 +19,7 @@ OVER_ROAD, OVER_RAIL = 5.0 + DECK, 6.5 + DECK
 TIGHT_ROAD = 4.3 + DECK         # fallback clearance (a CTA bus is 3.2 m)
 L_LOW, L_HIGH = 5.6 - 4.3, 11.5   # highest road under the L, lowest road over it
 TOP = 24.0
+TALL = 14.0                     # a deck higher than this over a lower deck is a sign the two are chasing each other
 MOTOR = (0, 1)                  # motorway, trunk
 CITY = REGION * 10              # region size in file units (0.1 m)
 
@@ -41,14 +42,18 @@ def walk(s):
     nx, nz = n(), n(); i += 3
     tiles = []
     for _ in range(nx * nz):
-        for _ in range(n()): i += 5; ring()
+        a = i; blds = []
+        for _ in range(n()):
+            head = s[i:i + 5].copy(); i += 5
+            blds.append((head, ring()))
+        where = (a, i)
         layers = []
         for _ in range(6):
             a = i; ps = [poly() for _ in range(n())]; layers.append((a, i, ps))
         for _ in range(n()): ring()
         for _ in range(n()): ring()
-        c = n(); i += 2 * c
-        tiles.append(layers)
+        a = i; c = n(); trees = s[i:i + 2 * c].reshape(c, 2).astype(np.int64); i += 2 * c
+        tiles.append(dict(buildings=(where, blds), layers=layers, trees=((a, i), trees)))
     nn = n()
     nodes = s[i:i + 3 * nn].reshape(nn, 3).astype(np.int64); i += 3 * nn
     edges = []
@@ -257,6 +262,7 @@ def solve(D, city, root):
 
     stat = collections.Counter()
     pins = {}            # sample -> highest it may be
+    pinned, ramps = [], []   # lower roads that stay on the ground; motorway under motorway, which may rise too
     def pin(keys, v):
         for k in keys: pins[k] = min(v, pins.get(k, TOP))
     reqs = []            # (upper samples, lower samples or None, clearance, crossing id, what, x, z)
@@ -275,7 +281,7 @@ def solve(D, city, root):
         top = footprint(e, si, (f.w / 2 + 2.0) / sine)
         low = footprint(f, sj, (e.w / 2 + 1.5) / sine)
         stat["road over road"] += 1
-        if f.level <= 0 and e.level > f.level or f.level < 0 or (e.level == f.level): pin(low, 0.0)
+        if f.level <= 0 and e.level > f.level or f.level < 0 or (e.level == f.level): (ramps if f.cls in MOTOR and e.cls in MOTOR else pinned).append((n, low))
         reqs.append((top, low, OVER_ROAD, n, "road", x, z))
     for i, x, z, s, sine in strip_crossings(edges, rail):
         e = edges[i]
@@ -291,65 +297,85 @@ def solve(D, city, root):
             stat["road under the L"] += 1
             pin(footprint(e, s, 4 / max(sine, 0.25)), L_LOW)
     say("requirements", len(reqs))
+    reqs_by = {r[3]: r[0] for r in reqs}
 
-    # an elevated expressway stays up between its crossings, except over water, where the river bridges stay as they are
     water = [p for r in rows(table(f"{D}/d_water.parquet", columns=["class", "names", "geometry", "bbox"])) if is_water(r) for p in polys(r["g"])]
     wtree = STRtree(water)
+    def over_water(e):
+        """Which samples of e are over water."""
+        k = np.searchsorted(e.cum, e.s, "right").clip(1, len(e.pts) - 1) - 1
+        t = ((e.s - e.cum[k]) / np.maximum(1e-9, e.cum[k + 1] - e.cum[k]))[:, None]
+        p = e.pts[k] + (e.pts[k + 1] - e.pts[k]) * t
+        return set(wtree.query(shapely.points(p), predicate="intersects")[0].tolist()), p
+    # the river bridges downtown stay where they are (expressway bridges are part of the expressway's height)
+    for e in edges:
+        if e.cls not in MOTOR and DT[0] < e.pts[0][0] < DT[2] and DT[1] < e.pts[0][1] < DT[3]: pin([e.idx[m] for m in over_water(e)[0]], 0.0)
+
+    # an elevated expressway stays up between its crossings, except over water
     soft = []
     for e in edges:
         if e.level >= 1 and e.cls in MOTOR:
-            k = np.searchsorted(e.cum, e.s, "right").clip(1, len(e.pts) - 1) - 1
-            t = ((e.s - e.cum[k]) / np.maximum(1e-9, e.cum[k + 1] - e.cum[k]))[:, None]
-            p = e.pts[k] + (e.pts[k + 1] - e.pts[k]) * t
-            wet = set(wtree.query(shapely.points(p), predicate="intersects")[0].tolist())
+            wet, p = over_water(e)
             soft.extend((e.idx[m], tuple(p[m])) for m in range(len(e.s)) if m not in wet)
     say("elevated expressway samples", len(soft))
 
     # bounds from the pinned samples, at the limit slope and at the fallback slope
-    U = cone(adj, pins, STEEP, True)
-    U2 = cone(adj, pins, LAST, True)
-    y = {}
-    failed = set()
-    for it in range(8):
-        seeds, tight = {}, []
-        for top, low, H, n, what, x, z in reqs:
-            base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
-            want = base + H
-            room = min(U.get(k, TOP) for k in top)
-            if room < want - 0.05:
-                mid = base + min(H, TIGHT_ROAD if what == "road" else H)
-                room2 = min(U2.get(k, TOP) for k in top)
-                if room2 >= mid - 0.05: want = min(mid if room < mid else room, H + base); tight.append(n)
-                else:
-                    failed.add(n); continue
-            want = min(want, TOP - 1)
-            for k in top: seeds[k] = max(seeds.get(k, 0.0), want)
-        for k, _ in soft:
-            seeds[k] = max(seeds.get(k, 0.0), min(OVER_ROAD, U.get(k, TOP)))
-        lift = cone(adj, seeds, EASY, False)
-        # where the fallback slope is needed the bound is the looser one
-        near = set()
-        if tight:
-            tg = set(tight)
-            near = set(cone(adj, {k: TOP - 1 for top, _, _, n, *_ in reqs if n in tg for k in top}, 0.12, False))
-        new = {k: min(v, (U2 if k in near else U).get(k, TOP)) for k, v in lift.items()}
-        moved = max((abs(new.get(k, 0) - y.get(k, 0)) for k in set(new) | set(y)), default=0)
-        y = new
-        say("pass", it, "largest change", round(moved, 2))
-        if moved < 0.05: break
-    # where the two bounds meet the fallback area a step can be left: no slope beyond the fallback one
-    for _ in range(4):
-        worst = 0
-        for e in edges:
-            d = e.len / (len(e.s) - 1)
-            for a, b in zip(e.idx, e.idx[1:]):
-                ya, yb = y.get(a, 0.0), y.get(b, 0.0)
-                over = abs(ya - yb) - LAST * d
-                if over > 0.02:
-                    worst = max(worst, over)
-                    if ya > yb: y[a] = yb + LAST * d
-                    else: y[b] = ya + LAST * d
-        if not worst: break
+    for n, low in pinned: pin(low, 0.0)
+    held = set()
+    for turn in range(6):
+        U = cone(adj, pins, STEEP, True)
+        U2 = cone(adj, pins, LAST, True)
+        y = {}
+        failed = set()
+        for it in range(8):
+            seeds, tight = {}, []
+            for top, low, H, n, what, x, z in reqs:
+                base = max((y.get(k, 0.0) for k in low), default=0.0) if low else 0.0
+                want = base + H
+                room = min(U.get(k, TOP) for k in top)
+                if room < want - 0.05:
+                    mid = base + min(H, TIGHT_ROAD if what == "road" else H)
+                    room2 = min(U2.get(k, TOP) for k in top)
+                    if room2 >= mid - 0.05: want = min(mid if room < mid else room, H + base); tight.append(n)
+                    else:
+                        failed.add(n); continue
+                want = min(want, TOP - 1)
+                for k in top: seeds[k] = max(seeds.get(k, 0.0), want)
+            for k, _ in soft:
+                seeds[k] = max(seeds.get(k, 0.0), min(OVER_ROAD, U.get(k, TOP)))
+            lift = cone(adj, seeds, EASY, False)
+            # where the fallback slope is needed the bound is the looser one
+            near = set()
+            if tight:
+                tg = set(tight)
+                near = set(cone(adj, {k: TOP - 1 for top, _, _, n, *_ in reqs if n in tg for k in top}, 0.12, False))
+            new = {k: min(v, (U2 if k in near else U).get(k, TOP)) for k, v in lift.items()}
+            moved = max((abs(new.get(k, 0) - y.get(k, 0)) for k in set(new) | set(y)), default=0)
+            y = new
+            say("pass", it, "largest change", round(moved, 2))
+            if moved < 0.05: break
+        # where the two bounds meet the fallback area a step can be left: no slope beyond the fallback one
+        for _ in range(4):
+            worst = 0
+            for e in edges:
+                d = e.len / (len(e.s) - 1)
+                for a, b in zip(e.idx, e.idx[1:]):
+                    ya, yb = y.get(a, 0.0), y.get(b, 0.0)
+                    over = abs(ya - yb) - LAST * d
+                    if over > 0.02:
+                        worst = max(worst, over)
+                        if ya > yb: y[a] = yb + LAST * d
+                        else: y[b] = ya + LAST * d
+            if not worst: break
+        # An expressway lifted by the one below it can end up lifting that one in turn and climb for ever, or stand
+        # absurdly high: there the lower one is held on the ground again
+        climbing = {n for n, low in ramps if n not in held and any(y.get(k, 0.0) > 7.5 for k in low)
+                    and max(y.get(k, 0.0) for k in reqs_by[n]) > TALL}
+        if not climbing: break
+        for n, low in ramps:
+            if n in climbing: pin(low, 0.0)
+        held |= climbing
+        say("held on the ground again", len(climbing))
 
     # what is actually separated, measured on the finished heights
     done = collections.Counter()
@@ -412,6 +438,57 @@ def under_decks(edges, y):
     strips = lambda ss, grow, cap: union([s.buffer(w / 2 + grow, cap_style=cap, quad_segs=1) for s, w in ss])
     return diff(strips(up, 0.35, "round"), strips(ground, 0.05, "round")) if up else Polygon()
 
+# ---------------------------------------------------------------- what may not stand in a deck
+PARAPET, HEADROOM = 0.85, 4.5   # above the deck: the wall at its edge, and room for a truck
+SIDE = 0.35                     # the deck is this much wider than the carriageway, each side
+
+def decks(edges, y, near):
+    """The raised carriageway round a region as (polygon, lowest y, highest y) per sample step."""
+    out = []
+    for e in (edges[i] for i in near):
+        v = [y.get(k, 0.0) for k in e.idx]
+        if max(v) <= 0.3: continue
+        line = LineString(e.pts)
+        for i in range(len(v) - 1):
+            if max(v[i], v[i + 1]) <= 0.3: continue
+            seg = ops.substring(line, e.s[i], e.s[i + 1])
+            out.append((seg.buffer(e.w / 2 + SIDE, cap_style="round", quad_segs=1), min(v[i], v[i + 1]), max(v[i], v[i + 1])))
+    return out
+
+def clear_buildings(records, quads, tree, ox, oz, stat):
+    """The tile's buildings with nothing reaching into a deck or the room above it. A building that clears the underside
+    stays. One mostly under a high deck is lowered; else the strip is cut out of its outline, or it goes."""
+    W = Writer(10, ox, oz); count = 0
+    for head, q in records:
+        def keep(h, ring):
+            W.put(*(int(v) for v in h)); W.path([(int(a), int(b)) for a, b in ring])
+        lo, hi = head[0] / 10, head[1] / 10
+        pts = q / 10.0 + (ox, oz)
+        g = shapely.make_valid(Polygon(pts)) if len(pts) >= 3 else None
+        hit = []
+        # style 0 is structure (the L's deck, stations, stairs), which the heights already keep clear of
+        for j in (tree.query(g, predicate="intersects").tolist() if g is not None and head[4] & 255 else []):
+            strip, y0, y1 = quads[j]
+            under = y0 - DECK
+            # an earth ramp (under 2.5 m) is solid down to the ground
+            if lo < y1 + HEADROOM and (y0 < 2.5 or hi > under - 0.2) and g.intersection(strip).area > 0.5: hit.append((strip, under, y0))
+        if not hit: keep(head, q); count += 1; continue
+        cut = shapely.union_all([h[0] for h in hit])
+        rest = [p for p in polys(g.difference(cut)) if p.area > 12]
+        room = min(h[1] for h in hit) - 0.3
+        if sum(p.area for p in rest) < 0.5 * g.area and lo == 0 and room >= 3.0:
+            h = head.copy(); h[1] = math.floor(room * 10); h[2] = 0
+            keep(h, q); count += 1; stat["buildings lowered under a deck"] += 1
+            continue
+        if not rest or sum(p.area for p in rest) < 0.3 * g.area: stat["buildings removed for a deck"] += 1; continue
+        stat["buildings cut back from a deck"] += 1
+        h = head.copy(); h[2] = 0
+        for p in rest:
+            for piece in unholed(p):
+                ring = list(shapely.geometry.polygon.orient(piece.simplify(0.15), 1).exterior.coords)[:-1]
+                if len(ring) >= 3: keep(h, [W.q(c) for c in ring]); count += 1
+    return [count] + W.out
+
 def write(res, city, which):
     by = collections.defaultdict(list)
     for e in res["edges"]: by[e.region].append(e)
@@ -419,7 +496,7 @@ def write(res, city, which):
     raised = [e for e in res["edges"] if any(y.get(k, 0) > 0.15 for k in e.idx)]
     geo = STRtree([LineString(e.pts) for e in raised]) if raised else None
     everything = STRtree([LineString(e.pts) for e in res["edges"]])
-    sizes = {}
+    sizes, stat = {}, collections.Counter()
     every = sorted(tuple(map(int, f[2:-5].split("_"))) for f in os.listdir(city) if f.startswith("r_"))
     for rx, rz in (every if which == "all" else which):
         path = f"{city}/r_{rx}_{rz}.json"
@@ -432,14 +509,32 @@ def write(res, city, which):
         if geo is not None and len(geo.query(R)):
             remove = under_decks([res["edges"][i] for i in everything.query(R)], y).intersection(R)
         words = s.view("<u2")
-        out, at = [], 0
+        ox, oz = rx * REGION, rz * REGION
+        near = everything.query(R)
+        quads = decks(res["edges"], y, near)
+        qtree = STRtree([q[0] for q in quads]) if quads else None
+        swaps = []   # (start, stop, the words that replace them)
+        if quads:
+            for t, tile in enumerate(tiles):
+                cell = box(ox + t % 4 * TILE, oz + t // 4 * TILE, ox + (t % 4 + 1) * TILE, oz + (t // 4 + 1) * TILE)
+                if not len(qtree.query(cell.buffer(60))): continue
+                (a, b), records = tile["buildings"]
+                swaps.append((a, b, clear_buildings(records, quads, qtree, ox, oz, stat)))
+                (a, b), trees = tile["trees"]
+                if len(trees):
+                    p = shapely.points(trees / 10.0 + (ox, oz))
+                    low = [j for j, q in enumerate(quads) if q[1] < 12]
+                    bad = set()
+                    if low: bad = set(STRtree([quads[j][0] for j in low]).query(p, predicate="dwithin", distance=1.5)[0].tolist())
+                    stat["trees removed for a deck"] += len(bad)
+                    kept = [int(v) for k, xz in enumerate(trees) if k not in bad for v in xz]
+                    swaps.append((a, b, [len(kept) // 2] + kept))
         if not remove.is_empty:
-            ox, oz = rx * REGION, rz * REGION
             def poly(rings):
                 r = [(q / 10.0 + (ox, oz)) for q in rings]
                 return poly_only(shapely.make_valid(Polygon(r[0], r[1:])))
-            for t, layers in enumerate(tiles):
-                (a0, a1, road), (b0, b1, walk_) = layers[0], layers[1]
+            for t, tile in enumerate(tiles):
+                (a0, a1, road), (b0, b1, walk_) = tile["layers"][0], tile["layers"][1]
                 cell = box(ox + t % 4 * TILE, oz + t // 4 * TILE, ox + (t % 4 + 1) * TILE, oz + (t // 4 + 1) * TILE)
                 cut = poly_only(remove.intersection(cell))
                 if cut.is_empty: continue
@@ -451,14 +546,18 @@ def write(res, city, which):
                     ps = [p for p in polys(g) if p.area > 0.3]
                     W.put(len(ps))
                     for p in ps: W.poly(p)
-                    out += [words[at:start], (np.array(W.out, np.int64) & 0xFFFF).astype("<u2")]
-                    at = stop
+                    swaps.append((start, stop, W.out))
+        out, at = [], 0
+        for start, stop, new in sorted(swaps, key=lambda v: v[0]):
+            out += [words[at:start], (np.array(new, np.int64) & 0xFFFF).astype("<u2")]
+            at = stop
         out.append(words[at:])
         if tail < 2: out.append(np.zeros(16 * (2 - tail), "<u2"))   # the reader tells the sections apart by their order
         sec = section(by[rx, rz], y)
         out.append((np.array(sec, np.int64) & 0xFFFF).astype("<u2"))
         save(path, np.concatenate(out).astype("<u2").tobytes(), meta)
         sizes[f"{rx}_{rz}"] = (before, os.path.getsize(path), len(sec) * 2)
+    print(json.dumps(dict(stat)), flush=True)
     return sizes
 
 
