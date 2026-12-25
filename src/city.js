@@ -640,7 +640,7 @@ export class City {
     const [rx, rz] = key.split('_').map(Number);
     const region = {
       key, rx, rz, x0: rx * REGION, z0: rz * REGION, x1: (rx + 1) * REGION, z1: (rz + 1) * REGION,
-      ids, edges, streets: d.streets, names: d.names, lLines: d.lLines, xings: d.xings,
+      ids, edges, streets: d.streets, names: d.names, lLines: d.lLines,
       raised: raisedSegments(d.streets, edges, g.edges),
     };
     this.regions.set(key, region);
@@ -683,7 +683,7 @@ export class City {
   }
 
   _regionEvent(type, r, nodes, edges) {
-    return { type, key: r.key, rx: r.rx, rz: r.rz, x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1, nodes, edges, xings: r.xings };
+    return { type, key: r.key, rx: r.rx, rz: r.rz, x0: r.x0, z0: r.z0, x1: r.x1, z1: r.z1, nodes, edges };
   }
 
   // ---------------------------------------------------------------- public

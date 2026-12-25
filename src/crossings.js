@@ -1,16 +1,16 @@
 // Level crossings: where a CTA line runs in the street's own level (Brown Line by Kedzie and Rockwell, Pink Line to
-// 54th/Cermak, Yellow Line in Skokie). The places are the mapped ones (xings, tools/tracks.py) that lie on a line's
-// track. A site is closed while a train comes, stands or passes: the arms come down, the lamps flash and the bell rings.
-// Cars stop short of it, and enter only when there is room beyond the tracks; whoever is on them drives or walks off.
-// What is still in a train's way stops the train.
+// 54th/Cermak, Yellow Line in Skokie). The places are baked (src/xings.js). A site is closed while a train comes,
+// stands or passes: the arms come down, the lamps flash and the bell rings. Cars stop short of it, and enter only when
+// there is room beyond the tracks; whoever is on them drives or walks off. What is still in a train's way stops the
+// train. Only the sites near the player are alive: elsewhere this costs next to nothing.
 import { instanced, boxes } from './bus.js';
+import XINGS from './xings.js';
 
 const CLEAR = 3.3;          // from the middle of a track to where the road is free of its trains
-const LOW = 0.35;           // rails up to this height lie in the street
-const JOIN = 16;            // mapped points this close belong to one crossing
 const AHEAD = 9, NEAR = 22; // the bells start this many seconds before a train is due, and no later than this far out
 const HALF_TRAIN = 1.45;    // half a car's width
-const SITES = 64, GATES = 128;
+const AWAKE = 260;          // a crossing this near the player is alive: cars are drawn to 250 m
+const GATES = 128;
 
 export class Crossings {
   /** lines: the built lines of train.js; len: a train's length. */
@@ -18,113 +18,21 @@ export class Crossings {
     this.game = game;
     this.lines = lines;
     this.len = len;
-    this.sites = [];
     this.byLine = lines.map(() => []);
-    this.regions = new Map();   // key -> the mapped points and roads of a loaded region
     this.grid = new Map();      // 64 m cell -> sites
-    this.dirty = false;
+    this.live = [];             // the sites near the player
+    this.box = [1, 0, 1, 0];    // x0, x1, z0, z1 of the live ones and their approaches: empty while none is
+    this.lookT = 0;
     this.bell = 0;
     this.time = 0;
     this._pt = {};
     this._ahead = {};
-    this._mesh();
-    game.city?.on?.('region', (ev) => this._region(ev));
-  }
-
-  _region(ev) {
-    if (ev.type !== 'add') this.regions.delete(ev.key);
-    else {
-      const points = [], g = this.game.city.graph, x = ev.xings ?? [];
-      for (let i = 0; i < x.length; i += 2) {
-        const hit = this._onTrack(x[i], x[i + 1]);
-        if (hit.length) points.push({ x: x[i], z: x[i + 1], hit });
-      }
-      // the roads near them, kept while the region is
-      const roads = [];
-      if (points.length) for (const id of ev.edges) {
-        const e = g.edges[id], p = e.pts;
-        for (let k = 0; k + 3 < p.length; k += 2) {
-          if (points.some((q) => segDist(q.x, q.z, p, k) < 14)) roads.push({ ax: p[k], az: p[k + 1], bx: p[k + 2], bz: p[k + 3], w: e.w, oneway: e.oneway });
-        }
-      }
-      this.regions.set(ev.key, { points, roads });
-    }
-    this.dirty = true;
-  }
-
-  /** The tracks that run in the street at (x, z): line, distance along it, and its direction there. */
-  _onTrack(x, z) {
-    const found = [];
-    this.lines.forEach((L, li) => {
-      // a line may pass the same place twice, out and back: the nearest point of each pass
-      let best = 25, k = -1, f = 0, last = -9;
-      const keep = () => {
-        if (k < 0 || L.y[k] > LOW) return;
-        const dx = L.x[k + 1] - L.x[k], dz = L.z[k + 1] - L.z[k], l = Math.hypot(dx, dz) || 1, step = L.len / (L.m - 1);
-        found.push({ li, s: (k + f) * step, x: L.x[k] + dx * f, z: L.z[k] + dz * f, tx: dx / l, tz: dz / l });
-      };
-      for (let i = 0; i + 1 < L.m; i++) {
-        const ax = L.x[i], az = L.z[i];
-        if (Math.abs(ax - x) > 9 || Math.abs(az - z) > 9) continue;
-        if (i > last + 8) { keep(); best = 25; k = -1; }
-        last = i;
-        const dx = L.x[i + 1] - ax, dz = L.z[i + 1] - az, l2 = dx * dx + dz * dz || 1;
-        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)), d = (x - ax - dx * t) ** 2 + (z - az - dz * t) ** 2;
-        if (d < best) { best = d; k = i; f = t; }
-      }
-      keep();
-    });
-    return found;
-  }
-
-  _build() {
-    this.dirty = false;
-    const old = this.sites;
-    const sites = [];
-    for (const r of this.regions.values()) for (const p of r.points) for (const h of p.hit) {
-      let s = sites.find((s) => Math.hypot(h.x - s.x, h.z - s.z) < JOIN && Math.abs(h.tx * s.tx + h.tz * s.tz) > 0.8);
-      if (!s) sites.push(s = { x: h.x, z: h.z, tx: h.tx, tz: h.tz, hits: [], roads: [], closed: false, since: 0, arm: 0 });
-      s.hits.push(h);
-    }
-    if (sites.length > SITES) sites.length = SITES;
-    for (const s of sites) {
-      // in the site's own frame: a along the track, c across it
-      let a0 = 0, a1 = 0, c0 = 0, c1 = 0;
-      for (const h of s.hits) {
-        const a = (h.x - s.x) * s.tx + (h.z - s.z) * s.tz, c = -(h.x - s.x) * s.tz + (h.z - s.z) * s.tx;
-        a0 = Math.min(a0, a); a1 = Math.max(a1, a); c0 = Math.min(c0, c); c1 = Math.max(c1, c);
-      }
-      for (const r of this.regions.values()) for (const road of r.roads) {
-        const at = cross(road, s);
-        if (!at || s.roads.some((o) => Math.hypot(o.x - at.x, o.z - at.z) < 4 && Math.abs(o.dx * at.dx + o.dz * at.dz) > 0.9)) continue;
-        s.roads.push(at);
-      }
-      // as long as the widest road crossing it, seen along the track
-      let half = s.roads.length ? 4 : 9;
-      for (const r of s.roads) {
-        const along = Math.abs(r.dx * s.tx + r.dz * s.tz), sin = Math.max(0.35, Math.sqrt(1 - Math.min(1, along * along)));
-        half = Math.max(half, (r.w / 2 + 3.2 + CLEAR * Math.min(1, along)) / sin); // the pavements beside it too
-        const a = (r.x - s.x) * s.tx + (r.z - s.z) * s.tz;
-        a0 = Math.min(a0, a); a1 = Math.max(a1, a);
-      }
-      s.a0 = a0 - half; s.a1 = a1 + half; s.c0 = c0 - CLEAR; s.c1 = c1 + CLEAR;
-      s.entries = [];
-      for (const h of s.hits) {
-        const sign = h.tx * s.tx + h.tz * s.tz >= 0 ? 1 : -1, a = (h.x - s.x) * s.tx + (h.z - s.z) * s.tz;
-        const sc = h.s - sign * a, c = -(h.x - s.x) * s.tz + (h.z - s.z) * s.tx; // the line's distance at a = 0
-        const s0 = sc + (sign > 0 ? s.a0 : -s.a1), s1 = sc + (sign > 0 ? s.a1 : -s.a0);
-        let e = s.entries.find((e) => e.li === h.li && Math.abs(e.sc - sc) < 60);
-        if (e) { e.s0 = Math.min(e.s0, s0); e.s1 = Math.max(e.s1, s1); } else s.entries.push(e = { site: s, li: h.li, s0, s1, sc, sign, c, stop: Infinity });
-      }
-      const was = old.find((o) => Math.hypot(o.x - s.x, o.z - s.z) < JOIN);
-      if (was) { s.closed = was.closed; s.since = was.since; s.arm = was.arm; }
-    }
-    this.sites = sites;
-    this.byLine = this.lines.map(() => []);
-    this.grid.clear();
-    for (const s of sites) {
-      for (const e of s.entries) this.byLine[e.li].push(e);
+    this.sites = XINGS.map((q) => {
+      const s = { x: q.x, z: q.z, tx: q.tx, tz: q.tz, a0: q.a0, a1: q.a1, c0: q.c0, c1: q.c1, closed: false, want: false, since: 0, arm: 0, live: false, broke: 0 };
+      s.roads = q.roads.map(([x, z, dx, dz, w, oneway]) => ({ x, z, dx, dz, w, oneway }));
+      s.entries = q.entries.filter((e) => e[0] < lines.length).map(([li, s0, s1, sc, sign, c]) => ({ site: s, li, s0, s1, sc, sign, c, stop: Infinity }));
       s.r = Math.hypot(Math.max(-s.a0, s.a1), Math.max(-s.c0, s.c1));
+      for (const e of s.entries) this.byLine[e.li].push(e);
       const R = s.r + 60;
       for (let ix = Math.floor((s.x - R) / 64); ix <= Math.floor((s.x + R) / 64); ix++)
         for (let iz = Math.floor((s.z - R) / 64); iz <= Math.floor((s.z + R) / 64); iz++) {
@@ -132,11 +40,42 @@ export class Crossings {
           if (!this.grid.has(k)) this.grid.set(k, []);
           this.grid.get(k).push(s);
         }
+      return s;
+    });
+    // crossings a car cannot stand between are worked as one: they close together and are crossed in one go
+    for (const s of this.sites) s.group = [s];
+    for (const a of this.sites) for (const b of this.sites) {
+      if (a.group === b.group || Math.hypot(a.x - b.x, a.z - b.z) > 30) continue;
+      for (const s of b.group) { a.group.push(s); s.group = a.group; }
     }
+    this._mesh();
     this._place();
-    const parked = this.game.traffic?.parked;
-    if (parked) { parked.slots.clear(); parked.x = 1e9; } // the spaces were laid out before the tracks were known
+    const parked = game.traffic?.parked;
+    if (parked) { parked.slots.clear(); parked.x = 1e9; } // any spaces already laid out did not know of the tracks
   }
+
+  /** Wakes the sites near (x, z) and puts the others to rest. */
+  _wake(x, z) {
+    const box = this.box, live = this.live;
+    live.length = 0;
+    box[0] = box[2] = 1e9; box[1] = box[3] = -1e9;
+    for (const s of this.sites) {
+      const on = s.group.some((o) => Math.abs(o.x - x) < AWAKE && Math.abs(o.z - z) < AWAKE);
+      if (on) {
+        live.push(s);
+        const R = s.r + 60;
+        box[0] = Math.min(box[0], s.x - R); box[1] = Math.max(box[1], s.x + R); box[2] = Math.min(box[2], s.z - R); box[3] = Math.max(box[3], s.z + R);
+      } else if (s.live) { // left behind: open, arms up
+        s.closed = false; s.since = 0; s.arm = 0; s.broke = 0;
+        for (const e of s.entries) e.stop = Infinity;
+        this.rest = true;
+      }
+      s.live = on;
+    }
+  }
+
+  /** Whether (x, z) is anywhere near a live site: the cheap test made before any other. */
+  nearby(x, z) { const b = this.box; return x > b[0] && x < b[1] && z > b[2] && z < b[3]; }
 
   /** The sites within 60 m of (x, z), or undefined. */
   near(x, z) { return this.grid.get(Math.floor(x / 64) * 100000 + Math.floor(z / 64)); }
@@ -149,9 +88,15 @@ export class Crossings {
 
   /** The site whose tracks (x, z) is on, or null; closed: only a closed one. */
   at(x, z, pad = 0, closed = false) {
+    if (closed && !this.nearby(x, z)) return null; // only a live one is ever closed
     const l = this.near(x, z);
     if (l) for (let i = 0; i < l.length; i++) if ((!closed || l[i].closed) && this.inside(l[i], x, z, pad)) return l[i];
     return null;
+  }
+
+  _onGroup(group, x, z) {
+    for (let i = 0; i < group.length; i++) if (this.inside(group[i], x, z)) return true;
+    return false;
   }
 
   /**
@@ -159,32 +104,37 @@ export class Crossings {
    * that it could not get clear of. c.gap is what the vehicles ahead alone allow.
    */
   carGap(T, c, gap) {
-    const sites = this.near(c.x, c.z);
-    if (!sites || c.y > 2) return gap;
+    if (!this.nearby(c.x, c.z) || c.y > 2) return gap;
+    const sites = this.live;
     for (let i = 0; i < sites.length; i++) {
-      const s = sites[i];
-      if (Math.hypot(s.x - c.x, s.z - c.z) > s.r + 55) continue;
+      const s = sites[i], group = s.group;
+      if (s !== group[0]) continue;
+      // closed, it matters as far off as the path is known; open, only as far as a car looks to stop; behind, not at all
+      const dx = s.x - c.x, dz = s.z - c.z, look = s.closed ? 60 : Math.min(60, c.v * c.v / 6 + 14), far = look + s.r + 25;
+      if (Math.abs(dx) > far || Math.abs(dz) > far || (dx * c.hx + dz * c.hz < -s.r - 8 && c.leaving !== s)) continue;
       let enter = -1, leave = -1;
-      for (let d = 0; d <= 60; d += 2) {
-        const q = T.ahead(c, d, this._pt), on = this.inside(s, q.x, q.z);
+      for (let d = 0; d <= look; d += 2) {
+        const q = T.ahead(c, d, this._pt), on = this._onGroup(group, q.x, q.z);
         if (on && enter < 0) enter = d;
         if (!on && enter >= 0) { leave = d; break; }
       }
       if (enter >= 0) for (let from = Math.max(0, enter - 2), i = 0; i < 4 && enter > 0; i++) { // to a few cm: a car stands on this
         const mid = (from + enter) / 2, q = T.ahead(c, mid, this._pt);
-        if (this.inside(s, q.x, q.z)) enter = mid; else from = mid;
+        if (this._onGroup(group, q.x, q.z)) enter = mid; else from = mid;
       }
       // the path is known one street ahead only, which can be too late to stop: its gate is seen from further back
-      for (const g of s.gates) {
+      for (let j = 0; j < group.length; j++) for (const g of group[j].gates) {
         if (c.hx * g.ix + c.hz * g.iz < 0.85 || Math.abs((c.x - g.mx) * g.iz - (c.z - g.mz) * g.ix) > g.w / 2 + 0.5) continue;
         const d = (g.mx - c.x) * g.ix + (g.mz - c.z) * g.iz;
         if (d > c.half - 0.4 && d < 60 && (enter < 0 || d < enter)) { enter = d; if (leave < d) leave = d + g.deep; }
       }
-      if (enter < 0) continue;
-      if (leave < 0) leave = 60;
+      if (enter < 0) { if (c.leaving === s) c.leaving = null; continue; }
+      if (leave < 0) leave = look;
       if (enter < c.half - 0.4) { // the nose is over the edge
         // on the tracks already: no light, sign or junction holds it here, only what is in the way
-        if (s.closed) { c.atLight = 0; return Math.max(gap, c.gap); }
+        // (nor does one let it stand there long with the crossing open)
+        if (s.closed || c.waited > 6) c.leaving = s;
+        if (c.leaving === s) { c.atLight = 0; return Math.max(gap, c.gap); } // and once on its way, all the way off
         continue;
       }
       const stop = enter - c.half - 1.2, need = leave + c.half + 0.8;
@@ -202,9 +152,11 @@ export class Crossings {
    * has to get for the tail to be clear (clear); both along its line. None where a station stop lies in between.
    */
   ahead(t) {
-    const list = this.byLine[t.li], stop = t.line.stops[t.next]?.head ?? Infinity;
+    const list = this.byLine[t.li];
+    if (!list.length) return null;
+    const stop = t.line.stops[t.next]?.head ?? Infinity;
     let next = null;
-    if (list) for (let i = 0; i < list.length; i++) {
+    for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (t.s > e.s0 - 1 || e.s0 - t.s > 250 || (next && e.s0 > next.s0)) continue;
       next = e;
@@ -234,9 +186,10 @@ export class Crossings {
 
   /** How far train t may go before it reaches something on a crossing. */
   room(t) {
+    if (!this.live.length) return Infinity;
     const list = this.byLine[t.li];
     let room = Infinity;
-    if (list) for (let i = 0; i < list.length; i++) {
+    for (let i = 0; i < list.length; i++) {
       const e = list[i];
       if (e.stop < Infinity && e.stop > t.s - 2) room = Math.min(room, Math.max(0, e.stop - t.s - 1.5));
     }
@@ -258,9 +211,13 @@ export class Crossings {
 
   /** Once a frame, after the trains have moved. */
   update(dt, trains) {
-    if (this.dirty) this._build();
-    const sites = this.sites;
-    if (!sites.length) return;
+    const at = this.game.player?.pos;
+    if (at && (this.lookT -= dt) <= 0) { this.lookT = 0.5; this._wake(at.x, at.z); }
+    const sites = this.live;
+    if (!sites.length) {
+      if (this.rest) { this.rest = false; this._draw(); }
+      return;
+    }
     this.time += dt;
     for (const s of sites) { s.want = false; for (const e of s.entries) e.stop = Infinity; }
     for (const t of trains) {
@@ -269,15 +226,16 @@ export class Crossings {
       for (let i = 0; i < list.length; i++) {
         const e = list[i];
         // (one standing well short of it, held by a signal, does not keep the street shut)
-        if (e.s0 - t.s < (t.v < 0.3 ? 6 : NEAR + t.v * AHEAD) && t.s - this.len < e.s1 + 6) e.site.want = true;
+        if (e.site.live && e.s0 - t.s < (t.v < 0.3 ? 6 : NEAR + t.v * AHEAD) && t.s - this.len < e.s1 + 6) e.site.want = true;
       }
     }
+    for (const s of sites) if (s.want) for (const o of s.group) o.want = true;
     const G = this.game, T = G.traffic, P = G.player, vehicles = G.vehicles?.list, people = G.people?.list;
     for (const s of sites) {
       s.closed = s.want;
       s.since = s.closed ? s.since + dt : 0;
       s.arm = Math.max(0, Math.min(1, s.arm + (s.closed ? (s.since > 1.5 ? dt / 3 : 0) : -dt / 2.5)));
-      if (!s.closed) continue;
+      if (!s.closed) { s.broke = 0; continue; } // nothing to look for where no train is
       if (T?.hash) {
         const h = T.hash, cs = h.cell, R = s.r + 8;
         for (let ix = Math.floor((s.x - R) / cs); ix <= Math.floor((s.x + R) / cs); ix++)
@@ -295,14 +253,16 @@ export class Crossings {
         if (v.type && v.type !== 'car') continue;
         const hx = -Math.sin(v.yaw), hz = -Math.cos(v.yaw);
         let on = false;
-        for (let k = -1; k <= 1; k++) on = this._block(s, v.pos.x + hx * k * 1.4, v.pos.y, v.pos.z + hz * k * 1.4, 1) || on;
+        for (let k = -1; k <= 1; k++) on = this._block(s, v.pos.x + hx * k * 1.8, v.pos.y, v.pos.z + hz * k * 1.8, 1.1) || on; // nose and tail too
         if (on && !(v === P?.vehicle && P.mode !== 'foot')) this._shove(s, v.pos, dt); // left there: pushed off
       }
       if (P?.pos && P.mode === 'foot' && !P.riding) this._block(s, P.pos.x, P.pos.y, P.pos.z, 0.4);
       if (people) for (const p of people) if (p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'board') this._block(s, p.x, p.y, p.z, 0.3);
     }
+    this.rest = false;
     this._draw();
     this._ring(dt);
+    this._hit();
   }
 
   // slides something off the tracks, to the nearer side
@@ -316,7 +276,7 @@ export class Crossings {
     const p = this.game.player?.pos, audio = this.game.audio;
     if (this.bell > 0 || !p || !audio?.tone) return;
     let near = 0;
-    for (const s of this.sites) if (s.closed) near = Math.max(near, 1 - Math.hypot(s.x - p.x, s.z - p.z) / 120);
+    for (const s of this.live) if (s.closed) near = Math.max(near, 1 - Math.hypot(s.x - p.x, s.z - p.z) / 120);
     if (near <= 0) return;
     this.bell = 0.42;
     audio.tone(1180, 0.3, 0.09 * near, 0, 'triangle');
@@ -367,16 +327,33 @@ export class Crossings {
     this.arms.instanceMatrix.needsUpdate = this.lamps.instanceMatrix.needsUpdate = true;
   }
 
+  // the player's car against a lowered arm: the arm gives way and swings up, the car loses a little speed
+  _hit() {
+    const v = this.game.player?.vehicle, gates = this.gates;
+    const driving = v && this.game.player.mode !== 'foot' && (!v.type || v.type === 'car') ? v : null;
+    for (let i = 0; i < gates.length; i++) {
+      const g = gates[i];
+      if (g.broken && g.s.arm === 0) g.broken = false;
+      if (!driving || g.broken || g.s.arm < 0.6) continue;
+      const dx = driving.pos.x - g.x, dz = driving.pos.z - g.z, along = dx * g.ax + dz * g.az, off = dx * g.fx + dz * g.fz;
+      if (along < -0.8 || along > g.len + 1 || Math.abs(off) > 2.2 || Math.abs(driving.pos.y) > 2) continue;
+      g.broken = true;
+      driving.vel?.multiplyScalar(0.85);
+      this.game.audio?.burst?.(600, 0.8, 0.25, 0.3, 'bandpass', 0.4);
+    }
+  }
+
   _draw() {
     const gates = this.gates, A = this.arms.instanceMatrix.array, B = this.lamps.instanceMatrix.array;
     const blink = (this.time * 2) & 1;
     let arms = false, lamps = false;
     for (let i = 0; i < gates.length; i++) {
       const g = gates[i], s = g.s;
-      if (g.drawn !== s.arm) {
-        g.drawn = s.arm;
+      const arm = g.broken ? 0 : s.arm;
+      if (g.drawn !== arm) {
+        g.drawn = arm;
         arms = true;
-        const up = (1 - s.arm) * 1.45, c = Math.cos(up), n = Math.sin(up);
+        const up = (1 - arm) * 1.45, c = Math.cos(up), n = Math.sin(up);
         // x along the arm, rising with `up`; y square to it
         put(A, i, g.x + g.ax * 0.1, 1.15, g.z + g.az * 0.1, g.ax * c * g.len, n * g.len, g.az * c * g.len, -g.ax * n, c, -g.az * n, g.fx, 0, g.fz);
       }
@@ -405,18 +382,3 @@ function put(a, i, x, y, z, xx, xy, xz, yx, yy, yz, zx, zy, zz) {
   a[o + 12] = x; a[o + 13] = y; a[o + 14] = z; a[o + 15] = 1;
 }
 
-function segDist(x, z, p, k) {
-  const dx = p[k + 2] - p[k], dz = p[k + 3] - p[k + 1], t = Math.max(0, Math.min(1, ((x - p[k]) * dx + (z - p[k + 1]) * dz) / (dx * dx + dz * dz || 1)));
-  return Math.hypot(x - p[k] - dx * t, z - p[k + 1] - dz * t);
-}
-
-// where road segment r crosses the track line of site s (within 14 m of the site's middle), with the road's direction
-function cross(r, s) {
-  const dx = r.bx - r.ax, dz = r.bz - r.az, den = dx * s.tz - dz * s.tx, l = Math.hypot(dx, dz) || 1;
-  if (Math.abs(den) < 0.2 * l) return null;
-  const u = ((s.x - r.ax) * s.tz - (s.z - r.az) * s.tx) / den;
-  if (u < -0.02 || u > 1.02) return null;
-  const x = r.ax + dx * u, z = r.az + dz * u;
-  if (Math.hypot(x - s.x, z - s.z) > 14) return null;
-  return { x, z, dx: dx / l, dz: dz / l, w: r.w, oneway: r.oneway };
-}

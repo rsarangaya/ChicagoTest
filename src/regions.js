@@ -342,7 +342,7 @@ export function regionJob(region) {
   });
   return {
     rx: region.rx, rz: region.rz, nx, nz, ny, sig, lv, lvStart, offset: roads.offsets, owner, info, start, pts, names, edgeName,
-    streets: streetGrid(region.edges, edgeName), lLines: region.lLines, xings: region.xings,
+    streets: streetGrid(region.edges, edgeName), lLines: region.lLines,
   };
 }
 

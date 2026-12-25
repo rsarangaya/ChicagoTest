@@ -1,6 +1,7 @@
 // Level crossings on the real map: many trains through every one with traffic and people about; nothing may ever be
 // inside a train. node tools/test_crossings.mjs [sim minutes per crossing]
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { Vector3, Scene, PerspectiveCamera } from 'three/webgpu';
 import { openSource, regionJob, tileJob, regionsFor, REGION, TILE } from '../src/regions.js';
@@ -126,28 +127,13 @@ function inTrain(cars, x, y, z, hx, hz, half, wide) {
 }
 
 const world = new Stream(source);
-// where the crossings are: the mapped points, asked of the game itself once a region is in
-const found = [];
-{
-  const { LINES, STATIONS } = await import('../src/cta.js');
-  const { buildLines, LEN } = await import('../src/train.js');
-  const { Crossings } = await import('../src/crossings.js');
-  const lines = buildLines(LINES, STATIONS).lines;
-  for (const [x0, z0] of [[-6300, -8570], [-9700, 4100], [-9200, -15000]]) {
-    for (let dx = -1500; dx <= 1500; dx += 500) {
-      await world.move(x0 + dx, z0, 100, 700, 0);
-      const X = new Crossings({ city: null, scene: null }, lines, LEN);
-      X.game = { city: world.city };
-      for (const r of world.city.regions.values()) X._region(world.city._regionEvent('add', r, r.ids, r.edges));
-      X._build();
-      for (const s of X.sites) {
-        const f = found.find((f) => Math.hypot(f.x - s.x, f.z - s.z) < 30);
-        if (!f) found.push({ x: s.x, z: s.z, lines: s.entries.map((e) => lines[e.li].name), roads: s.roads.length });
-        else f.roads = Math.max(f.roads, s.roads.length);
-      }
-    }
-  }
-}
+// where the crossings are: the baked table, which must still be what the map and the lines give
+const { default: XINGS } = await import('../src/xings.js');
+const { LINES } = await import('../src/cta.js');
+const found = XINGS.map((s) => ({ x: s.x, z: s.z, lines: s.entries.map((e) => LINES[e[0]].name), roads: s.roads.length }));
+let baked = true;
+try { execFileSync(process.execPath, [fileURLToPath(new URL('./bake_crossings.mjs', import.meta.url)), '--check']); } catch { baked = false; }
+check(baked, 'the baked table is up to date', 'node tools/bake_crossings.mjs');
 console.log(`     ${found.length} crossings: ${[...new Set(found.flatMap((f) => f.lines))].join(', ')}; without a road: ${found.filter((f) => !f.roads).length}`);
 check(found.length >= 15, 'crossings found', `${found.length}`);
 // the data has one mapped crossing on the Pink Line where the road graph has no street
@@ -178,7 +164,7 @@ for (const site of found) {
     if (!cars.length && !closed.size && f % 5) continue;
     for (let i = 0; i < traffic.total; i++) {
       const c = traffic.cars[i];
-      if (!c.active) continue;
+      if (!c.active || Math.hypot(c.x - game.player.pos.x, c.z - game.player.pos.z) > 250) { on.delete(i); seen.delete(i); continue; } // further off it is not drawn
       if (c.held && c.v < 0.5) total.waited++;
       const s = X.at(c.x, c.z);
       if (s) { seen.add(i); const n = (on.get(i) ?? 0) + DT; on.set(i, n); if (n > 40 && n - DT <= 40) total.stuck++; } else { on.delete(i); if (seen.delete(i)) total.crossed++; }
@@ -201,6 +187,33 @@ check(total.parked === 0, 'no parked car inside a train', `${total.parked} sampl
 check(total.stuck === 0, 'nobody left standing on the tracks', `${total.stuck} cars over 40 s`);
 check(total.shut < 90, 'a crossing opens again', `longest closing ${total.shut.toFixed(0)} s`);
 check(total.worstHeld < 60, 'no train held for long', `${total.worstHeld.toFixed(0)} s`);
+
+// what the crossings themselves add to a frame: every entry from outside timed, beside one and far from all
+{
+  for (const [name, x, z] of [['beside one', found[0].x, found[0].z], ['away from all', 0, 0]]) {
+    await world.move(x, z, 420, 1100);
+    const game = makeGame(world, x + 30, z + 30);
+    const traffic = game.traffic = new Traffic(game), people = game.people = new People(game);
+    train = game.train = new Train(game);
+    train.update(DT);
+    const X = train.crossings;
+    let ms = 0, inner = 0;
+    for (const k of ['update', 'carGap', 'at', 'ahead', 'room', 'inside', 'onRail']) {
+      const f = X[k].bind(X);
+      X[k] = (...a) => { if (inner++) { const r = f(...a); inner--; return r; } const t0 = performance.now(), r = f(...a); ms += performance.now() - t0; inner--; return r; };
+    }
+    // what timing one call itself costs, to be taken off
+    const probe = () => 0;
+    let calls = 0, over = 0;
+    for (let i = 0; i < 2e5; i++) { const t0 = performance.now(), r = probe(i); over += performance.now() - t0 + r; }
+    over /= 2e5;
+    for (const k of ['update', 'carGap', 'at', 'ahead', 'room']) { const f = X[k]; X[k] = (...a) => { calls++; return f(...a); }; }
+    const frames = 90 / DT;
+    for (let f = 0; f < frames; f++) { now += DT * 1000; game.time += DT; traffic.update(DT); people.update(DT); train.update(DT); }
+    const net = Math.max(0, ms - over * calls) / frames;
+    check(net < 0.05, `the crossings' own time, ${name}`, `${net.toFixed(3)} ms a frame (${(ms / frames).toFixed(3)} with the ${Math.round(calls / frames)} timer readings)`);
+  }
+}
 
 // the player's own car on the tracks: with him in it the trains stop short; left there it is pushed off
 for (const driven of [true, false]) {
@@ -228,6 +241,20 @@ for (const driven of [true, false]) {
   }
   if (driven) check(hits === 0 && stopped > 0, "a train stops short of the player's car on the tracks", `${hits} samples inside, held ${(stopped * DT).toFixed(0)} s`);
   else check(hits === 0 && v.pos.distanceTo(home) > 1.5, 'a car left on the tracks is pushed off before the train is there', `${hits} samples inside, moved ${v.pos.distanceTo(home).toFixed(1)} m, ${closings} closings`);
+}
+// the player's car against a lowered arm: the arm gives way, the car is only slowed
+{
+  const site = found.find((f) => f.lines[0] === 'Pink' && f.roads);
+  await world.move(site.x, site.z, 420, 1100);
+  const game = makeGame(world, site.x + 30, site.z + 30);
+  train = game.train = new Train(game);
+  train.update(DT);
+  const X = train.crossings, g = X.gates.find((g) => Math.hypot(g.s.x - site.x, g.s.z - site.z) < 40);
+  const car = { type: 'car', pos: new Vector3(g.x + g.ax * 1.5, 0.1, g.z + g.az * 1.5), vel: new Vector3(10, 0, 0) };
+  Object.assign(game.player, { mode: 'car', vehicle: car });
+  g.s.arm = 1;
+  X._hit();
+  check(g.broken && car.vel.x > 7 && car.vel.x < 10, 'a lowered arm gives way to the car', `speed 10 -> ${car.vel.x.toFixed(1)}`);
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

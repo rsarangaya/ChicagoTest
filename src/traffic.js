@@ -604,7 +604,7 @@ export class Traffic {
   place(c, d, lane, s) {
     const P = this.path(d, lane);
     c.d = d; c.lane = lane; c.s = s; c.conn = 0; c.u = 0; c.knocked = false; c.v = 0; c.a = 0;
-    c.passed = -1; c.halt = 0; c.holds = null;
+    c.passed = -1; c.halt = 0; c.holds = c.leaving = null;
     c.gap = 1e3; c.waited = 0; c.blocker = -1; c.side = c.sideTo = c.keep = 0; c.moving = false; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
     const q = this.sample(P, s, this._pt);
     c.x = q.x; c.y = q.y; c.z = q.z; c.hx = q.tx; c.hz = q.tz;
@@ -1087,7 +1087,7 @@ export class Traffic {
     if (c.stops) gap = Math.min(gap, this.buses.stopGap(c, i, dt));
     c.held = 0;
     const X = this.game.train?.crossings;
-    if (X) gap = X.carGap(this, c, gap);
+    if (X?.live.length) gap = X.carGap(this, c, gap);
     // held short of the tracks: a way through the junction is not sat on meanwhile
     if (c.held && !c.conn && c.claimFrom === c.d) { this._release(c); c.again = this.game.time + 1; }
 
@@ -1115,7 +1115,7 @@ export class Traffic {
       if (c.u >= c.clen) {
         const extra = c.u - c.clen;
         c.d = c.next; c.lane = c.nlane; c.conn = 0;
-        c.passed = -1; c.halt = 0; c.holds = null;
+        c.passed = -1; c.halt = 0; c.holds = c.leaving = null;
         if (!c.route) c.plan.shift();
         if (c.route) c.ri = (c.ri + 1) % c.route.length;
         c.s = this.path(c.d, c.lane).t0 + extra;

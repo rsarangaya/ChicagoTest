@@ -1130,7 +1130,7 @@ export class People {
       if (p.state !== 'ride' && p.state !== 'alight' && ((this.frame + i) & 1) === 0) this._danger(p);
       const x0 = p.x, z0 = p.z, s0 = p.s, e0 = p.e;
       this._step(p, dt);
-      if (tracks?.near(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked') this._tracks(tracks, p, x0, z0, s0, e0, dt);
+      if (tracks?.nearby(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked') this._tracks(tracks, p, x0, z0, s0, e0, dt);
     }
     const head = this.head, next = this.next;
     head.fill(-1);
