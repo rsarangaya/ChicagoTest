@@ -564,6 +564,7 @@ export function* stationSteps(scene, camera) {
     const mesh = new THREE.Mesh(m.geometry(), material);
     mesh.castShadow = mesh.receiveShadow = true;
     scene.add(mesh);
+    (scene.userData.roofs ??= []).push(mesh); // the train view keeps out of the roofs (camera.js)
     yield;
   }
   addOutlying(scene, material, camera);
@@ -1082,6 +1083,7 @@ function addOutlying(scene, material, camera) {
     lod.addLevel(mesh, 0);
     lod.addLevel(new THREE.Object3D(), 2000);
     scene.add(lod);
+    (scene.userData.roofs ??= []).push(mesh);
   };
   const jobs = [...cells.values()].map((list) => ({ x: list[0][0].x, z: list[0][0].z, run: () => {
     const m = new Soup();

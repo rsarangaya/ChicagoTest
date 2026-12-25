@@ -482,6 +482,19 @@ if (part !== 'sim') {
     r.done();
   }
 
+  // from the side the eye comes down to the windows; going round, it lifts over the ends without a jump
+  {
+    const r = rig(col), t = seat(r, li0, tr.lines[li0].stops[3].head), { g, cam } = r;
+    g.input.hits.add('KeyV'); step(r, 1 / 60);
+    const look = (deg) => { cam.idle = 0; cam.yaw = cam._behind() + deg * Math.PI / 180; step(r, 1 / 60); return g.camera.position.y - cam.car3.y; };
+    cam.pitch = 0.1; const side = look(90), end = look(0), front = look(180), kept = cam.pitch;
+    cam.pitch = 0; let last = look(0), jump = 0;
+    for (let a_ = 1; a_ <= 360; a_++) { const y = look(a_); jump = Math.max(jump, Math.abs(y - last)); last = y; }
+    check(side > 0.9 && side < 1.6 && end > 6 && front > 6 && kept === 0.1 && jump < 0.4, 'train view: window height from the side, over the roofs at the ends, no jump going round',
+      `side ${side.toFixed(1)} m over the floor, behind ${end.toFixed(1)}, ahead ${front.toFixed(1)}, ${jump.toFixed(2)} m a degree at most`);
+    r.done();
+  }
+
   // a full ride on three lines among the real walls, decks and roofs
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -489,6 +502,27 @@ if (part !== 'sim') {
     const path = fileURLToPath(url);
     return fs.existsSync(path) ? new Response(fs.readFileSync(path)) : new Response('', { status: 404 });
   };
+  const { addStations } = await import('../src/stations.js');
+  const stations = new THREE.Scene(); addStations(stations); stations.updateMatrixWorld(true);
+  // the wide flat triangles of the stations, checked here apart from the camera's own look-up
+  const roofs = new Map();
+  for (const mesh of stations.userData.roofs) {
+    const at = mesh.geometry.attributes.position;
+    for (let i = 0; i < at.count; i += 3) {
+      const tri = new THREE.Triangle(...[0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(at, i + k).applyMatrix4(mesh.matrixWorld)));
+      if (tri.getArea() < 0.5 || Math.abs(tri.getNormal(new THREE.Vector3()).y) < 0.5) continue;
+      const xs = [tri.a.x, tri.b.x, tri.c.x], zs = [tri.a.z, tri.b.z, tri.c.z];
+      for (let x = Math.floor((Math.min(...xs) - 0.3) / 8); x <= Math.floor((Math.max(...xs) + 0.3) / 8); x++)
+        for (let z = Math.floor((Math.min(...zs) - 0.3) / 8); z <= Math.floor((Math.max(...zs) + 0.3) / 8); z++) {
+          if (!roofs.has(`${x}_${z}`)) roofs.set(`${x}_${z}`, []);
+          roofs.get(`${x}_${z}`).push(tri);
+        }
+    }
+  }
+  const nearest = new THREE.Vector3();
+  const inRoof = (p) => (roofs.get(`${Math.floor(p.x / 8)}_${Math.floor(p.z / 8)}`) ?? []).some((t) => t.closestPointToPoint(p, nearest).distanceTo(p) < 0.25);
+  // behind (with the mouse going round now and then) and held level at these angles to the car
+  const VIEWS = [null, 60, 90, 270];
   const source = await openSource(pathToFileURL(new URL('../public/', import.meta.url).pathname).href);
   const regions = new Map();
   for (const name_ of (process.env.LINES ?? 'Red,Brown,Green').split(',')) {
@@ -514,10 +548,16 @@ if (part !== 'sim') {
       }
     };
     const r = rig(col), { g, cam } = r, t = seat(r, li, L.stops[0].head);
-    r.g.col = col;
-    g.input.hits.add('KeyV'); step(r, 0.05);
-    const turns = t.turns, q = new THREE.Vector3(), bad = { train: 0, wall: 0, through: 0 };
-    let seen = new Set(), far_ = 0, outside = 0, tunnel = 0, inside = 0, time = 0, where = '', closest = 99, cost = 0, short = 0;
+    g.scene.userData.roofs = stations.userData.roofs;
+    // a camera for each view, all on the same ride
+    const views = VIEWS.map((deg, n) => {
+      const game_ = n ? Object.assign(Object.create(g), { camera: new THREE.PerspectiveCamera() }) : g;
+      return { deg, g: game_, cam: n ? new CameraRig(game_) : cam, outside: 0, tunnel: 0, inside: 0, short: 0, low: 99, bad: { train: 0, wall: 0, through: 0, roof: 0, ground: 0 }, where: '' };
+    });
+    g.input.hits.add('KeyV');
+    g.player.update(0.05); tr.update(0.05); for (const w of views) w.cam.update(0.05); g.input.hits.clear();
+    const turns = t.turns, q = new THREE.Vector3(), seen = new Set();
+    let time = 0, cost = 0, frames = 0, far_ = 0;
     const flat = g.col;
     while (time < 7200 && t.turns === turns && cam.trainView) {
       game.time += 0.05; time += 0.05; if (t.atStop) seen.add(t.atStop.name); far_ = Math.max(far_, t.s);
@@ -525,26 +565,42 @@ if (part !== 'sim') {
       g.col = flat; g.player.update(0.05); tr.update(0.05);
       around(g.player.pos.x, g.player.pos.z);
       g.col = map;
-      // the mouse goes round now and then
       const k = Math.floor(time / 17) % 4;
-      g.input.mx = time % 17 < 3 ? (k < 2 ? 18 : -22) : 0; g.input.my = time % 17 < 3 ? (k % 2 ? 6 : -6) : 0;
-      const t0 = performance.now();
-      cam.update(0.05);
-      cost += performance.now() - t0; g.input.hits.clear();
-      if (cam.mode !== 'train') { inside++; continue; }
-      if (cam.tunnelView) { tunnel++; continue; }
-      outside++;
-      const e = g.camera.position, px = cam.pivot.x, py = cam.pivot.y, pz = cam.pivot.z, d = Math.hypot(e.x - px, e.y - py, e.z - pz);
-      closest = Math.min(closest, d); if (d < 8) short++;
-      const note = (kind) => { bad[kind]++; where ||= `${kind} near ${t.line.stops[t.next]?.name} at ${e.x.toFixed(0)},${e.y.toFixed(1)},${e.z.toFixed(0)}`; };
-      if (ownCar(t, e)) note('train');
-      q.copy(e);
-      if (map.push(q, 0.12, e.y - 0.1, e.y + 0.1)) note('wall');
-      // nothing solid between the car and the camera
-      if (d > 1 && map.ray(px, py, pz, (e.x - px) / d, (e.y - py) / d, (e.z - pz) / d, d - 0.05) < d - 0.05) note('through');
+      for (const w of views) {
+        const c_ = w.cam;
+        if (w.deg === null) {
+          g.input.mx = time % 17 < 3 ? (k < 2 ? 18 : -22) : 0; g.input.my = time % 17 < 3 ? (k % 2 ? 6 : -6) : 0;
+        } else {
+          g.input.mx = g.input.my = 0; c_.idle = 0; c_.pitch = 0;
+          if (c_.car3) c_.yaw = c_._behind() + w.deg * Math.PI / 180;
+        }
+        const t0 = performance.now();
+        c_.update(0.05);
+        cost += performance.now() - t0; frames++;
+        if (c_.mode !== 'train') { w.inside++; continue; }
+        if (c_.tunnelView) { w.tunnel++; continue; }
+        w.outside++;
+        const e = w.g.camera.position, px = c_.pivot.x, py = c_.pivot.y, pz = c_.pivot.z, d = Math.hypot(e.x - px, e.y - py, e.z - pz);
+        if (d < 8) w.short++;
+        const note = (kind) => { w.bad[kind]++; w.where ||= `${kind} near ${t.line.stops[t.next]?.name} at ${e.x.toFixed(0)},${e.y.toFixed(1)},${e.z.toFixed(0)}`; };
+        // its own train and every other one about
+        if (ownCar(t, e) || tr.trains.some((o) => o !== t && o.active && ownCar(o, e))) note('train');
+        q.copy(e);
+        if (map.push(q, 0.12, e.y - 0.1, e.y + 0.1)) note('wall');
+        if (d > 1 && map.ray(px, py, pz, (e.x - px) / d, (e.y - py) / d, (e.z - pz) / d, d - 0.05) < d - 0.05) note('through');
+        const floor = map.floor(e.x, e.z, e.y);
+        if (floor > -Infinity) { w.low = Math.min(w.low, e.y - floor); if (e.y - floor < 0.39) note('ground'); }
+        if (w.outside % 5 === 0 && inRoof(e)) note('roof');
+      }
     }
-    check(!bad.train && !bad.wall && bad.through <= outside * 0.002 && outside > 1000, `train view along the ${name_} Line: never in a wall, a deck or the train`,
-      `${seen.size}/${L.stops.length} stops, ${(far_ / 1000).toFixed(1)}/${(L.len / 1000).toFixed(1)} km, ${outside} frames outside, ${tunnel} in tunnel, ${inside} inside, pulled within 8 m in ${(short / outside * 100).toFixed(1)}%; train ${bad.train}, wall ${bad.wall}, through ${bad.through}; ${(cost / (time * 20)).toFixed(3)} ms a frame ${where}`);
+    for (const w of views) {
+      const b = w.bad;
+      // from the side a pull-in can leave the roof check or a passing pillar a rare frame
+      check(!b.train && !b.wall && !b.ground && b.through <= w.outside * 0.002 && b.roof <= w.outside / 5 * 0.002 && w.outside > 1000,
+        `train view along the ${name_} Line, ${w.deg === null ? 'behind' : `${w.deg} degrees, level`}: never in a wall, a deck, a roof, the ground or a train`,
+        `${seen.size}/${L.stops.length} stops, ${(far_ / 1000).toFixed(1)}/${(L.len / 1000).toFixed(1)} km, ${w.outside} frames outside, ${w.tunnel} in tunnel, ${w.inside} inside, within 8 m in ${(w.short / w.outside * 100).toFixed(1)}%; train ${b.train}, wall ${b.wall}, through ${b.through}, roof ${b.roof}, ground ${b.ground}, ${w.low.toFixed(2)} m over the ground at least ${w.where}`);
+    }
+    console.log(`     ${(cost / frames).toFixed(3)} ms a frame`);
     r.done();
   }
   globalThis.fetch = realFetch;

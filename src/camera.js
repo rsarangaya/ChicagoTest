@@ -3,7 +3,7 @@ import * as THREE from 'three/webgpu';
 import { WATER_Y } from './player.js';
 import { forProps } from './vehicles.js';
 import { CAR_KINDS } from './body.js';
-import { pointAt, FLOOR, HALF_L, LEN } from './train.js';
+import { pointAt, FLOOR, HALF_L, HALF_W, LEN } from './train.js';
 
 // dist behind, pivot height above the focus, shoulder offset to the right, fov, pivot follow rate
 const PROFILES = {
@@ -15,8 +15,12 @@ const PROFILES = {
   ride: { dist: 9, height: 2.6, shoulder: 0, fov: 68, k: 14 },
   train: { dist: 19, height: 3.2, shoulder: 0, fov: 66, k: 30 }, // the car ridden in, seen from outside (V)
 };
+// the train view looks down on the ends, where its own cars are in the way, and may look up a little from the side
+const END_PITCH = -0.23, SIDE_PITCH = 0.1, END_ARC = 20 * Math.PI / 180, SIDE_ARC = 45 * Math.PI / 180;
+const ROOF = 0.3, CELL = 2, ORIGIN = new THREE.Vector3(); // clear of station roofs, and the grid they are looked up in
 const WALK = ['Space', 'ShiftLeft', 'ShiftRight', 'KeyC'];
 const KEYS = ['dist', 'height', 'shoulder', 'fov', 'k'];
+const cellKey = (x, z) => (x + 32768) * 65536 + z + 32768;
 const wrap = (a) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
@@ -62,6 +66,7 @@ export class CameraRig {
     this.trainView = false; this.trainSeen = false; this.tunnelView = false; this.armed = false; this.off = 9;
     this.car3 = null; this.carAt = new THREE.Vector3(); this.backYaw = 0; this.backPitch = 0;
     this.q = { x: 0, y: 0, z: 0 };
+    this.duck = 0; this.top = { hard: 0, ease: 0 }; this.roofs = new Map(); this.tri = new THREE.Triangle(); this.at = new THREE.Vector3(); this.nearest = new THREE.Vector3();
     this.lift = 0;       // height added to clear a car, or taken off to duck under a tree
     this.drop = 0;       // how far the boom is lowered to stay under a deck
     this.want = 0; this.short = 0; this.eye = new THREE.Vector3(); this.push = new THREE.Vector3();
@@ -145,6 +150,77 @@ export class CameraRig {
   // the yaw that looks the way the car is heading
   _behind() { return Math.atan2(-this.car3.hx, -this.car3.hz); }
 
+  // how high the eye has to be over the trains about (this one's cars in a curve, the other track's): hard over a
+  // car's own outline, eased in from beside it
+  _carTop(x, y, z) {
+    const trains = this.game.train.trains, out = this.top;
+    out.hard = out.ease = -Infinity;
+    for (let n = 0; n < trains.length; n++) {
+      const t = trains[n];
+      if (!t.active) continue;
+      for (let i = 0; i < t.cars.length; i++) {
+        const c = t.cars[i], along = (x - c.x) * c.hx + (z - c.z) * c.hz, side = Math.abs((z - c.z) * c.hx - (x - c.x) * c.hz);
+        const over = clamp((HALF_W + 1.8 - side) / 1.2, 0, 1) * clamp((HALF_L + 1.8 - Math.abs(along)) / 1.2, 0, 1);
+        if (!over) continue;
+        const top = c.y + c.g * along + 3.1, under = c.y - 2; // a train on a deck below or above is not in the way
+        if (y < under) continue;
+        if (over === 1) out.hard = Math.max(out.hard, top);
+        out.ease = Math.max(out.ease, under + (top - under) * over);
+      }
+    }
+    return out;
+  }
+
+  _blocked(col, x, y, z, top, ax, ay, az) {
+    if (y < top - 0.01 || this._roofNear(x, y, z)) return true;
+    if (!col) return false;
+    const floor = col.floor(x, z, y + 0.1);
+    if (floor > -Infinity && y < floor + 0.4) return true;
+    this.push.set(x, y, z);
+    if (col.push(this.push, 0.16, y - 0.1, y + 0.1)) return true;
+    const len = Math.hypot(x - ax, y - ay, z - az);
+    return len > 1 && col.ray(ax, ay, az, (x - ax) / len, (y - ay) / len, (z - az) / len, len) < len - 0.05;
+  }
+
+  // is a roof or deck of a station within ROOF of the point? Each station mesh is put in a grid the first time it is near.
+  _roofNear(x, y, z) {
+    const meshes = this.game.scene?.userData?.roofs;
+    if (!meshes) return false;
+    for (let m = 0; m < meshes.length; m++) {
+      const mesh = meshes[m], geo = mesh.geometry, off = mesh.parent?.isLOD ? mesh.parent.position : ORIGIN;
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      const ball = geo.boundingSphere, p = this.at.set(x - off.x, y - off.y, z - off.z);
+      if (p.distanceTo(ball.center) > ball.radius + ROOF) continue;
+      let grid = this.roofs.get(mesh);
+      if (!grid) this.roofs.set(mesh, (grid = this._roofGrid(geo)));
+      const list = grid.get(cellKey(Math.floor(p.x / CELL), Math.floor(p.z / CELL)));
+      if (!list) continue;
+      const at = geo.attributes.position, tri = this.tri;
+      for (let n = 0; n < list.length; n++) {
+        const i = list[n];
+        tri.a.fromBufferAttribute(at, i); tri.b.fromBufferAttribute(at, i + 1); tri.c.fromBufferAttribute(at, i + 2);
+        if (tri.closestPointToPoint(p, this.nearest).distanceToSquared(p) < ROOF * ROOF) return true;
+      }
+    }
+    return false;
+  }
+
+  // the wide, flattish triangles only: posts and rails passing by do not count
+  _roofGrid(geo) {
+    const grid = new Map(), at = geo.attributes.position, { a, b, c } = this.tri, up = new THREE.Vector3();
+    for (let i = 0; i < at.count; i += 3) {
+      a.fromBufferAttribute(at, i); b.fromBufferAttribute(at, i + 1); c.fromBufferAttribute(at, i + 2);
+      if (this.tri.getArea() < 0.5 || Math.abs(this.tri.getNormal(up).y) < 0.5) continue;
+      const x0 = Math.floor((Math.min(a.x, b.x, c.x) - ROOF) / CELL), x1 = Math.floor((Math.max(a.x, b.x, c.x) + ROOF) / CELL);
+      const z0 = Math.floor((Math.min(a.z, b.z, c.z) - ROOF) / CELL), z1 = Math.floor((Math.max(a.z, b.z, c.z) + ROOF) / CELL);
+      for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+        const key = cellKey(x, z), list = grid.get(key);
+        if (list) list.push(i); else grid.set(key, [i]);
+      }
+    }
+    return grid;
+  }
+
   snap(yaw) { if (yaw !== undefined) this.yaw = yaw; this.ready = false; }
 
   // called by the player when a platform moves under it
@@ -213,8 +289,7 @@ export class CameraRig {
     const v = player.vehicle;
     this.idle = mx || my ? 0 : this.idle + dt;
     if (seen) {
-      // never below the roofs, so never inside the train
-      this.pitch = clamp(this.pitch, -1.2, -0.23); // from above: clear of the car and station roofs
+      this.pitch = clamp(this.pitch, -1.2, SIDE_PITCH);
       const t = g.train.riding.train, c = this.car3;
       if (this.idle > 1.5 && t.v > 2) {
         const r = clamp((this.idle - 1.5) * 2, 0, 1) * 2.4;
@@ -259,8 +334,16 @@ export class CameraRig {
     const wide = v ? clamp(sp * 0.26, 0, 14) : seen ? clamp(sp * 0.5, 0, 12) : clamp((sp - 8) * 1.1, 0, 9);
     this.speedFov += (wide - this.speedFov) * damp(4, dt);
 
-    const cp = Math.cos(this.pitch), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
-    const fx = -sy * cp, fy = Math.sin(this.pitch), fz = -cy * cp;
+    // the look used: what the mouse asked for, held down behind and ahead of the train
+    let pitch = this.pitch;
+    if (seen) {
+      let off = Math.abs(wrap(this.yaw - this._behind()));
+      if (off > Math.PI / 2) off = Math.PI - off;
+      const k = clamp((off - END_ARC) / (SIDE_ARC - END_ARC), 0, 1);
+      pitch = Math.min(pitch, END_PITCH + (SIDE_PITCH - END_PITCH) * k * k * (3 - 2 * k));
+    }
+    const cp = Math.cos(pitch), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+    const fx = -sy * cp, fy = Math.sin(pitch), fz = -cy * cp;
     const rx = cy, rz = -sy;
     const col = g.col;
 
@@ -323,11 +406,6 @@ export class CameraRig {
     this.dist = allow < this.dist ? allow : this.dist + (allow - this.dist) * damp(4.5, dt);
 
     let px = ax - fx * this.dist, py = ay - (fy + low) * this.dist, pz = az - fz * this.dist;
-    // on a grade the cars behind stand higher than the one looked at
-    if (seen) {
-      const c = this.car3, along = (px - c.x) * c.hx + (pz - c.z) * c.hz;
-      py = Math.max(py, c.y + c.g * along + 3.1);
-    }
     if (roofY < Infinity) py = Math.min(py, roofY - 0.3);
     if (py < WATER_Y + 0.35 && !g.train?.under && !(col && col.floor(px, pz, py) > -Infinity)) py = WATER_Y + 0.35;
 
@@ -370,7 +448,7 @@ export class CameraRig {
     // nothing may stand between the shoulder and the corners of the near plane
     if (col) {
       const hh = near * Math.tan(fov * Math.PI / 360) * 1.05, hw = hh * (cam.aspect || 1.78);
-      const sp2 = Math.sin(this.pitch), nx = fx * near, ny = fy * near, nz = fz * near;
+      const sp2 = Math.sin(pitch), nx = fx * near, ny = fy * near, nz = fz * near;
       for (let pass = 0; pass < 2; pass++) {
         let keep = 1;
         for (let i = 0; i < 4; i++) {
@@ -386,13 +464,42 @@ export class CameraRig {
         near = CLOSE;
       }
     }
+    if (seen && !this.tunnelView) {
+      // above the ground, the cars and the roofs: straight down under a roof if it can, else over; at once, and slowly back
+      const top = this._carTop(px, py, pz);
+      if (py < top.ease) py = top.ease;
+      let duck = snapped ? 0 : this.duck * Math.exp(-3 * dt);
+      if (this._blocked(col, px, py + duck, pz, top.hard, ax, ay, az)) {
+        duck = this.duck;
+        if (this._blocked(col, px, py + duck, pz, top.hard, ax, ay, az)) {
+          duck = 0;
+          let n = 0;
+          while (n < 32 && this._blocked(col, px, py + duck, pz, top.hard, ax, ay, az)) { n++; duck = n <= 12 ? -0.15 * n : 0.15 * (n - 12); }
+          if (this._blocked(col, px, py + duck, pz, top.hard, ax, ay, az)) {
+            duck = 0; // no room above or below: in along the boom
+            for (let d = Math.hypot(px - ax, py - ay, pz - az); d > 2 && this._roofNear(px, py, pz); d -= 0.15) {
+              const k = (d - 0.15) / d;
+              px = ax + (px - ax) * k; py = ay + (py - ay) * k; pz = az + (pz - az) * k;
+            }
+          }
+        }
+      }
+      this.duck = duck; py += duck;
+      if (col) {
+        const floor = col.floor(px, pz, py + 0.1);
+        if (floor > -Infinity && py < floor + 0.4) py = floor + 0.4;
+        const q = this.push;
+        q.set(px, py, pz);
+        if (col.push(q, 0.2, py - 0.15, py + 0.15)) { px = q.x; pz = q.z; }
+      }
+    } else this.duck = 0;
     // underground: behind the last car, under the ceiling, where the tunnel is
     if (this.tunnelView) {
       const t = g.train.riding.train, q = pointAt(t.line, t.s - LEN - 8, this.q);
       px = q.x; py = q.y + 3.2; pz = q.z;
       const to = pointAt(t.line, t.s - LEN + 4, this.q);
       this.yaw = Math.atan2(px - to.x, pz - to.z);
-      this.pitch = Math.atan2(to.y + 2.4 - py, Math.hypot(to.x - px, to.z - pz));
+      pitch = Math.atan2(to.y + 2.4 - py, Math.hypot(to.x - px, to.z - pz));
       near = CLOSE;
       if (cam.near !== near) { cam.near = near; cam.updateProjectionMatrix(); }
     }
@@ -400,7 +507,7 @@ export class CameraRig {
     // a small shake: a knock, rough ground and great speed; turning the view only, so nothing is clipped by it
     this.shakeT = (this.shakeT ?? 0) + dt;
     const shake = mode === 'car' && v ? (v.jolt ?? 0) * 0.014 + (v.surf > 1 && v.grounded ? Math.min(v.speed, 30) * 0.00016 : 0) + Math.max(0, v.speed - 38) * 0.00004 : 0;
-    cam.rotation.set(this.pitch + Math.atan(low) + shake * Math.sin(this.shakeT * 47), this.yaw + shake * 0.5 * Math.sin(this.shakeT * 31),
+    cam.rotation.set(pitch + Math.atan(low) + shake * Math.sin(this.shakeT * 47), this.yaw + shake * 0.5 * Math.sin(this.shakeT * 31),
       shake * 0.6 * Math.sin(this.shakeT * 61), 'YXZ'); // still looking at the same spot
 
     if (Math.abs(cam.fov - fov) > 0.01 || cam.near !== near) { cam.fov = fov; cam.near = near; cam.updateProjectionMatrix(); }
