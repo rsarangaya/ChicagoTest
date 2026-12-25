@@ -3,9 +3,9 @@
 // The graph streams in and out by region (city.on), so everything indexed by node or edge id is kept in step here.
 import { stopSigns } from './stops.js';
 import { heightAt } from './regions.js';
-import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, MeshLambertNodeMaterial, Vector3, Color } from 'three/webgpu';
+import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, Vector3, Color } from 'three/webgpu';
 import * as body from './body.js';
-import { Buses, boxes, instanced } from './bus.js';
+import { Buses, instanced } from './bus.js';
 
 export const CARS = 140;
 // body.js convention: forward is -Z at yaw 0, so forward = (-sin yaw, -cos yaw).
@@ -183,11 +183,10 @@ export class Traffic {
   rand() { this._rand = (this._rand * 16807) % 2147483647; return (this._rand - 1) / 2147483646; }
 
   _mesh() {
-    const geo = body.carGeometry();
-    geo.deleteAttribute('part');
-    this.tint = new InstancedBufferAttribute(new Float32Array(CARS * 3).fill(1), 3);
+    const geo = body.fleetGeometry();
+    this.tint = new InstancedBufferAttribute(new Float32Array(CARS * 4).fill(1), 4); // paint, and the type in w
     geo.setAttribute('tint', this.tint);
-    const m = this.mesh = new InstancedMesh(geo, body.paintMaterial({ instanced: true }), CARS);
+    const m = this.mesh = new InstancedMesh(geo, body.fleetMaterial(), CARS);
     m.instanceMatrix.setUsage(DynamicDrawUsage);
     m.instanceMatrix.array.fill(0);
     m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true;
@@ -656,7 +655,7 @@ export class Traffic {
     if (kind === SPORTS) c.pace *= 1.06;
     const col = c.color = kind === TAXI ? TAXI_PAINT : PAINT[((u * 997) % 1 * PAINT.length) | 0];
     this._color.setHex(col);
-    this.tint.setXYZ(i, this._color.r, this._color.g, this._color.b);
+    this.tint.setXYZW(i, this._color.r, this._color.g, this._color.b, kind);
     this.tint.needsUpdate = true;
     this.hash.add(i, c.x, c.z);
     return true;
@@ -1208,7 +1207,7 @@ export class Traffic {
         const rel = (c.vx - veh.vel.x) * nx + (c.vz - veh.vel.z) * nz; // closing speed
         at.x += nx * (reach - d); at.z += nz * (reach - d);
         if (rel > 0) {
-          const give = c.type === 1 ? 1.1 : c.type === 2 ? 1 : 0.45;
+          const give = (c.type === 1 ? 1.1 : c.type === 2 ? 1 : 0.45) * 1450 / (veh.mass ?? 1450); // a heavier car is pushed less
           veh.vel.x += nx * rel * give; veh.vel.z += nz * rel * give;
           if (rel > 2.5 && c.type === 0) {
             this._knock(c, c.vx - nx * rel * 0.8, c.vz - nz * rel * 0.8, (this.rand() - 0.5) * rel * 0.35);
@@ -1345,16 +1344,6 @@ export class Traffic {
   }
 }
 
-/** A car at the kerb in as few triangles as will do; the dark parts stay dark under any paint. */
-function parkedGeometry() {
-  const dark = 0x14161a, paint = 0xffffff, glass = 0x27333f;
-  return boxes([
-    [0, 0.62, 0, 1.86, 0.52, 4.4, paint], [0, 1.05, 0.25, 1.68, 0.36, 2.3, glass], [0, 1.27, 0.3, 1.6, 0.1, 1.8, paint],
-    [0, 0.33, -1.35, 1.94, 0.6, 0.66, dark], [0, 0.33, 1.4, 1.94, 0.6, 0.66, dark],
-    [0, 0.66, -2.21, 1.6, 0.14, 0.04, 0xf4f1d8], [0, 0.72, 2.21, 1.6, 0.14, 0.04, 0x8c1b14],
-  ]);
-}
-
 /**
  * Cars parked along residential streets: not agents, only instances. Where they stand follows from the street
  * itself, so they are the same every time you come back.
@@ -1375,9 +1364,11 @@ class Parked {
     this.building = false; this.token = 0;
     this.n = 0; this.x = 1e9; this.z = 1e9; this.version = -1;
     this.car = { x: 0, y: 0, z: 0, hx: 0, hz: 1, half: 2.3, dw: 0, kind: 0, vx: 0, vz: 0, v: 0, type: 2 };
-    this.mesh = instanced(traffic.game.scene, parkedGeometry(), PARKED, new MeshLambertNodeMaterial({ vertexColors: true }));
+    const geo = body.fleetGeometry({ low: true });
+    this.tint = new InstancedBufferAttribute(new Float32Array(PARKED * 4).fill(1), 4);
+    geo.setAttribute('tint', this.tint);
+    this.mesh = instanced(traffic.game.scene, geo, PARKED, body.fleetMaterial({ low: true }));
     this.colour = new Color();
-    this.mesh.setColorAt(0, this.colour);
   }
 
   drop(i) { this.slots.delete(i); }
@@ -1458,13 +1449,14 @@ class Parked {
     this.nextPos = this.pos; this.pos = pos; this.nextPaint = this.paint; this.paint = paint; this.nextY = this.y; this.y = high; this.nextKind = this.kind; this.kind = kinds;
     for (let i = 0; i < n; i++) {
       putMatrix(this.mesh.instanceMatrix.array, i, pos[i * 4], high[i], pos[i * 4 + 1], pos[i * 4 + 2] * FORWARD, pos[i * 4 + 3] * FORWARD);
-      this.mesh.setColorAt(i, this.colour.setHex(paint[i]));
+      this.colour.setHex(paint[i]);
+      this.tint.setXYZW(i, this.colour.r, this.colour.g, this.colour.b, kinds[i]);
     }
     this.n = n;
     this.mesh.count = Math.max(1, n);
     if (!n) this.mesh.instanceMatrix.array.fill(0, 0, 16);
     this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor.needsUpdate = true;
+    this.tint.needsUpdate = true;
   }
 
   near(x, z, r, fn) {
