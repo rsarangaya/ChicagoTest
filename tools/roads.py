@@ -10,6 +10,9 @@ WIDTH = dict(motorway=11, trunk=13, primary=16, secondary=14, tertiary=12, resid
              living_street=7, service=4.6)
 CLS = ["motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "living_street"]
 UNDERPASS = 300   # metres
+# main streets the data puts below ground where they only pass under railway viaducts at street level (the Kennedy in
+# Hubbard's Cave among them): downtown, or too long together for the rule in pieces(), and the street would end there
+UNDER_VIADUCTS = ("Kennedy Expressway", "West Washington Street", "West 51st Street", "South Damen Avenue", "South Clark Street")
 FOOT = ("footway", "path", "cycleway", "pedestrian")
 SUFFIX = dict(Street="St", Avenue="Ave", Drive="Dr", Boulevard="Blvd", Place="Pl", Court="Ct", Road="Rd", Parkway="Pkwy",
               Lane="Ln", Terrace="Ter", Plaza="Plz", Expressway="Expy", Highway="Hwy")
@@ -58,6 +61,7 @@ def pieces(s, extra=()):
         # a main road tagged as a tunnel but not below ground runs through or under a building (the Eisenhower under the
         # Old Post Office): it is drawn, or the road would end there. On the expressway that stretch is part of the deck
         if tunnel and lv == 0 and main and not short: lv = 1 if s["class"] == "motorway" else 0
+        elif (tunnel or lv < 0) and main and not short and s.get("subclass") != "link" and (s.get("names") or {}).get("primary") in UNDER_VIADUCTS: lv = 0
         elif (tunnel or lv < 0) and not short: continue
         p = ops.substring(g, a, b, normalized=True)
         if p.geom_type == "LineString": yield a, b, lv, p
