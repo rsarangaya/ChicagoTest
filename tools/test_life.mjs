@@ -354,6 +354,7 @@ async function traffic() {
  * cars and queued work happen to fall in decides where junctions are tested. Each seed is its own process, two at a time.
  * TRAFFIC_SEED=n runs one of them by itself.
  */
+const SCHEDULES = 6;
 const SEEDS = 20, FIRST = 7; // the first worker takes the long standing runs and fewer of the seeds, so both end together
 /** A second process that works through the standing spots and seeds it is given, loading the city only once. */
 function worker(env) {
@@ -370,17 +371,20 @@ async function apart(workers) {
 
   console.log('--- ten minutes standing still ---');
   for (const name of Object.keys(SPOTS)) {
-    const r = stood.find(r => r.name === name), m = r?.mins;
-    if (!m) { check(false, `standing at ${name}`, 'did not finish'); continue; }
-    const mean = a => a.reduce((t, x) => t + x.speed, 0) / a.length, keeps = mean(m.slice(7)) / mean(m.slice(1, 4));
-    const stopped = Math.max(...m.map(x => x.stopped)), longest = Math.max(...m.map(x => x.longest));
-    check(keeps >= 0.85 && stopped < 0.45 && longest <= 90 && !r.through && !r.vanished, `traffic keeps moving at ${name}`,
-      `speed ${m[0].speed.toFixed(1)} -> ${m[9].speed.toFixed(1)} m/s, last 3 min ${(keeps * 100).toFixed(0)}% of minutes 2-4, at most ${(stopped * 100).toFixed(0)}% stopped, longest wait ${longest.toFixed(0)} s, ${m[9].cars} cars, ${r.through} through each other, ${r.vanished} gone in view`);
+    // Spawn is judged over SCHEDULES schedules: one run's ratio swings by some 5 points with the luck of its draws
+    const runs = stood.filter(r => r.name === name && r.mins).sort((p, q) => p.seed - q.seed), want = name === 'spawn' ? SCHEDULES : 1;
+    if (runs.length !== want) { check(false, `standing at ${name}`, `${runs.length}/${want} runs finished`); continue; }
+    const mean = a => a.reduce((t, x) => t + x.speed, 0) / a.length;
+    const keeps = runs.map(r => mean(r.mins.slice(7)) / mean(r.mins.slice(1, 4))), over = keeps.reduce((t, k) => t + k, 0) / want;
+    const all = fn => runs.flatMap(r => r.mins.map(fn)), stopped = Math.max(...all(x => x.stopped)), longest = Math.max(...all(x => x.longest));
+    const through = runs.reduce((t, r) => t + r.through, 0), vanished = runs.reduce((t, r) => t + r.vanished, 0), m = runs[0].mins;
+    check(over >= 0.85 && Math.min(...keeps) >= 0.75 && stopped < 0.45 && longest <= 90 && !through && !vanished, `traffic keeps moving at ${name}`,
+      `speed ${m[0].speed.toFixed(1)} -> ${m[9].speed.toFixed(1)} m/s, last 3 min ${(over * 100).toFixed(0)}% of minutes 2-4${want > 1 ? ` over ${want} schedules (${keeps.map(k => (k * 100).toFixed(0)).join(', ')})` : ''}, at most ${(stopped * 100).toFixed(0)}% stopped, longest wait ${longest.toFixed(0)} s, ${m[9].cars} cars, ${through} through each other, ${vanished} gone in view`);
   }
 
   console.log('--- clipping, one look every five seconds at those three spots ---');
   const total = tally();
-  for (const name of Object.keys(SPOTS)) for (const [k, v] of Object.entries(stood.find(r => r.name === name)?.clip ?? {})) total[k] += v;
+  for (const name of Object.keys(SPOTS)) for (const [k, v] of Object.entries(stood.find(r => r.name === name && !r.seed)?.clip ?? {})) total[k] += v;
   const few = (label, per, keys, limit) => {
     const n = keys.reduce((t, k) => t + total[k], 0);
     check(total[per] > 100 && n <= total[per] * limit / 1000, label, `${keys.map(k => `${k} ${total[k]}`).join(', ')} of ${total[per]} ${per} looks (limit ${limit} in 1000)`);
@@ -552,7 +556,8 @@ const SPOTS = { spawn: [141.9, 42], loop: [-149, 777], arterial: [-4277, -2366] 
  * Ten minutes of the game's life around a player who does not move: the streets must not silt up. One process per spot
  * (STAND=name), with the slicing clock stopped.
  */
-async function standing(name) {
+async function standing(spec) {
+  const [name, seed] = spec.split(':'); // spawn:3 is the spawn spot under another schedule of the traffic's chance
   let [x, z] = SPOTS[name];
   const world = new Stream(source);
   await world.move(x, z, 700, 1100);
@@ -571,6 +576,7 @@ async function standing(name) {
   game.vehicles = { list };
   game.camera.position.set(x, 4, z + 10); game.camera.lookAt(x, 1.5, z - 20); game.camera.updateMatrixWorld();
   game.traffic = new Traffic(game); game.people = new People(game); game.train = new Train(game); game.missions = new Missions(game);
+  if (seed) game.traffic._rand = +seed;
   const tr = game.traffic, wait = new Float32Array(tr.total), mins = [], seen = new Set();
   let through = 0, vanished = 0;
   const look = game.camera.getWorldDirection(new Vector3());
@@ -606,7 +612,7 @@ async function standing(name) {
     mins.push({ speed: speed / n, stopped: stopped / n, longest, cars: tr.cars.filter(c => c.active).length });
   }
   clipParked(game, poles, clipped);
-  console.log('STAND ' + JSON.stringify({ name, mins, through, vanished, parked: list.length, clip: clipped }));
+  console.log('STAND ' + JSON.stringify({ name, seed: +(seed ?? 0), mins, through, vanished, parked: list.length, clip: clipped }));
 }
 // ---------------------------------------------------------------- CTA
 function cta() {
@@ -974,7 +980,7 @@ if (process.env.STAND || process.env.SEEDS) { // a worker
   process.exit(0);
 }
 if (process.env.LEVELS) { levels(); process.exit(failed ? 1 : 0); }
-// two processes at most: one worker runs beside the checks here, and a second once they are done
+// one worker runs beside the checks here, the others once they are done
 const first = worker({ STAND: Object.keys(SPOTS).join(), SEEDS: range(1, FIRST) });
 await traffic();
 cta();
@@ -984,7 +990,9 @@ busStops();
 levels();
 const second = worker({ SEEDS: range(FIRST + 1, SEEDS) });
 clock.now = real;
-await apart([first, second]);
+// the rest of spawn's schedules, two more processes now that nothing is being timed
+const more = [[1, 2, 3], [4, 5]].map(seeds => worker({ STAND: seeds.map(n => `spawn:${n}`).join() }));
+await apart([first, second, ...more]);
 await streaming();
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;
