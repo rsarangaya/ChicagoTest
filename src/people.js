@@ -348,7 +348,7 @@ export class People {
       for (let cx = Math.floor((x - 7) / cs), x1 = Math.floor((x + 7) / cs); cx <= x1; cx++)
         for (let cz = Math.floor((z - 7) / cs), z1 = Math.floor((z + 7) / cs); cz <= z1; cz++)
           for (let id = h.head[h.key(cx, cz)]; id >= 0; id = h.next[id]) {
-            const c = tr._ent(id), w = (c.type === 1 ? 1.3 : 0.93) + 0.26;
+            const c = tr._ent(id), w = (c.type === 1 ? 1.3 : 0.93 + (c.dw || 0)) + 0.26;
             if (Math.abs(c.y - p.y) >= APART) continue;
             const along = (x - c.x) * c.hx + (z - c.z) * c.hz, right = (z - c.z) * c.hx - (x - c.x) * c.hz;
             const inA = c.half + 0.26 - Math.abs(along), inR = w - Math.abs(right);

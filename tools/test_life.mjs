@@ -8,7 +8,7 @@ import { Vector3, Scene, PerspectiveCamera } from 'three/webgpu';
 import { openSource, regionJob, tileJob, regionsFor, REGION, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { City } from '../src/city.js';
-import { Traffic, CARS, clock, level } from '../src/traffic.js';
+import { Traffic, CARS, clock, level, KINDS as CAR_KINDS } from '../src/traffic.js';
 import { People } from '../src/people.js';
 import { Missions, MISSIONS } from '../src/missions.js';
 import { LINES, STATIONS } from '../src/cta.js';
@@ -408,7 +408,7 @@ function polesNear(world, x, z, r) {
   }
   return out;
 }
-const halfWide = c => c.type === 1 ? 1.3 : 0.93;
+const halfWide = c => c.type === 1 ? 1.3 : 0.93 + (c.dw || 0);
 /** Whether two vehicle bodies, seen from above, are inside one another by more than a few centimetres. */
 function overlap(a, b) {
   const dx = b.x - a.x, dz = b.z - a.z;
@@ -430,7 +430,7 @@ function clipSample(game, poles, n) {
   const bodies = [...cars];
   for (let i = 0; i < tr.nStatic; i++) bodies.push({ ...tr.statics[i], type: 0 });
   const park = tr.parked;
-  for (let i = 0; i < park.n; i++) bodies.push({ x: park.pos[i * 4], z: park.pos[i * 4 + 1], hx: park.pos[i * 4 + 2], hz: park.pos[i * 4 + 3], half: 2.25, type: 2 });
+  for (let i = 0; i < park.n; i++) bodies.push({ x: park.pos[i * 4], z: park.pos[i * 4 + 1], hx: park.pos[i * 4 + 2], hz: park.pos[i * 4 + 3], half: CAR_KINDS[park.kind[i]].length / 2, dw: (CAR_KINDS[park.kind[i]].width - 1.86) / 2, type: 2 });
   const near = (c, r) => Math.hypot(c.x - P.pos.x, c.z - P.pos.z) < r;
   for (const c of cars) {
     if (!near(c, 150)) continue;
@@ -470,7 +470,7 @@ function clipSample(game, poles, n) {
 /** The parked instances about the player, each against the other parked things and the poles. */
 function clipParked(game, poles, n) {
   const tr = game.traffic, park = tr.parked, list = [];
-  for (let i = 0; i < park.n; i++) list.push({ x: park.pos[i * 4], z: park.pos[i * 4 + 1], hx: park.pos[i * 4 + 2], hz: park.pos[i * 4 + 3], half: 2.25, type: 2 });
+  for (let i = 0; i < park.n; i++) list.push({ x: park.pos[i * 4], z: park.pos[i * 4 + 1], hx: park.pos[i * 4 + 2], hz: park.pos[i * 4 + 3], half: CAR_KINDS[park.kind[i]].length / 2, dw: (CAR_KINDS[park.kind[i]].width - 1.86) / 2, type: 2 });
   const others = [...list];
   for (let i = 0; i < tr.nStatic; i++) others.push({ ...tr.statics[i], type: 0 });
   for (const c of list) {

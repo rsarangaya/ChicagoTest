@@ -78,7 +78,26 @@ export class Hash {
 }
 
 const LIMIT = [17, 15, 13, 12, 11, 9, 9, 6];
-const PAINT = [0xc8382f, 0xe8e4da, 0x2b2e33, 0x3763a6, 0xb9bec4, 0x2f7a5a, 0xd9a32b, 0x7a2d3a, 0xf2c230, 0x59626e, 0xeae7df, 0x1d1f23];
+const PAINT = [0xc8382f, 0xe8e4da, 0x2b2e33, 0x3763a6, 0xb9bec4, 0x2f7a5a, 0x7a2d3a, 0x59626e, 0xeae7df, 0x1d1f23];
+const TAXI_PAINT = 0xf2c230;                             // taxis only
+// car types (body.CAR_KINDS): sedan, suv, compact, sports, taxi
+export const KINDS = body.CAR_KINDS ?? [[4.6, 1.86], [4.8, 1.96], [4.0, 1.8], [4.4, 1.9], [4.6, 1.86]].map(([length, width]) => ({ length, width }));
+const MIX = [35, 35, 17, 5], SUV = 1, SPORTS = 3, TAXI = 4;
+const LONGEST = Math.max(...KINDS.map(k => k.length)) / 2;
+
+/** The car type that u in [0, 1) stands for at (x, z): taxis are 13% of the cars downtown and 4% far out, about 8% in all. */
+export function kindOf(u, x, z) {
+  const out = Math.max(0, Math.min(1, (Math.hypot(x + 150, z - 700) - 1200) / 3000));
+  const taxi = 0.13 - 0.09 * out;
+  if (u < taxi) return TAXI;
+  let v = (u - taxi) / (1 - taxi) * (MIX[0] + MIX[1] + MIX[2] + MIX[3]);
+  for (let k = 0; k < 3; k++) if ((v -= MIX[k]) < 0) return k;
+  return SPORTS;
+}
+/** Sets the size of car c by its type; `dw` is how much wider than a sedan each side is, which the clearances allow for. */
+function shape(c, kind) {
+  c.kind = kind; c.half = KINDS[kind].length / 2; c.dw = (KINDS[kind].width - KINDS[0].width) / 2;
+}
 const BEZ = 8;
 // by class: motorway, trunk, primary, secondary, tertiary, residential, unclassified, living_street (and alleys)
 const BUSY = [1, 1, 1, 0.85, 0.55, 0.16, 0.12, 0.04];     // share of traffic a metre of lane attracts
@@ -96,7 +115,7 @@ const parking = e => (e.cls === 5 || e.cls === 6) && e.w >= 8;
 
 function makeCar() {
   return {
-    active: false, type: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
+    active: false, type: 0, kind: 0, dw: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
     p: new Float32Array(10), x: 0, z: 0, hx: 0, hz: 1, v: 0, a: 0, vx: 0, vz: 0, spin: 0, age: 0, pace: 1, color: 0,
     y: 0, slope: 0, gap: 1e3, waited: 0, blocker: -1, turnV: 20, turnDot: 1, turnSide: 0, honkT: 0, dwell: 0,
     route: null, ri: 0, stops: null, atLight: 0, passed: -1, halt: 0,
@@ -149,7 +168,7 @@ export class Traffic {
     this.total = this.cars.length;
     this.hash = new Hash(12, this.total + 64);
     this.statics = [];
-    for (let i = 0; i < 64; i++) this.statics.push({ x: 0, y: 0, z: 0, hx: 0, hz: 1, half: 2.3, v: 0 });
+    for (let i = 0; i < 64; i++) this.statics.push({ x: 0, y: 0, z: 0, hx: 0, hz: 1, half: 2.3, dw: 0, kind: 0, v: 0 });
     this.nStatic = 0;
     this.last = null;
     this.fill = true;
@@ -626,15 +645,17 @@ export class Traffic {
     const q = this.sample(P, s, this._pt);
     const dx = q.x - px, dz = q.z - pz, dist = Math.hypot(dx, dz);
     const T = this.stopLine(d); // not past the line: it could only wait there, on the crosswalk
-    if (T >= 0 && s > P.len - T - c.half - 0.3) return false;
+    if (T >= 0 && s > P.len - T - LONGEST - 0.3) return false;
     if (dist > 300 || dist < (anywhere ? 25 : 45)) return false;
     if (!anywhere && dist < 220 && dx * fx + dz * fz > -dist * 0.25) return false;
     if (!ready(this.game, q.x, q.z) || this._occupied(q.x, q.y, q.z, 10) || this._claimed(q.x, q.y, q.z, 4)) return false;
     c.pace = 0.88 + this.rand() * 0.27;
     this.place(c, d, lane, s);
     c.v = LIMIT[this.graph.edges[d >> 1].cls] * 0.6;
-    const col = PAINT[(this.rand() * PAINT.length) | 0];
-    c.color = col;
+    const u = this.rand(), kind = kindOf(u, c.x, c.z);
+    shape(c, kind);
+    if (kind === SPORTS) c.pace *= 1.06;
+    const col = c.color = kind === TAXI ? TAXI_PAINT : PAINT[((u * 997) % 1 * PAINT.length) | 0];
     this._color.setHex(col);
     this.tint.setXYZ(i, this._color.r, this._color.g, this._color.b);
     this.tint.needsUpdate = true;
@@ -713,11 +734,11 @@ export class Traffic {
           const m = o.half - 1;
           t = t > m ? m : t < -m ? -m : t;
           const ex = dx - o.hx * t, ez = dz - o.hz * t;
-          const reach = c.type && id >= this.total ? 2.27 : 1.9; // a bus is wider, and parked cars do not move over
+          const reach = (c.type && id >= this.total ? 2.27 : 1.9) + c.dw + o.dw; // a bus is wider, and parked cars do not move over
           if (ex * ex + ez * ez > reach * reach) continue;
           if ((o.x - c.x) * c.hx + (o.z - c.z) * c.hz < 0) continue; // behind me
           // a parked car that only juts into the lane is driven round, giving it room
-          if (id >= this.total && ex * ex + ez * ez >= SQUEEZE * SQUEEZE) {
+          if (id >= this.total && ex * ex + ez * ez >= (SQUEEZE + c.dw + o.dw) ** 2) {
             const room = (ez * c.hx - ex * c.hz > 0 ? 1 : -1) * (reach + 0.15 - Math.hypot(ex, ez));
             if (dist < front + 14 && Math.abs(room) > Math.abs(c.sideTo)) { c.sideTo = room; c.keep = dist + c.half + o.half; } // until it is behind
             continue;
@@ -873,6 +894,7 @@ export class Traffic {
       if (id < this.total && !o.active) continue;
       // someone in the same lane ahead or behind: a queue, which looking ahead takes care of
       const queue = id < this.total && !o.knocked && o.d === c.d && o.lane === c.lane;
+      const apart = 2.4 + c.dw + o.dw;
       if (id < this.total && o.claim.length) {
         const a = o.claim;
         if (Math.abs(a[0] - x0) < span + 60 && Math.abs(a[1] - z0) < span + 60) {
@@ -880,7 +902,7 @@ export class Traffic {
           for (let j = 0; j < a.length; j += 4) {
             if (a[j + 2] < behind) continue;
             for (let m = 0; m < n; m += 4) {
-              if ((a[j] - way[m]) ** 2 + (a[j + 1] - way[m + 1]) ** 2 >= 2.4 * 2.4 || Math.abs(a[j + 3] - way[m + 3]) >= APART) continue;
+              if ((a[j] - way[m]) ** 2 + (a[j + 1] - way[m + 1]) ** 2 >= apart * apart || Math.abs(a[j + 3] - way[m + 3]) >= APART) continue;
               // ground both reach the same way round, the one behind simply following; a way that loops back over it does not count
               if (queue && Math.abs((a[j + 2] - o.claimAt) - (way[m + 2] - at)) < 5) continue;
               this._held = true;
@@ -897,7 +919,7 @@ export class Traffic {
         if (Math.abs(way[m + 3] - o.y) >= APART) continue;
         const dx = way[m] - o.x, dz = way[m + 1] - o.z;
         const t = Math.max(-half, Math.min(half, dx * o.hx + dz * o.hz));
-        const r = id < this.total ? 1.9 : SQUEEZE; // parked cars are driven round
+        const r = (id < this.total ? 1.9 : SQUEEZE) + c.dw + o.dw; // parked cars are driven round
         if ((dx - o.hx * t) ** 2 + (dz - o.hz * t) ** 2 < r * r) return false;
       }
     }
@@ -1064,7 +1086,7 @@ export class Traffic {
 
     if (c.stops) gap = Math.min(gap, this.buses.stopGap(c, i, dt));
 
-    if (gap < 1e3) target = Math.min(target, Math.sqrt(2 * 3.2 * Math.max(0, gap)));
+    if (gap < 1e3) target = Math.min(target, Math.sqrt(2 * (c.kind === SUV ? 2.9 : 3.2) * Math.max(0, gap))); // the heavier one eases off sooner
     if (target < 0.4 && gap < 0.3) target = 0;
     let acc = (target - c.v) * 1.8;
     acc = acc > 2.4 ? 2.4 : acc < -7 ? -7 : acc;
@@ -1180,11 +1202,12 @@ export class Traffic {
         const x = c.x + c.hx * m * k, z = c.z + c.hz * m * k;
         const dx = veh.pos.x + ax * 1.2 * j - x, dz = veh.pos.z + az * 1.2 * j - z;
         const d = Math.hypot(dx, dz);
-        if (d >= 2.1 || d < 1e-4 || Math.abs(veh.pos.y - c.y) > 2) continue;
+        const reach = 2.1 + c.dw;
+        if (d >= reach || d < 1e-4 || Math.abs(veh.pos.y - c.y) > 2) continue;
         const at = veh.p ?? veh.pos; // vehicles.js simulates p and presents pos
         const nx = dx / d, nz = dz / d;
         const rel = (c.vx - veh.vel.x) * nx + (c.vz - veh.vel.z) * nz; // closing speed
-        at.x += nx * (2.1 - d); at.z += nz * (2.1 - d);
+        at.x += nx * (reach - d); at.z += nz * (reach - d);
         if (rel > 0) {
           const give = c.type === 1 ? 1.1 : c.type === 2 ? 1 : 0.45;
           veh.vel.x += nx * rel * give; veh.vel.z += nz * rel * give;
@@ -1200,8 +1223,9 @@ export class Traffic {
       t = t > m ? m : t < -m ? -m : t;
       const x = c.x + c.hx * t, z = c.z + c.hz * t;
       const dx = P.pos.x - x, dz = P.pos.z - z, d = Math.hypot(dx, dz);
-      if (d >= 1.45 || d < 1e-4) return;
-      P.pos.x += dx / d * (1.45 - d); P.pos.z += dz / d * (1.45 - d);
+      const reach = 1.45 + c.dw;
+      if (d >= reach || d < 1e-4) return;
+      P.pos.x += dx / d * (reach - d); P.pos.z += dz / d * (reach - d);
       const speed = Math.hypot(c.vx, c.vz);
       if (speed > 5 && this.hitCool <= 0 && c.vx * dx + c.vz * dz > 0) {
         this.hitCool = 2;
@@ -1249,7 +1273,8 @@ export class Traffic {
       const v = list[i];
       if ((v === P.vehicle && P.mode !== 'foot') || v.pos.y < -1.5) continue;
       const s = this.statics[this.nStatic];
-      s.x = v.pos.x; s.y = v.pos.y; s.z = v.pos.z; s.hx = headX(v.yaw); s.hz = headZ(v.yaw); s.v = 0; s.half = 2.3;
+      s.x = v.pos.x; s.y = v.pos.y; s.z = v.pos.z; s.hx = headX(v.yaw); s.hz = headZ(v.yaw); s.v = 0;
+      shape(s, v.kind ?? 0);
       h.add(this.total + this.nStatic++, s.x, s.z);
     }
 
@@ -1303,7 +1328,7 @@ export class Traffic {
     if (kerb) return kerb;
     if (best < 0) return null;
     const c = this.cars[best];
-    const res = { x: c.x, y: c.y, z: c.z, yaw: yawOf(c.hx, c.hz), color: c.color };
+    const res = { x: c.x, y: c.y, z: c.z, yaw: yawOf(c.hx, c.hz), color: c.color, kind: c.kind };
     if (!c.knocked && c.y < 1) this.game.people?.driverOut?.(c.x, c.z, c.hx, c.hz); // nobody gets out onto a ramp or a deck
     this.free(c, best);
     return res;
@@ -1315,9 +1340,9 @@ export class Traffic {
       const c = this.cars[i];
       if (!c.active || (c.x - x) ** 2 + (c.z - z) ** 2 > (r + 8) ** 2) continue;
       const m = c.half - 1.1;
-      for (let k = -m; k <= m + 0.01; k += c.type ? m / 2 : m * 2) fn(c.x + c.hx * k, c.z + c.hz * k, 1.15, c.vx, c.vz, c.y);
+      for (let k = -m; k <= m + 0.01; k += c.type ? m / 2 : m * 2) fn(c.x + c.hx * k, c.z + c.hz * k, 1.15 + c.dw, c.vx, c.vz, c.y);
     }
-    this.parked.near(x, z, r + 3, c => { for (let k = -1.1; k <= 1.2; k += 2.2) fn(c.x + c.hx * k, c.z + c.hz * k, 1.1, 0, 0, c.y); });
+    this.parked.near(x, z, r + 3, c => { const m = c.half - 1.15; for (let k = -1; k <= 1; k += 2) fn(c.x + c.hx * m * k, c.z + c.hz * m * k, 1.1 + c.dw, 0, 0, c.y); });
   }
 }
 
@@ -1338,17 +1363,19 @@ function parkedGeometry() {
 class Parked {
   constructor(traffic) {
     this.traffic = traffic;
-    this.slots = new Map();            // edge id -> [x, z, hx, hz, paint] * n
+    this.slots = new Map();            // edge id -> [x, z, hx, hz, paint, kind] * n
     this.taken = new Set();            // positions the player drove off from
     this.pos = new Float32Array(PARKED * 4);
     this.y = new Float32Array(PARKED); // road height under each parked car
     this.paint = new Int32Array(PARKED);
+    this.kind = new Uint8Array(PARKED);
+    this.nextKind = new Uint8Array(PARKED);
     this.nextPos = new Float32Array(PARKED * 4);
     this.nextPaint = new Int32Array(PARKED);
     this.nextY = new Float32Array(PARKED);
     this.building = false; this.token = 0;
     this.n = 0; this.x = 1e9; this.z = 1e9; this.version = -1;
-    this.car = { x: 0, y: 0, z: 0, hx: 0, hz: 1, half: 2.25, vx: 0, vz: 0, v: 0, type: 2 };
+    this.car = { x: 0, y: 0, z: 0, hx: 0, hz: 1, half: 2.3, dw: 0, kind: 0, vx: 0, vz: 0, v: 0, type: 2 };
     this.mesh = instanced(traffic.game.scene, parkedGeometry(), PARKED, new MeshLambertNodeMaterial({ vertexColors: true }));
     this.colour = new Color();
     this.mesh.setColorAt(0, this.colour);
@@ -1373,7 +1400,7 @@ class Parked {
             const h = hash(x, z);
             if ((h & 7) > 3 || (col && !(Math.abs(col.floor(x, z, 0.6)) < 0.08))) continue; // half the spaces free; on the road only
             const way = e.oneway ? 1 : side;
-            out.push(x, z, tx * way, tz * way, (h >>> 3) % PAINT.length);
+            out.push(x, z, tx * way, tz * way, (h >>> 3) % PAINT.length, kindOf(hash(z, x) / 4294967296, x, z));
           }
         }
         s0 += l;
@@ -1394,7 +1421,7 @@ class Parked {
   }
 
   *_build(px, pz) {
-    const T = this.traffic, token = this.token, pos = this.nextPos, paint = this.nextPaint, high = this.nextY;
+    const T = this.traffic, token = this.token, pos = this.nextPos, paint = this.nextPaint, high = this.nextY, kinds = this.nextKind;
     const cx = Math.floor(px / 128), cz = Math.floor(pz / 128), others = T.game.vehicles?.list ?? [];
     let n = 0, k = 0;
     // nearest cells first, so the limit is spent close by
@@ -1406,7 +1433,7 @@ class Parked {
         const mx = T.graph.edges[e].pts[0], mz = T.graph.edges[e].pts[1];
         if (!ready(T.game, mx, mz)) continue;
         const a = this._edge(e);
-        for (let q = 0; q < a.length && n < PARKED; q += 5) {
+        for (let q = 0; q < a.length && n < PARKED; q += 6) {
           const x = a[q], z = a[q + 1];
           if ((x - px) ** 2 + (z - pz) ** 2 > PARK_R * PARK_R || this.taken.has(nodeKey(x, z))) continue;
           let clash = false;
@@ -1415,19 +1442,21 @@ class Parked {
           for (let v = 0; v < n && !clash; v++) {
             const dx = pos[v * 4] - x, dz = pos[v * 4 + 1] - z;
             if (dx * dx + dz * dz > 30) continue;
-            clash = dx * dx + dz * dz < 11 || (Math.abs(dx * a[q + 2] + dz * a[q + 3]) < 4.7 && Math.abs(dz * a[q + 2] - dx * a[q + 3]) < 1.95);
+            const one = KINDS[a[q + 5]], two = KINDS[kinds[v]];
+            clash = dx * dx + dz * dz < 11 || (Math.abs(dx * a[q + 2] + dz * a[q + 3]) < (one.length + two.length) / 2 + 0.1 && Math.abs(dz * a[q + 2] - dx * a[q + 3]) < (one.width + two.width) / 2 + 0.09);
           }
           if (clash) continue;
           pos[n * 4] = x; pos[n * 4 + 1] = z; pos[n * 4 + 2] = a[q + 2]; pos[n * 4 + 3] = a[q + 3];
           high[n] = 0; // only ground-level spots are taken (see _edge)
-          paint[n++] = PAINT[a[q + 4]];
+          kinds[n] = a[q + 5];
+          paint[n++] = a[q + 5] === TAXI ? TAXI_PAINT : PAINT[a[q + 4]];
         }
       }
     }
     yield;
     this.building = false;
     if (token !== this.token) { this.version = -1; return; } // a car was driven off meanwhile: again
-    this.nextPos = this.pos; this.pos = pos; this.nextPaint = this.paint; this.paint = paint; this.nextY = this.y; this.y = high;
+    this.nextPos = this.pos; this.pos = pos; this.nextPaint = this.paint; this.paint = paint; this.nextY = this.y; this.y = high; this.nextKind = this.kind; this.kind = kinds;
     for (let i = 0; i < n; i++) {
       putMatrix(this.mesh.instanceMatrix.array, i, pos[i * 4], high[i], pos[i * 4 + 1], pos[i * 4 + 2] * FORWARD, pos[i * 4 + 3] * FORWARD);
       this.mesh.setColorAt(i, this.colour.setHex(paint[i]));
@@ -1445,6 +1474,7 @@ class Parked {
       const dx = p[i * 4] - x, dz = p[i * 4 + 1] - z;
       if (dx * dx + dz * dz > r * r) continue;
       c.x = p[i * 4]; c.y = this.y[i]; c.z = p[i * 4 + 1]; c.hx = p[i * 4 + 2]; c.hz = p[i * 4 + 3]; c.vx = c.vz = 0;
+      shape(c, this.kind[i]);
       fn(c);
     }
   }
@@ -1457,7 +1487,7 @@ class Parked {
     }
     if (best < 0) return null;
     const px = this.pos[best * 4], pz = this.pos[best * 4 + 1];
-    const res = { x: px, y: this.y[best], z: pz, yaw: yawOf(this.pos[best * 4 + 2], this.pos[best * 4 + 3]), color: this.paint[best] };
+    const res = { x: px, y: this.y[best], z: pz, yaw: yawOf(this.pos[best * 4 + 2], this.pos[best * 4 + 3]), color: this.paint[best], kind: this.kind[best] };
     this.taken.add(nodeKey(px, pz));
     this.version = -1;
     this.token++;
