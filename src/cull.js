@@ -59,7 +59,7 @@ class Culled {
     this.spheres = new Float32Array(capacity * 4);
     this.index = new Int32Array(capacity);
     this.live = 0;
-    this.seen = -1;
+    this.seen = [-1, -1, -1, -1]; // the source's versions and count as last read
   }
 
   // where each instance is, once for every change of the source; a slot hidden by a zero scale is left out
@@ -85,11 +85,12 @@ class Culled {
 
   update(viewPlanes, castPlanes) {
     const src = this.src;
-    let stamp = src.instanceMatrix.version + src.count * 1e7 + (src.instanceColor?.version ?? 0) * 1e12;
-    for (const [a] of this.view.own) stamp += a.version * 1e3;
-    const changed = stamp !== this.seen;
+    const colour = src.instanceColor ? src.instanceColor.version : 0, own = this.view.own, seen = this.seen;
+    let others = 0;
+    for (let i = 0; i < own.length; i++) others += own[i][0].version;
+    const changed = src.instanceMatrix.version !== seen[0] || src.count !== seen[1] || colour !== seen[2] || others !== seen[3];
     if (changed) {
-      this.seen = stamp;
+      seen[0] = src.instanceMatrix.version; seen[1] = src.count; seen[2] = colour; seen[3] = others;
       this.measure();
     }
     this.fill(this.view, viewPlanes, changed);
