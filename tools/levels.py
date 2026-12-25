@@ -734,6 +734,79 @@ def write(res, city, which):
     return sizes
 
 
+def far_heights(res, city):
+    """far.json: the raised major roads' heights. Old readers see the same roads with a few more points on them; the
+    heights are in the meta, {"unit": 4, "ry": [[road index, [y per point, 0.1 m]], ...]}, for raised lines only."""
+    path = f"{city}/far.json"
+    s, meta = read_words(path)
+    u, U = s.view("<u2"), meta["unit"]
+    i = 0
+    def skip(): nonlocal i; i += 2 * int(u[i]) + 1
+    for _ in range(2):   # land, parks
+        polygons = int(u[i]); i += 1
+        for _ in range(polygons):
+            rings = int(u[i]); i += 1
+            for _ in range(rings): skip()
+    start = i
+    count = int(u[i]); i += 1
+    roads = []
+    for _ in range(count):
+        cls, n = int(u[i]), int(u[i + 1]); i += 2
+        roads.append((cls, np.cumsum(s[i:i + 2 * n].reshape(n, 2).astype(np.int64), axis=0))); i += 2 * n
+    end = i
+    y, edges = res["y"], res["edges"]
+    main = [e for e in edges if e.cls <= 3 and max(y.get(k, 0.0) for k in e.idx) > 0.3]
+    lines = np.array([LineString(e.pts) for e in main], dtype=object)
+    tree = STRtree(lines)
+    out, ry = Writer(1), []
+    out.put(count)
+    for index, (cls, q) in enumerate(roads):
+        pts = q * float(U)
+        length = np.hypot(*np.diff(pts, axis=0).T)
+        cum = np.concatenate(([0], np.cumsum(length)))
+        heights, at = [], np.unique(np.concatenate([cum, np.arange(0, cum[-1], 24.0)]))
+        k = np.searchsorted(cum, at, "right").clip(1, len(pts) - 1) - 1
+        d = (pts[k + 1] - pts[k]) / np.maximum(1e-9, length[k])[:, None]
+        p = pts[k] + d * (at - cum[k])[:, None]
+        h = np.zeros(len(at))
+        a, b = tree.query(shapely.points(p), predicate="dwithin", distance=7.0)
+        best = {}
+        for n, j in zip(a.tolist(), b.tolist()):
+            e = main[j]
+            if e.cls != cls: continue
+            point = shapely.points(p[n])
+            f = shapely.line_locate_point(lines[j], point)
+            m = max(0, min(len(e.pts) - 2, int(np.searchsorted(e.cum, f, "right")) - 1))
+            t = e.pts[m + 1] - e.pts[m]
+            if abs(float(t @ d[n])) < 0.85 * math.hypot(*t): continue
+            far = shapely.distance(point, lines[j])
+            if n not in best or far < best[n]:
+                best[n] = far; h[n] = np.interp(f, e.s, [y.get(v, 0.0) for v in e.idx])
+        if h.max() > 0.5:
+            keep = set(np.searchsorted(at, cum).tolist())   # the old points, and where the profile bends
+            todo = [(0, len(at) - 1)]
+            while todo:
+                lo, hi = todo.pop()
+                if hi - lo < 2: continue
+                off = np.abs(h[lo + 1:hi] - np.interp(at[lo + 1:hi], [at[lo], at[hi]], [h[lo], h[hi]]))
+                m = int(off.argmax())
+                if off[m] > 0.6: keep.add(lo + 1 + m); todo += [(lo, lo + 1 + m), (lo + 1 + m, hi)]
+            path_, ys = [], []
+            for n in sorted(keep):
+                c = (int(round(p[n, 0] / U)), int(round(p[n, 1] / U)))
+                if path_ and c == path_[-1]: continue
+                path_.append(c); ys.append(int(round(h[n] * 10)))
+            if len(path_) < 2: path_, ys = [tuple(int(v) for v in c) for c in q], [0] * len(q)
+            else: ry.append([index, ys])
+        else:
+            path_ = [(int(a_), int(b_)) for a_, b_ in q]
+        out.put(cls); out.path(path_)
+    words = np.concatenate([u[:start], (np.array(out.out, np.int64) & 0xFFFF).astype("<u2"), u[end:]])
+    before = os.path.getsize(path)
+    save(path, words.tobytes(), dict(meta, ry=ry))
+    print(f"far.json: {len(ry)} of {count} major road lines raised, {before} -> {os.path.getsize(path)} bytes", flush=True)
+
+
 def report(res):
     y, edges = res["y"], res["edges"]
     slopes, top = [], 0
@@ -775,5 +848,6 @@ def main():
     if rep: json.dump(dict(r, list=[(round(x, 1), round(z, 1), w) for x, z, w in res["unresolved"]]), open(rep, "w"))
     if which:
         for k, v in write(res, city, which).items(): print(k, "file bytes", v[0], "->", v[1], "section", v[2])
+        if which == "all": far_heights(res, city)
 
 if __name__ == "__main__": main()
