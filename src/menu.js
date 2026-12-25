@@ -13,6 +13,8 @@ const CONTROLS = [
   ['Gamepad', 'Left stick move, right stick look, triggers throttle, A jump, B slide, X dash, Y enter, Start pause'],
 ];
 const AUTOSAVE = 60; // seconds of play
+// the City of Chicago's terms ask for exactly this text
+const CITY_TERMS = 'This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this site is subject to change at any time. It is understood that the data provided at this site is being used at one\'s own risk.';
 
 const el = (tag, props, ...children) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -193,7 +195,7 @@ export class Menu {
 
   _items() {
     // the graphics tip is hidden on most pages, and a hidden button cannot take the focus
-    return [...this.overlay.querySelectorAll('button:not([disabled]), input')].filter((e) => e.getClientRects().length);
+    return [...this.overlay.querySelectorAll('button:not([disabled]), input, a[href]')].filter((e) => e.getClientRects().length);
   }
 
   _button(label, fn, props) {
@@ -221,6 +223,7 @@ export class Menu {
       this._button('Load Game', this._go('load'), { id: 'menu-load', disabled: !any }),
       this._button('Options', this._go('options'), { id: 'menu-options' }),
       this._button('Controls', this._go('controls'), { id: 'menu-controls' }),
+      this._button('Credits', this._go('credits'), { id: 'menu-credits' }),
       this._button('Exit', () => this.exit(), { id: 'menu-exit' }),
     ];
   }
@@ -235,6 +238,7 @@ export class Menu {
       this._button('Load Game', this._go('load'), { id: 'menu-load', disabled: !this.store.any() }),
       this._button('Options', this._go('options'), { id: 'menu-options' }),
       this._button('Controls', this._go('controls'), { id: 'menu-controls' }),
+      this._button('Credits', this._go('credits'), { id: 'menu-credits' }),
       this._button('Quit to Main Menu', () => this.quitToMenu(), { id: 'menu-quit' }),
     ];
   }
@@ -312,6 +316,20 @@ export class Menu {
     const list = el('dl', {});
     for (const [name, keys] of CONTROLS) list.append(el('dt', {}, name), el('dd', {}, keys));
     return [list, this._backButton()];
+  }
+
+  _credits() {
+    this.title.textContent = 'Credits';
+    // a new tab, so that the game stays as it is
+    const link = (text, href) => el('a', { href, target: '_blank', rel: 'noopener', textContent: text });
+    return [
+      el('p', {}, 'Map data: \u00a9 ', link('OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright'), ' (ODbL), ', link('Overture Maps Foundation', 'https://overturemaps.org'), '.'),
+      el('p', {}, 'Places: Overture Maps (CDLA Permissive 2.0), \u00a9 Foursquare Labs, Inc. (Apache 2.0), AllThePlaces. ', link('Licences', 'city/PLACES-LICENSE.txt')),
+      el('p', {}, 'City of Chicago data (curbs, sidewalks, building footprints):'),
+      el('p', {}, CITY_TERMS),
+      el('p', {}, 'Not affiliated with or endorsed by the CTA, the City of Chicago or any of the businesses shown.'),
+      this._backButton(),
+    ];
   }
 
   _confirm({ message, yes, fn }) {

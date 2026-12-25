@@ -259,5 +259,19 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   check('sixty moves of nothing are', !input.heldRaw && !input.rawMouse && calls === 1);
   performance.now = now;
 }
+// ---------------------------------------------------------------- the credits page
+{
+  const { Menu } = await import('../src/menu.js');
+  const node = (tag) => ({ tag, kids: [], append(...k) { this.kids.push(...k); }, addEventListener() {} });
+  document.createElement = node;
+  const menu = Object.assign(Object.create(Menu.prototype), { title: {}, game: {}, store: { newest: () => null, any: () => false }, _go: (name) => name });
+  const ids = (list) => list.filter(Boolean).map((b) => b.id);
+  check('Credits is in the start and pause menus', ids(menu._start()).includes('menu-credits') && ids(menu._pause()).includes('menu-credits'));
+  const links = [], words = (e) => typeof e === 'string' ? e : (e.tag === 'a' && links.push(e), e.textContent ?? e.kids.map(words).join(''));
+  const page = menu._credits(), all = page.map(words).join('\n');
+  check('it names the map and places sources', /OpenStreetMap contributors \(ODbL\), Overture Maps Foundation/.test(all) && /Foursquare Labs/.test(all) && /Not affiliated with or endorsed by the CTA/.test(all));
+  check('with the City of Chicago terms', all.includes('This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org,') && all.includes("being used at one's own risk."));
+  check('links open in a new tab, the places licences among them', links.length === 3 && links.every((a) => a.target === '_blank') && links.some((a) => a.href === 'city/PLACES-LICENSE.txt'));
+}
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);
