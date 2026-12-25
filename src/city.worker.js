@@ -658,9 +658,17 @@ function walls(m, col, b, style) {
   }
 }
 
+// only a footprint that is its box, all four corners and sides, gets the box's roof, eaves and all
+export function boxy(ring, f) {
+  if (f.fill < 0.97) return false;
+  for (const a of [-f.hl, 0, f.hl]) {
+    for (const s of [-f.hw, 0, f.hw]) if ((a || s) && ringDistance(ring, f.cx + f.ux * a - f.uz * s, f.cz + f.uz * a + f.ux * s) > 0.2) return false;
+  }
+  return true;
+}
 const SHINGLES = [[78, 72, 70], [106, 74, 58], [122, 66, 54], [72, 82, 76], [92, 88, 86]];
 // pitched roof over the oriented box; hip = share of the half length the ridge is pulled in at each end
-function pitched(m, col, b, f, hip, rise, shingle) {
+export function pitched(m, col, b, f, hip, rise, shingle) {
   const { ux, uz } = f, vx = -uz, vz = ux, eave = 0.25, y = b.hi;
   const at = (a, s, h) => [f.cx + ux * a + vx * s, h, f.cz + uz * a + vz * s];
   const L = f.hl + eave, W = f.hw + eave, R = L - hip * (f.hw + eave);
@@ -682,30 +690,73 @@ function pitched(m, col, b, f, hip, rise, shingle) {
   }
 }
 
-// The same roof for a footprint that is not its box: from each wall up to the ridge, so it ends where the walls do (the
-// box's roof hung over the notches with nothing under it, its gable ends in the air).
-function pitchedOver(m, col, b, f, hip, rise, shingle) {
+// The same roof over a footprint that is not its box: the lower of the box's slopes (two for a gable, four for a hip),
+// cut out along the walls. It covers the footprint exactly once, has no face that can be seen from behind, and each
+// wall runs up to meet it. False, and nothing drawn, for an outline that cannot be cut so (it crosses itself).
+export function pitchedOver(m, col, b, f, hip, rise, shingle) {
   const { ux, uz } = f, { ring, hi } = b, n = ring.length / 2;
-  const R = Math.max(0, f.hl - hip * f.hw), [r, g, bl] = shingle;
-  // the point of the ridge a corner of the wall runs up to
-  const top = (x, z) => {
-    const a = Math.max(-R, Math.min(R, (x - f.cx) * ux + (z - f.cz) * uz));
-    return [f.cx + ux * a, hi + rise, f.cz + uz * a];
-  };
+  // corners in the box's frame: a along the ridge, s across it
+  const corners = [];
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n, ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
-    const len = Math.hypot(bx - ax, bz - az);
-    if (len < 0.05) continue;
-    const p = [ax, hi, az], q = [bx, hi, bz], s = top(ax, az), t = top(bx, bz);
-    // a wall across the ridge is a gable: upright, and in the wall's own material
-    const gable = !hip && Math.abs((bx - ax) * ux + (bz - az) * uz) < 0.2 * len;
-    // seen from a point behind the wall and well below: out and up is the front
-    const inside = [(ax + bx) / 2 - (bz - az) / len, hi - (gable ? 0 : 30), (az + bz) / 2 + (bx - ax) / len];
-    const c = gable ? [b.r, b.g, b.b] : [r, g, bl], st = gable ? S.plain : S.roof;
-    const one = Math.hypot(t[0] - s[0], t[2] - s[2]) < 0.05;
-    face(m, p, q, t, inside, ...c, st, col);
-    if (!one) face(m, p, t, s, inside, ...c, st, col);
+    const x = ring[i * 2] - f.cx, z = ring[i * 2 + 1] - f.cz;
+    corners.push([x * ux + z * uz, -x * uz + z * ux]);
   }
+  // each slope as its height over the eave: c + ka * a + ks * s
+  const k = rise / f.hw, planes = [[rise, 0, k], [rise, 0, -k]];
+  if (hip > 0) { const e = k / hip; planes.push([e * f.hl, e, 0], [e * f.hl, -e, 0]); }
+  const height = (p, c) => c[0] + c[1] * p[0] + c[2] * p[1];
+  const roof = (p) => Math.max(0, Math.min(...planes.map((c) => height(p, c))));
+  const world = (p, h) => [f.cx + ux * p[0] - uz * p[1], hi + h, f.cz + uz * p[0] + ux * p[1]];
+  const [r, g, bl] = shingle, below = [f.cx, hi - 1000, f.cz];
+  // the part of the footprint on which one slope is the lowest
+  const tris = [];
+  let covered = 0;
+  for (const mine of planes) {
+    let part = corners;
+    for (const other of planes) {
+      if (other === mine || !part.length) continue;
+      const d = [mine[0] - other[0], mine[1] - other[1], mine[2] - other[2]], next = [];
+      for (let i = 0; i < part.length; i++) {
+        const p = part[i], q = part[(i + 1) % part.length], u = height(p, d), v = height(q, d);
+        if (u <= 0) next.push(p);
+        if ((u < 0 && v > 0) || (u > 0 && v < 0)) next.push([p[0] + (q[0] - p[0]) * u / (u - v), p[1] + (q[1] - p[1]) * u / (u - v)]);
+      }
+      part = next;
+    }
+    if (part.length < 3) continue;
+    const ix = earcut(part.flat(), null, 2);
+    for (let i = 0; i < ix.length; i += 3) {
+      const [p, q, t] = [part[ix[i]], part[ix[i + 1]], part[ix[i + 2]]];
+      const twice = Math.abs((q[0] - p[0]) * (t[1] - p[1]) - (t[0] - p[0]) * (q[1] - p[1]));
+      covered += twice / 2;
+      if (twice >= 0.02) tris.push(world(p, height(p, mine)), world(q, height(q, mine)), world(t, height(t, mine)));
+    }
+  }
+  if (Math.abs(covered - f.area) > 0.3 + 0.005 * f.area) return false;
+  for (const [x, , z] of tris) if (!inRing(ring, x, z) && ringDistance(ring, x, z) > 0.1) return false;
+  for (let i = 0; i < tris.length; i += 3) face(m, tris[i], tris[i + 1], tris[i + 2], below, r, g, bl, S.roof, col);
+  // the walls above the eave, in the wall's own material
+  for (let i = 0; i < n; i++) {
+    const p = corners[i], q = corners[(i + 1) % n], j = (i + 1) % n;
+    const dx = ring[j * 2] - ring[i * 2], dz = ring[j * 2 + 1] - ring[i * 2 + 1], len = Math.hypot(dx, dz);
+    if (len < 0.05) continue;
+    // where the lowest slope changes along this wall
+    const cuts = [0, 1];
+    for (let a = 0; a < planes.length; a++) for (let c = a + 1; c < planes.length; c++) {
+      const d = [planes[a][0] - planes[c][0], planes[a][1] - planes[c][1], planes[a][2] - planes[c][2]], u = height(p, d), v = height(q, d);
+      if ((u < 0 && v > 0) || (u > 0 && v < 0)) cuts.push(u / (u - v));
+    }
+    cuts.sort((a, c) => a - c);
+    const inside = [ring[i * 2] + dx / 2 - dz / len, hi, ring[i * 2 + 1] + dz / 2 + dx / len];
+    for (let c = 0; c + 1 < cuts.length; c++) {
+      const [s, t] = [cuts[c], cuts[c + 1]].map((v) => [p[0] + (q[0] - p[0]) * v, p[1] + (q[1] - p[1]) * v]);
+      const hs = roof(s), ht = roof(t);
+      if (Math.hypot(t[0] - s[0], t[1] - s[1]) < 0.02) continue;
+      if (hs > 0.02) face(m, world(s, 0), world(s, hs), world(t, ht), inside, b.r, b.g, b.b, S.plain, col);
+      if (ht > 0.02) face(m, world(s, 0), world(t, ht), world(t, 0), inside, b.r, b.g, b.b, S.plain, col);
+    }
+  }
+  return true;
 }
 
 // limestone cornice along every wall that faces the street (nx, nz): mitred where two of them meet, and
@@ -756,6 +807,12 @@ function cornice(m, b, nx, nz, around) {
 }
 
 function house(m, col, b, rnd, simple, city, poles, t) {
+  // a few outlines run the other way round, which would turn their walls inwards
+  if (ringArea(b.ring) < 0) {
+    for (let i = 0, j = b.ring.length - 2; i < j; i += 2, j -= 2) {
+      for (const k of [0, 1]) { const v = b.ring[i + k]; b.ring[i + k] = b.ring[j + k]; b.ring[j + k] = v; }
+    }
+  }
   const f = footprint(b.ring), h = b.hi - b.lo;
   // the map's roof: apex > 0 gable, < 0 hip, 0 flat; hi is the eave and |apex| the rise
   const pitch = Math.abs(b.apex) > 0.05, hip = b.apex < 0, rise = Math.abs(b.apex);
@@ -763,17 +820,9 @@ function house(m, col, b, rnd, simple, city, poles, t) {
   if (garage && simple) return;
   walls(m, col, b, garage ? S.plain : S.house);
   const shingle = SHINGLES[(rnd() * SHINGLES.length) | 0];
-  if (pitch && f.fill > 0.93) pitched(m, col, b, f, hip ? 0.8 : 0, rise, shingle);
-  else if (pitch && f.fill > 0.6) pitchedOver(m, col, b, f, hip ? 0.8 : 0, rise, shingle);
-  else if (pitch) {
-    // too irregular for a ridge: rise to a point from the footprint itself
-    const n = b.ring.length / 2;
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      face(m, [b.ring[i * 2], b.hi, b.ring[i * 2 + 1]], [b.ring[j * 2], b.hi, b.ring[j * 2 + 1]], [f.cx, b.hi + rise, f.cz],
-        [f.cx, b.hi - 4, f.cz], shingle[0], shingle[1], shingle[2], S.roof, col);
-    }
-  } else m.flat(b.ring, null, roofY(b), 1, 92 + rnd() * 30, 88 + rnd() * 30, 86 + rnd() * 28, S.roof, col);
+  const steep = 1.4 * f.hw * (hip ? 0.8 : 1); // no slope over 55 degrees
+  if (pitch && boxy(b.ring, f)) pitched(m, col, b, f, hip ? 0.8 : 0, Math.min(rise, steep), shingle);
+  else if (!pitch || !pitchedOver(m, col, b, f, hip ? 0.8 : 0, Math.min(rise, steep), shingle)) m.flat(b.ring, null, roofY(b), 1, 92 + rnd() * 30, 88 + rnd() * 30, 86 + rnd() * 28, S.roof, col);
   if (simple || b.lo > 0.5) return;
   const around = surroundings(t, city);
   // true if the strip out to `reach` from the wall point (x, z) towards (dx, dz), `half` wide, is free
