@@ -8,6 +8,7 @@ import { openSource, tileJob, regionsFor, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { Player } from '../src/player.js';
 import { STATIONS } from '../src/cta.js';
+import { addStations } from '../src/stations.js';
 import { Train, DOOR_V, HALF_W, HALF_L, FLOOR, LEN, intoPlatform, BENCHES, BENCH_U, POLES, SEATS, STAND, CAB_V, GANG_U, CARS_PER } from '../src/train.js';
 
 let failed = 0;
@@ -114,6 +115,61 @@ if (part !== 'rides') {
   check(lost.length === 0, 'every platform reachable on foot from the street', `${stations} stations, ${platforms} platforms, ${lost.length} problems`);
   for (const b of lost.slice(0, 60)) console.log('     ', b);
   if (boxed.length) console.log(`     flights whose foot is boxed in by neighbouring buildings (another one serves): ${boxed.join('; ')}`);
+
+  // ---- no station geometry hangs in the air: each connected piece of what stations.js draws reaches the ground or
+  // something solid of the map
+  const floating = [];
+  let pieces = 0;
+  const scene = new THREE.Scene();
+  addStations(scene);
+  scene.updateMatrixWorld(true);
+  const meshes = [];
+  scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
+  for (const mesh of meshes) {
+    // the triangles sampled into half-metre cells; cells that touch belong to one piece
+    const cells = new Map(), p = mesh.geometry.attributes.position, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), q = new THREE.Vector3();
+    const key = (x, y, z) => ((x + 80000) * 160000 + (z + 80000)) * 256 + y + 64;
+    for (let i = 0; i < p.count; i += 3) {
+      a.fromBufferAttribute(p, i).applyMatrix4(mesh.matrixWorld);
+      b.fromBufferAttribute(p, i + 1).applyMatrix4(mesh.matrixWorld);
+      c.fromBufferAttribute(p, i + 2).applyMatrix4(mesh.matrixWorld);
+      const n = Math.max(1, Math.ceil(Math.max(a.distanceTo(b), a.distanceTo(c), b.distanceTo(c)) / 0.4));
+      for (let j = 0; j <= n; j++) for (let k = 0; j + k <= n; k++) {
+        q.copy(a).multiplyScalar(1 - (j + k) / n).addScaledVector(b, j / n).addScaledVector(c, k / n);
+        const x = Math.floor(q.x * 2), y = Math.floor(q.y * 2), z = Math.floor(q.z * 2);
+        cells.set(key(x, y, z), [x, y, z]);
+      }
+    }
+    for (const [first, start] of cells) {
+      const piece = [start];
+      cells.delete(first);
+      for (let head = 0; head < piece.length; head++) {
+        const [x, y, z] = piece[head];
+        for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+          const n = key(x + i, y + j, z + k), cell = cells.get(n);
+          if (cell) { piece.push(cell); cells.delete(n); }
+        }
+      }
+      pieces++;
+      let held = false;
+      for (let i = 0; i < piece.length && !held; i++) {
+        const x = piece[i][0] / 2 + 0.25, y = piece[i][1] / 2 + 0.25, z = piece[i][2] / 2 + 0.25;
+        if (y < 0.8) { held = true; break; }
+        for (const dx of [-140, 0, 140]) for (const dz of [-140, 0, 140]) await load(x + dx, z + dz);   // long slabs belong to the tile of their middle
+        const under = map.floor(x, z, y + 0.6);
+        // (push, not a ray, to the sides: the camera's ray passes through posts)
+        held = under >= y - 1 || map.push({ x, z }, 0.8, y - 0.25, y + 0.25) || map.ray(x, y, z, 0, 1, 0, 1) < 1;
+      }
+      if (!held) {
+        const [x, y, z] = piece[0];
+        const near = STATIONS.reduce((m, s) => (Math.hypot(s.x - x / 2, s.z - z / 2) < Math.hypot(m.x - x / 2, m.z - z / 2) ? s : m));
+        const ext = [0, 1, 2].map((d) => `${Math.min(...piece.map((v) => v[d])) / 2}..${(Math.max(...piece.map((v) => v[d])) + 1) / 2}`);
+        floating.push(`${near.name} (${near.lines}) at ${(x / 2).toFixed(1)},${(y / 2).toFixed(1)},${(z / 2).toFixed(1)}: ${piece.length} cells, ${ext.join(" ")}`);
+      }
+    }
+  }
+  check(floating.length === 0, 'no station geometry floats', `${pieces} connected pieces, ${floating.length} held by nothing`);
+  for (const b of floating.slice(0, +(process.env.FLOATS ?? 40))) console.log('     ', b);
 }
 
 // ---------------------------------------------------------------- overlaps and stalls

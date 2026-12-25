@@ -1,5 +1,6 @@
 """Download the map layers used by build_map.py from Overture Maps (public S3, no key) for the whole city.
 Usage: python tools/fetch.py <data_dir> [layer ...]      needs: pyarrow
+The City of Chicago's curbs, sidewalks and footprints follow (tools/survey.py); "survey" asks for those alone.
 Each layer is streamed to <data_dir>/d_<layer>.parquet; layers already there are skipped, so it can be re-run."""
 import os, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -50,7 +51,11 @@ def main():
         os.replace(final + ".part", final)
         print(name, n, flush=True)
 
-    with ThreadPoolExecutor(3) as ex: list(ex.map(get, sys.argv[2:] or LAYERS))
+    want = sys.argv[2:] or [*LAYERS, "survey"]
+    with ThreadPoolExecutor(3) as ex: list(ex.map(get, [n for n in want if n != "survey"]))
+    if "survey" in want:
+        import survey
+        survey.fetch(out)
 
 
 if __name__ == "__main__": main()

@@ -43,7 +43,33 @@ function grid(buildings) {
   return (x, z) => g.get(`${Math.floor(x / 32)},${Math.floor(z / 32)}`) || [];
 }
 
-export function auditTile(t, out, extras, stats) {
+// The lines cars drive along: a quarter of the width either side of a two-way street, the middle of a one-way one.
+export function laneSegments(edges) {
+  const out = [];
+  for (const e of edges) {
+    // half a metre short of each end: a road that stops at a wall (a garage door) does not cross it
+    const p = Array.from(e.pts), n = p.length;
+    for (const [i, j] of [[0, 2], [n - 2, n - 4]]) {
+      const dx = p[j] - p[i], dz = p[j + 1] - p[i + 1], l = Math.hypot(dx, dz);
+      if (l > 0.5) { p[i] += dx / l * 0.5; p[i + 1] += dz / l * 0.5; }
+    }
+    for (const off of e.oneway ? [0] : [-e.w / 4, e.w / 4]) {
+      for (let i = 0; i + 3 < p.length; i += 2) {
+        const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l = Math.hypot(dx, dz);
+        if (!l) continue;
+        const ox = -dz / l * off, oz = dx / l * off;
+        out.push([p[i] + ox, p[i + 1] + oz, p[i + 2] + ox, p[i + 3] + oz]);
+      }
+    }
+  }
+  return out;
+}
+const crosses = (ax, az, bx, bz, [cx, cz, dx, dz]) => {
+  const side = (px, pz, qx, qz, rx, rz) => Math.sign((qx - px) * (rz - pz) - (qz - pz) * (rx - px));
+  return side(ax, az, bx, bz, cx, cz) * side(ax, az, bx, bz, dx, dz) < 0 && side(cx, cz, dx, dz, ax, az) * side(cx, cz, dx, dz, bx, bz) < 0;
+};
+
+export function auditTile(t, out, extras, stats, lanes = []) {
   const hit = (name, size = 1, x = 0, z = 0) => {
     stats.count[name] = (stats.count[name] || 0) + 1;
     const w = stats.worst[name] ||= [];
@@ -205,6 +231,28 @@ export function auditTile(t, out, extras, stats) {
 
   // ---- map data
   total('n buildings', t.buildings.length);
+  // lane pieces by 32 m cell
+  const laneCells = new Map();
+  for (const s of lanes) {
+    for (let cz = Math.floor(Math.min(s[1], s[3]) / 32); cz <= Math.floor(Math.max(s[1], s[3]) / 32); cz++) {
+      for (let cx = Math.floor(Math.min(s[0], s[2]) / 32); cx <= Math.floor(Math.max(s[0], s[2]) / 32); cx++) {
+        const k = `${cx},${cz}`;
+        if (!laneCells.has(k)) laneCells.set(k, []);
+        laneCells.get(k).push(s);
+      }
+    }
+  }
+  const wallAcrossLane = (b) => {
+    const r = b.ring;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      for (let cz = Math.floor(Math.min(r[i + 1], r[j + 1]) / 32); cz <= Math.floor(Math.max(r[i + 1], r[j + 1]) / 32); cz++) {
+        for (let cx = Math.floor(Math.min(r[i], r[j]) / 32); cx <= Math.floor(Math.max(r[i], r[j]) / 32); cx++) {
+          if ((laneCells.get(`${cx},${cz}`) || []).some((s) => crosses(r[j], r[j + 1], r[i], r[i + 1], s))) return [(r[i] + r[j]) / 2, (r[i + 1] + r[j + 1]) / 2];
+        }
+      }
+    }
+    return null;
+  };
   const layers = t.layers;
   for (const b of t.buildings) {
     if (!solid(b) || b.ring.length < 6) continue;
@@ -216,9 +264,11 @@ export function auditTile(t, out, extras, stats) {
     const inside = pts.filter(([x, z]) => inRing(b.ring, x, z));
     const area = (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]);
     const inRoad = inside.filter(([x, z]) => onRoad(x, z)).length;
+    const wall = wallAcrossLane(b);
+    if (wall) hit('MAP building wall across a lane', area, ...wall);
     if (inRoad > inside.length * 0.4) hit('MAP building standing in road', area, cx, cz);
     else if (inRoad) hit('MAP building edge over road', area, cx, cz);
-    if (inside.length && cx >= t.x0 && cx < t.x1 && cz >= t.z0 && cz < t.z1 && !inside.some(([x, z]) => layers.some((l) => inPolys(l, x, z)))) hit('MAP building in water', area, cx, cz);
+    if (inside.length && cx >= t.x0 && cx < t.x1 && cz >= t.z0 && cz < t.z1 && !inside.some(([x, z]) => layers.some((l) => inPolys(l, x, z)) || inPolys((t.lots || []).map((l) => l[1]), x, z))) hit('MAP building in water', area, cx, cz);
     for (const o of near(cx, cz)) {
       if (o === b || !solid(o) || !inRing(b.ring, cx, cz) || !inRing(o.ring, cx, cz)) continue;
       if (Math.min(b.hi, o.hi) - Math.max(b.lo, o.lo) < 0.3) continue;

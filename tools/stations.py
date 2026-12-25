@@ -14,19 +14,19 @@ WOOD, DECK, PALE = 0x87776A, 0x8F8A80, 0xB8B4AC
 # po: canopy posts stand this far in from the outer edge (default: platform centre)
 def S(length, cover, posts, rail, floor, at, w=3.2, po=None): return dict(len=length, cover=cover, posts=posts, rail=rail, floor=floor, at=at, w=w, po=po)
 SPEC = {
-    "Sedgwick":                  S(130, .50, 0x4A342C, 0x9AA2A6, WOOD, ["N Sedgwick St"]),
-    "Chicago":                   S(140, .42, 0x5A3A2E, 0x8C9498, WOOD, ["W Chicago Ave"]),
-    "Merchandise Mart":          S(145, .80, 0xD8D4C2, 0xE4E6E6, WOOD, ["W Kinzie St"], po=.45),
-    "Clinton":                   S(133, .85, 0xC4C9CC, 0x5C9C9A, WOOD, ["N Clinton St"], po=.45),
+    "Sedgwick":                  S(130, .50, 0x4A342C, 0x9AA2A6, WOOD, ["N Sedgwick St"], 3.6),
+    "Chicago":                   S(140, .42, 0x5A3A2E, 0x8C9498, WOOD, ["W Chicago Ave"], 3.0),
+    "Merchandise Mart":          S(147, .80, 0xD8D4C2, 0xE4E6E6, WOOD, ["W Kinzie St"], 3.6, po=.45),
+    "Clinton":                   S(133, .85, 0xC4C9CC, 0x5C9C9A, WOOD, ["N Clinton St"], 3.4, po=.45),
     "Clark/Lake":                S(137, .95, 0x55708C, 0xE2E4E2, WOOD, ["N Clark St", "N LaSalle St"], 3.6, po=.5),
     "State/Lake":                S(120, .40, 0xC9A868, 0xE4E2DA, WOOD, ["N State St"]),
     "Washington/Wabash":         S(130, .92, 0xECEEEE, 0xC9D2D4, PALE, ["E Washington St", "E Madison St"], 3.8, po=.55),
-    "Adams/Wabash":              S(140, .85, 0xE4E4DC, 0xE8E8E0, WOOD, ["E Adams St"]),
-    "Harold Washington Library": S(132, .75, 0x2F6150, 0x7A3A2C, DECK, ["S State St", "S Dearborn St"], po=.9),
-    "LaSalle/Van Buren":         S(128, .50, 0xD8D8D0, 0xF0EEE6, WOOD, ["S LaSalle St"]),
-    "Quincy":                    S(128, .62, 0x6E3028, 0x6E3028, WOOD, ["W Quincy St", "S Wells St"]),
-    "Washington/Wells":          S(138, .72, 0xD8DCDC, 0xD4D8DA, WOOD, ["W Washington St", "W Madison St"], po=.15),
-    "Roosevelt":                 S(135, .90, 0x5E9C82, 0xA8B4B0, DECK, ["E Roosevelt Rd"]),
+    "Adams/Wabash":              S(140, .85, 0xE4E4DC, 0xE8E8E0, WOOD, ["E Adams St"], 3.6),
+    "Harold Washington Library": S(138, .75, 0x2F6150, 0x7A3A2C, DECK, ["S State St", "S Dearborn St"], 3.4, po=.9),
+    "LaSalle/Van Buren":         S(126, .50, 0xD8D8D0, 0xF0EEE6, WOOD, ["S LaSalle St"], 3.0),
+    "Quincy":                    S(129, .62, 0x6E3028, 0x6E3028, WOOD, ["W Quincy St", "S Wells St"], 3.4),
+    "Washington/Wells":          S(138, .72, 0xD8DCDC, 0xD4D8DA, WOOD, ["W Washington St", "W Madison St"], 3.6, po=.15),
+    "Roosevelt":                 S(150, .90, 0x5E9C82, 0xA8B4B0, DECK, ["E Roosevelt Rd"]),
 }
 BRICK, MAROON = 0x96503A, 0x7A362C
 # houses: (where along the platform pair, level, length, depth, y0, y1, colour, wall style, kind)
@@ -307,7 +307,8 @@ def build(plats, stations, track, walk, grass, footprints, streets):
                     o = p.half(a) - .16 if p.island else IN + p.w / 2 if p.spec["po"] is None else IN + p.w - p.spec["po"]
                     if not any(h.distance(Point(p.at(a, o))) < .5 for h in p.holes):
                         top = 11.2 if p.name != "Roosevelt" else 11.0
-                        box_(FLOOR, top, p.spec["posts"], p.strip(a - .12, a + .12, o - .12, o + .12))
+                        round_ = p.name == "Roosevelt"   # its columns are round
+                        box_(FLOOR, top, p.spec["posts"], Point(p.at(a, o)).buffer(.14, quad_segs=2) if round_ else p.strip(a - .12, a + .12, o - .12, o + .12))
                 a += 9 if not p.island else 12
 
         # benches and windbreaks along the back of the platform, where nothing else stands

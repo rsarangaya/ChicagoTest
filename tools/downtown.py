@@ -4,7 +4,8 @@ import collections
 import shapely
 from shapely.geometry import box, Point
 from common import *
-from roads import WIDTH, CLS, FOOT, pieces, rails, street
+from roads import WIDTH, CLS, FOOT, rails, street
+import widths
 import cta
 
 POOLS = {"fountain", "swimming_pool", "fairway", "drain", "waterfall", "reflecting_pool"}
@@ -17,7 +18,8 @@ def is_water(r):
             and isp(r) and r["g"].area > 400)
 
 
-def build(D):
+def build(D, fitted={}):
+    """fitted: the measured road widths (widths.py), so that stairs and houses stand clear of the roads as drawn."""
     BOX = box(*DT)
     load = lambda n, area=DT: rows(table(f"{D}/d_{n}.parquet", area))
     segs = load("seg")
@@ -30,15 +32,15 @@ def build(D):
                 if not s["road_flags"] and not s["level_rules"] and s["subclass"] not in ("sidewalk", "crosswalk"): paths.append(g)
                 continue
             if c not in WIDTH: continue
-            ow = any(r["access_type"] == "denied" and (r.get("when") or {}).get("heading") for r in s["access_restrictions"] or [])
-            for a, b, lv, p in pieces(s):
-                surface.append((p, WIDTH[c] * (0.8 if ow and c in ("primary", "secondary", "tertiary") else 1)))
+            for a, b, lv, p, w, _ in widths.parts(s, fitted):
+                surface.append((p, w))
     elev = [q for p in rails(segs)[0] for q in lines(p.intersection(BOX)) if q.length > 0.3]
     wat = load("water", (-6000, -6500, 9000, 6500))
     water = union([r["g"] for r in wat if is_water(r)])
     piers = [r["g"] for r in load("infra") if r["class"] == "pier" and isp(r)]
     water_in = snap(diff(inter(water, BOX), union(piers)).simplify(0.4))
-    road_all = union([p.buffer(w / 2, quad_segs=3) for p, w in surface]).simplify(0.25)
+    # walk and grass only say where stairs and station houses may stand: 0.6 m back from the kerb, for their own size
+    road_all = union([p.buffer(w / 2 + 0.6, quad_segs=3) for p, w in surface]).simplify(0.25)
     wide = union([p.buffer(w / 2 + 2.4, quad_segs=2) for p, w in surface if w > 6]).simplify(0.25)
     bridge = union([p for p in polys(inter(shapely.union(wide, road_all), water_in)) if p.area > 60])
     solid = snap(diff(BOX, diff(water_in, bridge)))

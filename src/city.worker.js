@@ -1258,7 +1258,9 @@ function intersections(city, at, tileOf) {
       const px = x + dx, pz = z + dz;
       if (inPolys(t.layers[0], px, pz) || !(inPolys(t.layers[1], px, pz) || inPolys(t.layers[2], px, pz))) return false;
     }
-    return !t.buildings.some((b) => b.lo < 3 && inRing(b.ring, x, z));
+    // a large building can belong to the next tile over, so those round about are asked too
+    const near = new Set([[0, 0], [70, 0], [-70, 0], [0, 70], [0, -70]].map(([dx, dz]) => tile(x + dx, z + dz)));
+    return ![...near].some((o) => o.buildings.some((b) => b.lo < 3 && [[0, 0], [0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]].some(([dx, dz]) => inRing(b.ring, x + dx, z + dz))));
   };
 
   clusters.forEach((c, k) => {
@@ -1687,7 +1689,8 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
   const pavement = insideOf(nearPolys(city.tiles.flatMap((o) => [...o.layers[1], ...o.layers[2]]), t, 48), t.z0 - 48, t.z1 + 48);
   const FIVE = [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]];
   const onRoad = (x, z) => FIVE.some(([a, b]) => around.road(x + a, z + b));
-  const walled = (x, z) => FIVE.some(([a, b]) => around.filled(x + a * 0.5, z + b * 0.5, 1, null));
+  // at the post's foot and up where the card hangs (a stair can rise over an open foot)
+  const walled = (x, z) => FIVE.some(([a, b]) => [1, 2.2, 2.7].some((y) => around.filled(x + a * 0.5, z + b * 0.5, y, null)));
   const onWalk = (x, z) => FIVE.every(([a, b]) => !around.road(x + a, z + b) && pavement(x + a, z + b));
   const crossing = (x, z) => roads.crossings.some((c) => {
     const d = (x - c.cx) * c.dx + (z - c.cz) * c.dz, lat = (z - c.cz) * c.dx - (x - c.cx) * c.dz;

@@ -5,10 +5,15 @@ from shapely import ops
 from shapely.geometry import LineString, Point, box, Polygon
 from shapely.strtree import STRtree
 from common import *
-from roads import WIDTH, FOOT, pieces, mid_region
+from roads import WIDTH, FOOT, mid_region
+import widths
+import parks
 from downtown import POOLS, GREEN, isp, is_water, REPLACED
+from widths import NOT_WALLS
 
 M = 160   # margin read around a region, so geometry joins
+LAWN = ("park", "garden", "zoo", "cemetery", "golf_course", "nature_reserve", "protected_landscape_seascape")
+CLEAR = 4.5   # headroom over a roadway: what stands higher may span it
 MASON = [0xA5674B, 0x8F5240, 0xB98A68, 0xC9B79A, 0xD6C8AE, 0xB7A58A, 0x9A8873, 0xC2A27E, 0x7D4A3C, 0xCFC4B4]
 GLASSC = [0x6E8FA3, 0x7FA0AE, 0x5C7C92, 0x88A5AC, 0x64808A, 0x93AEBB]
 CONC = [0xC8C2B6, 0xB4AFA6, 0xD8D2C6, 0xA8A49C, 0xBFB5A4]
@@ -57,6 +62,21 @@ def sane(r, g, h):   # heights the data (or the neighbour guess) cannot be right
     return h
 
 
+def kerb_strips(surface):
+    """The roadway of each piece: square ends (a side street's rounded end would reach past the far kerb), and where
+    pieces meet, a disc no wider than the second widest of them, so that bends and corners stay whole."""
+    meet = collections.defaultdict(list)
+    for i, (p, w, *_) in enumerate(surface):
+        for x, z in (p.coords[0], p.coords[-1]): meet[round(x), round(z)].append((w, i, x, z))
+    out = [p.buffer(w / 2, quad_segs=3 if w0 > 6 else 1, cap_style="flat") for p, w, w0, _ in surface]
+    for ends in meet.values():
+        if len(ends) < 2: continue
+        ends.sort(reverse=True)
+        w, i, x, z = ends[1]
+        out[i] = out[i].union(Point(x, z).buffer(w / 2, quad_segs=3 if w > 6 else 1))
+    return out
+
+
 def build(rx, rz, cache, out):
     R = rbox(rx, rz); area = rbox(rx, rz, M); AREA = box(*area)
     ox, oz = R[0], R[1]
@@ -69,26 +89,33 @@ def build(rx, rz, cache, out):
     segs, lu, la, infra = load("seg"), load("landuse"), load("land"), load("infra")
 
     # ---------- ground ----------
-    surface, paths, aisles = [], [], []
+    surface, paths, aisles, raised_road, express = [], [], [], set(), set()
     for s in segs:
         g, c = s["g"], s["class"]
         if s["subtype"] != "road" or g.geom_type != "LineString" or g.length < 0.5: continue
         if c in FOOT:
-            if not s["road_flags"] and not s["level_rules"] and s["subclass"] not in ("sidewalk", "crosswalk"): paths.append(g)
+            if not s["road_flags"] and not s["level_rules"] and s["subclass"] not in ("sidewalk", "crosswalk") and s["id"] not in G["scraps"]: paths.append(g)
             continue
         if c not in WIDTH: continue
         if s["subclass"] == "parking_aisle" and G.get("cta4c") and not s["level_rules"] and not s["road_flags"]: aisles.append(g.simplify(0.5))
         if s["subclass"] in ("driveway", "parking_aisle") and not g.intersects(DTB): continue
-        ow = any(r["access_type"] == "denied" and (r.get("when") or {}).get("heading") for r in s["access_restrictions"] or [])
-        for a, b, lv, p in pieces(s):
-            surface.append((p.simplify(0.3), WIDTH[c] * (0.8 if ow and c in ("primary", "secondary", "tertiary") else 1)))
-    strips = [p.buffer(w / 2, quad_segs=3 if w > 6 else 1) for p, w in surface]
+        fast = c in ("motorway", "trunk")
+        for a, b, lv, p, w, pave in widths.parts(s, G["narrowed"]):
+            if lv > 0: raised_road.add(len(surface))   # an overpass: it crosses above, though the game draws it on the ground
+            w0 = widths.usual(s)
+            if fast: pave = None; express.add(len(surface))   # no pavement along an expressway: its verge is grass
+            elif pave is None and w0 > 6: pave = max(w0 / 2 + 2.4, w / 2 + 1.5)
+            surface.append((p.simplify(0.3), w, w0, pave))
+    paths += G["links"]   # paths that nearly meet are joined
+    strips = kerb_strips(surface)
+    street_t = STRtree(strips[:len(surface)])
     for r in infra:
         if r["class"] in AIR:
             g = r["g"]
             strips.append(shapely.simplify(g, 0.5) if isp(r) else g.simplify(0.5).buffer(AIR[r["class"]] / 2, cap_style="flat") if g.geom_type == "LineString" else Polygon())
     road_all = union([g for g in strips if g.intersects(AREA)])
-    wide = union([p.buffer(w / 2 + 2.4, quad_segs=2) for p, w in surface if w > 6 and p.distance(AREA) < 12])
+    # pavement reaches as far as the surveyed sidewalks, elsewhere a usual width
+    wide = union([p.buffer(pave, quad_segs=2) for p, w, w0, pave in surface if pave and p.distance(AREA) < 30])
     water = union([clip(r["g"].simplify(0.4)) for r in load("water") if is_water(r)])
     piers = union([clip(r["g"]) for r in infra if r["class"] == "pier" and isp(r)])
     water_in = diff(inter(water, AREA), piers)
@@ -96,7 +123,7 @@ def build(rx, rz, cache, out):
     solid = diff(AREA, diff(water_in, bridge))
     road = inter(road_all, solid)
     flat = lambda rs, test, tol: union([clip(r["g"].simplify(tol)) for r in rs if isp(r) and test(r)])
-    green = flat(lu + la, lambda r: r["class"] in GREEN, 0.5)
+    green = flat(lu + la, lambda r: r["class"] in GREEN or r["class"] in LAWN, 0.5)
     green = join(green, flat(lu, lambda r: r["class"] == "aerodrome", 1))
     homes_all = flat(lu, lambda r: r["class"] == "residential", 1)
     # front and back yards: residential land away from downtown, leaving a pavement along the streets
@@ -108,17 +135,23 @@ def build(rx, rz, cache, out):
     sand = inter(flat(la, lambda r: r["class"] in ("sand", "beach"), 0.5), rest); rest = diff(rest, sand)
     rail = inter(union([p.simplify(0.3).buffer(2.6, cap_style="flat") for p in G["grade"]]), rest); rest = diff(rest, rail)
     grass = diff(inter(green, rest), pave); rest = diff(rest, grass)
-    walk = join(rest, diff(bridge, road))
+    # Ground nothing is mapped on: pavement only along streets and downtown; asphalt lots behind shops and industry;
+    # otherwise grass (verges, vacant lots, yards)
+    paved_band = union([inter(wide, AREA), inter(pave, AREA), inter(DTB, AREA)])
+    walk = join(inter(rest, paved_band), diff(bridge, road))
+    bare = diff(rest, paved_band)
     # parking lots (4c): mapped parking areas and the ground along parking aisles, taken out of pavement and grass
     lots, lot_src = Polygon(), []
+    hard = inter(flat(lu, lambda r: r["class"] in ("commercial", "retail", "industrial"), 1), bare) if G.get("cta4c") else Polygon()
     if G.get("cta4c"):
         lot_src = [shapely.make_valid(r["g"].simplify(0.5)) for r in infra if r["class"] == "parking" and isp(r) and r["g"].area > 60 and r["id"] not in G["garages"]]
         lot_src = [g for g in lot_src if g.intersects(AREA)]
         ways = [a.buffer(4.5, cap_style="flat", join_style="mitre") for a in aisles if a.distance(AREA) < 5]
-        if lot_src or ways:
-            paved = walk   # not out of parks and lawns: garages lie under them
-            lots = union([p for p in polys(inter(union(lot_src + ways), paved)) if p.area > 60])
-            walk = diff(walk, lots)
+        if lot_src or ways or not hard.is_empty:
+            paved = join(walk, bare)   # not out of parks and lawns: garages lie under them
+            lots = union([p for p in polys(union([inter(union(lot_src + ways), paved), hard])) if p.area > 60])
+            walk, bare = diff(walk, lots), diff(bare, lots)
+    grass = join(grass, bare)
     lot_tree = STRtree(lot_src) if lot_src else None
     def bearing(p):   # direction of the longest side of the lot (degrees from east towards south, 0..179): stall rows follow it
         if lot_tree is not None:
@@ -174,6 +207,26 @@ def build(rx, rz, cache, out):
             n = tree.query(q[4].buffer(90)) if tree else []
             hs = sorted(known[j][3] for j in n) or [9]
             q[3] = max(4, min(45, hs[len(hs) // 2])) if q[2].area > 90 else 4
+    # The same building twice (two sources), and footprints wholly inside a taller solid one, which nobody can see
+    doubled = {}
+    if raw:
+        geo = [shapely.make_valid(q[2]) for q in raw]
+        tree_ = STRtree(geo)
+        solid_one = lambda i: (raw[i][0]["class"] not in NOT_WALLS and not raw[i][0]["min_height"] and raw[i][0]["id"] not in par
+                               and raw[i][0]["id"] not in G.get("canopy_ids", ()) and not raw[i][0]["is_underground"])
+        rank = lambda i: (raw[i][1] in HEIGHT, raw[i][0]["id"] in par, bool(raw[i][0]["height"]), bool(raw[i][1]), geo[i].area, raw[i][0]["id"])
+        pairs = sorted(zip(*(a.tolist() for a in tree_.query(geo, predicate="intersects"))), key=lambda p: rank(p[0]), reverse=True)
+        for i, j in pairs:
+            if i == j or i in doubled or j in doubled or rank(i) < rank(j) and geo[i].area >= geo[j].area: continue
+            big, small = geo[i], geo[j]
+            if small.area > big.area or small.area < 14: continue
+            if big.intersection(small).area < 0.85 * small.area: continue
+            r, nm = raw[j][0], raw[j][1]
+            if nm in HEIGHT or r["id"] in par: continue
+            same = small.area > 0.7 * big.area
+            if not same and not (solid_one(i) and raw[j][3] <= raw[i][3] + 0.5 and not r["min_height"]): continue
+            if same and (r["class"] in NOT_WALLS) != (raw[i][0]["class"] in NOT_WALLS) and r["class"] not in NOT_WALLS: continue
+            doubled[j] = "the same building twice" if same else "hidden inside a taller footprint"
     L = G["downtown"]
     trim = G["trim"]
     shapely.prepare(trim)
@@ -195,7 +248,22 @@ def build(rx, rz, cache, out):
         if len(q) < 3: return
         k = (int((c.x - ox) // TILE), int((c.y - oz) // TILE))
         boxes[k].append((round(lo * 10), round(hi * 10), round(apex * 10), col, st, q))
-    for lo, hi, col, st, p in L["boxes"]: put(lo, hi, 0, col, st, p.simplify(0.05))
+    # station structures, the embankment and the L's ramps: what would stand in a roadway is opened up to the clearance
+    for lo, hi, col, st, p in L["boxes"]:
+        p = p.simplify(0.05)
+        js = street_t.query(p, predicate="intersects") if lo < CLEAR else ()
+        if col == 0xA9A59C:   # a platform between the carriageways of an expressway, or under an overpass, stays whole
+            js = [j for j in js if j not in express and j not in raised_road]
+        if len(js):
+            road_here = shapely.union_all([strips[j] for j in js])
+            if p.intersection(road_here).area > 0.02:
+                for part, lo_ in ((p.difference(road_here), lo), (p.intersection(road_here), CLEAR)):
+                    if hi - lo_ < 0.15: continue
+                    for q in polys(shapely.make_valid(part)):
+                        for u in unholed(q):
+                            if u.area > 0.05: put(lo_, hi, 0, col, st, u)
+                continue
+        put(lo, hi, 0, col, st, p)
     def block(lo, hi, col, x, z, hx, hz=None):   # hz None: a round block of radius hx
         put(lo, hi, 0, col, 0, box(x - hx, z - hz, x + hx, z + hz) if hz else Point(x, z).buffer(hx, quad_segs=4))
     for i in range(12):   # 875 N Michigan: steps inside the taper (same numbers as landmarks.js)
@@ -210,7 +278,11 @@ def build(rx, rz, cache, out):
     for dx in (-5, 5):
         for dz in (-11, 11): block(0, 5, 0xE8E8EA, 1535 + dx, -300 + dz, 0.8, 0.8)   # Centennial Wheel legs
 
-    def add(g, lo, hi, apex, col, st, tol):
+    wet = water_in
+    shapely.prepare(wet)
+    dropped, cut_ids, raised_ids = {}, set(), set()
+    def add(g, lo, hi, apex, col, st, tol, who):
+        if "Gate" in who[1] or "Arch" in who[1].split(): hi = max(hi, CLEAR + 2.5)   # a gateway spans its street
         g = g.simplify(tol)
         if lo < 10.9 and hi > 6.2 and trim.intersects(g): g = shapely.make_valid(g.difference(trim))   # trains and platforms stay clear
         if lo < 4.5 and hi > 0.5 and trim_low.intersects(g): g = shapely.make_valid(g.difference(trim_low))   # ground-level tracks, stairs
@@ -218,10 +290,43 @@ def build(rx, rz, cache, out):
         # station shells mapped as one flat roof would hide the platforms under a grey sheet; the platforms have their own canopies
         if col == 0x8A8C8E and lo > 2 and G.get("platforms") is not None and G["platforms"].intersects(g):
             g = shapely.make_valid(g.difference(G["platforms"].buffer(3)))
-        for p in polys(g):
-            for q in (unholed(p) if G.get("cta4c") else (p,)):
-                if q.area >= 3: put(lo, hi, apex, col, st, q)
+        r, nm = who
+        whole, levels, why = g, [(g, lo, hi, apex)], None
+        # nothing solid in water (the Michigan Avenue bridgehouses stand on their piers)
+        if lo < 1 and "Bridgehouse" not in nm and wet.intersects(g) and g.intersection(wet).area > 0.5:
+            g = shapely.make_valid(g.difference(wet)); levels, why = [(g, lo, hi, apex)], "in the water"
+        # nothing solid in a roadway: what spans a road stays above the clearance, the rest is cut back to the kerb
+        if lo < CLEAR:
+            js = street_t.query(g, predicate="intersects")
+            if len(js):
+                road_here = shapely.union_all([strips[j] for j in js])
+                if g.intersection(road_here).area > 0.25:
+                    off = shapely.make_valid(g.difference(road_here))
+                    core = g.buffer(-0.5)
+                    spans = hi - CLEAR >= 0.4 and any(surface[j][0].intersects(core) for j in js)
+                    # a small thing of no kind and no height across an expressway is a mapping leftover, not a building over it
+                    if spans and not (r["class"] or r["height"] or r["num_floors"]) and whole.area < 500 and any(j in express and surface[j][0].intersects(core) for j in js): spans = False
+                    if spans:
+                        if "Sky Bridge" in nm or "Skybridge" in nm: hi = min(hi, CLEAR + 4)   # a footbridge, not a block
+                        levels = [(off, lo, CLEAR, 0), (g, CLEAR, hi, apex)]
+                        raised_ids.add(r["id"])
+                    else:
+                        levels, why = [(off, lo, hi, apex)], "in the roadway"
+                        cut_ids.add(r["id"])
+        left = 0
+        for g_, lo_, hi_, ap in levels:
+            for p in polys(g_):
+                for q in (unholed(p) if G.get("cta4c") else (p,)):
+                    if q.area >= 3: left += q.area; put(lo_, hi_, ap, col, st, q)
+        c = whole.centroid
+        if why and left < 0.4 * whole.area and mine(c.x, c.y):
+            cls = r["class"] or r.get("subtype") or "unclassed"
+            kind_ = "canopy or shelter" if cls in NOT_WALLS or (hi - lo) <= 0.6 else "shed or garage" if whole.area < 60 else "mostly " + why
+            dropped[r["id"]] = (round(c.x), round(c.y), cls, nm, round(whole.area), round(whole.area - left), "dropped" if left < 3 else "cut back", f"{kind_}, {why}")
     for i, (r, nm, g, h, c, dt) in enumerate(raw):
+        if i in doubled:
+            if mine(c.x, c.y): dropped[f"{r['id']}/{i}"] = (round(c.x), round(c.y), r["class"] or r.get("subtype") or "unclassed", nm, round(g.area), round(g.area), "dropped", doubled[i])
+            continue
         if dt:
             h = 10 if "Bridgehouse" in nm else h if nm in HEIGHT else sane(r, g, h)
             h = HEIGHT.get(nm, h)
@@ -259,19 +364,24 @@ def build(rx, rz, cache, out):
                     rise = max(0.6, min(rise, h - 2.3))
                     if rise >= 0.6: apex, h = (rise if roof == 1 else -rise), h - rise   # + gable, - hip
         if (r["class"] == "pavilion") and math.dist((c.x, c.y), (340, 615)) < 60: col, st = 0x9AA0A6, 0   # Pritzker stage house
-        if r["id"] in G.get("canopy_ids", ()): add(g, 2.4, 2.7, 0, 0x8A8C8E, 0, tol); continue
+        if r["id"] in G.get("canopy_ids", ()): add(g, 2.4, 2.7, 0, 0x8A8C8E, 0, tol, (r, nm)); continue
         if (r["class"] == "roof" or r.get("subtype") == "transportation") and h < 12 and not ps:
-            add(g, max(2.4, h - .6), max(3, h), 0, 0x8A8C8E, 0, tol) if not dt else add(g, max(3, h - .6), max(3.6, h), 0, 0x8A8C8E, 0, tol); continue
+            add(g, max(3, h - .6) if dt else max(2.4, h - .6), max(3.6 if dt else 3, h), 0, 0x8A8C8E, 0, tol, (r, nm)); continue
         cover = sum(p["g"].area for p in ps) / g.area if ps else 0
         if cover < 0.7:
-            add(g, r["min_height"] or 0, max(2.4 if k else 3, h if not ps else min(h, 25)), apex, col, st, tol)
+            add(g, r["min_height"] or 0, max(2.4 if k else 3, h if not ps else min(h, 25)), apex, col, st, tol, (r, nm))
         for p in ps:
             ph = p["height"] or p["num_floors"] * 3.6; lo = p["min_height"] or (p["min_floor"] or 0) * 3.6
+            # a large part twice as tall as its whole building is a mistake in the data (McCormick Place's Lakeside Center)
+            H = r["height"]
+            if H and ph > 2 * H and p["g"].area > 0.3 * g.area:
+                ph = H
+                if lo >= H: lo = H - 4
             if ph <= lo: continue
             rh = 0
             if p["roof_shape"] in POINTY: rh = min(ph - lo, p["roof_height"] or min(12, ph * .15))
             c2 = color_of(p["facade_color"], col)
-            add(p["g"], lo, ph - rh, rh if p["roof_shape"] not in ("gabled", "round") else rh * .7, c2, st if ph - lo > 6 else 0, tol)
+            add(p["g"], lo, ph - rh, rh if p["roof_shape"] not in ("gabled", "round") else rh * .7, c2, st if ph - lo > 6 else 0, tol, (r, nm))
 
     # ---------- trees ----------
     trees = [r["g"] for r in la if r["class"] == "tree" and r["g"].geom_type == "Point"]
@@ -307,6 +417,10 @@ def build(rx, rz, cache, out):
                 if not d.intersects(cell): continue
                 for p in polys(shapely.intersection(d, cell)):
                     if p.area > 0.3: B.append((56, 66, 0, 0x5B4636, 0, [W.q(a) for a in list(shapely.geometry.polygon.orient(p, 1).exterior.coords)[:-1]]))
+            for b in G["beams"]:
+                c = b.centroid
+                if ox + tx * TILE <= c.x < ox + (tx + 1) * TILE and oz + tz * TILE <= c.y < oz + (tz + 1) * TILE:
+                    B.append((50, 56, 0, 0x54402F, 0, [W.q(a) for a in list(shapely.geometry.polygon.orient(b, 1).exterior.coords)[:-1]]))
             for x, z in G["columns"]:
                 if ox + tx * TILE <= x < ox + (tx + 1) * TILE and oz + tz * TILE <= z < oz + (tz + 1) * TILE:
                     u, v = W.q((x, z))
@@ -348,9 +462,11 @@ def build(rx, rz, cache, out):
                 ps = [p for p in polys(shapely.intersection(lots, cell, grid_size=0.1)) if p.area > 20]
                 W.put(len(ps)); stat["lots"] += len(ps)
                 for p in ps: W.put(bearing(p)); W.poly(p)
+        parks.write_zones(W, lu, la, infra, grass, ox, oz, TILE)
     data = W.data()
     names = sorted({e[6] for e in edges} - {""})
     nid = {n: i for i, n in enumerate(names)}
     save(f"{out}/r_{rx}_{rz}.json", data, {"names": names, "edges": [nid.get(e[6], -1) for e in edges]})
     size = os.path.getsize(f"{out}/r_{rx}_{rz}.json")
-    return dict(rx=rx, rz=rz, bytes=size, raw=len(data), edges=len(edges), guessed=guessed, **stat)
+    stat["cut"] = len(cut_ids); stat["raised"] = len(raised_ids)
+    return dict(rx=rx, rz=rz, dropped=list(dropped.values()), bytes=size, raw=len(data), edges=len(edges), guessed=guessed, **stat)

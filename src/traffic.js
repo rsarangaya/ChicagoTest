@@ -417,6 +417,43 @@ export class Traffic {
     return out;
   }
 
+  /** True if a standing vehicle that is not traffic (the player's) lies across the line of that lane: not to be squeezed past. */
+  _blocked(d, lane) {
+    if (!this.nStatic) return false;
+    const P = this.path(d, lane), xy = P.xy;
+    for (let k = 0; k < this.nStatic; k++) {
+      const o = this.statics[k];
+      for (let i = 2; i < xy.length; i += 2) {
+        const ax = xy[i - 2], az = xy[i - 1], dx = xy[i] - ax, dz = xy[i + 1] - az;
+        const t = Math.max(0, Math.min(1, ((o.x - ax) * dx + (o.z - az) * dz) / (dx * dx + dz * dz || 1)));
+        if ((o.x - ax - dx * t) ** 2 + (o.z - az - dz * t) ** 2 < SQUEEZE * SQUEEZE) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Over to the other lane of this road because a vehicle stands dead in this one. The car keeps where it is and works
+   * across as it rolls (c.side). Not if the other lane is blocked too, or someone there is alongside or close.
+   */
+  _changeLane(c, i) {
+    const lane = 1 - c.lane;
+    if (this.lanes(c.d) < 2 || this._blocked(c.d, lane)) return false;
+    const s = c.s * this.path(c.d, lane).len / this.path(c.d, c.lane).len;
+    for (let j = 0; j < this.total; j++) {
+      const o = this.cars[j];
+      if (j === i || !o.active || (o.conn ? o.next : o.d) !== c.d || (o.conn ? o.nlane : o.lane) !== lane) continue;
+      const gap = (o.conn ? 0 : o.s) - s;
+      if (gap > -(c.half + o.half + 3 + o.v) && gap < c.half + o.half + 4) return false;
+    }
+    this._release(c);
+    c.lane = lane; c.s = s;
+    const q = this.sample(this.path(c.d, lane), s, this._pt2);
+    c.side = (c.z - q.z) * q.tx - (c.x - q.x) * q.tz; c.sideTo = 0; c.keep = 0; c.moving = true;
+    if (c.next >= 0) c.nlane = this._turn(c.d, lane, c.next, c.route);
+    return true;
+  }
+
   /** The way on from directed edge d, by chance weighted towards going straight on and staying on the big roads. */
   _pick(d, lane) {
     const g = this.graph, n = this.endNode(d), list = g.out[n];
@@ -433,7 +470,8 @@ export class Traffic {
       const dot = tx * u.tx + tz * u.tz;
       if (dot < -0.75) continue;
       const full = (this.load.get(o) ?? 0) / Math.max(8, e.len);
-      const w = (dot > 0.8 ? 5 : 1) * TURN[e.cls] / (1 + 12 * full * full); // and away from roads already full
+      let w = (dot > 0.8 ? 5 : 1) * TURN[e.cls] / (1 + 12 * full * full); // and away from roads already full
+      if (this._blocked(o, 0) && (this.lanes(o) === 1 || this._blocked(o, 1))) w *= 0.02; // and ones stood across
       total += w;
       if (this.rand() * total < w) pick = o;
     }
@@ -450,7 +488,8 @@ export class Traffic {
     this._dot = ax * u.tx + az * u.tz;
     const side = this._side = ax * u.tz - az * u.tx;
     if (route) return lanes - 1;
-    return lanes === 1 ? 0 : side > 0.5 ? 1 : side < -0.5 ? 0 : Math.min(lane, 1);
+    const to = lanes === 1 ? 0 : side > 0.5 ? 1 : side < -0.5 ? 0 : Math.min(lane, 1);
+    return lanes > 1 && this._blocked(next, to) && !this._blocked(next, 1 - to) ? 1 - to : to;
   }
 
   chooseNext(c) {
@@ -522,7 +561,7 @@ export class Traffic {
     const P = this.path(d, lane);
     c.d = d; c.lane = lane; c.s = s; c.conn = 0; c.u = 0; c.knocked = false; c.v = 0; c.a = 0;
     c.passed = -1; c.halt = 0;
-    c.gap = 1e3; c.waited = 0; c.blocker = -1; c.side = c.sideTo = c.keep = 0; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
+    c.gap = 1e3; c.waited = 0; c.blocker = -1; c.side = c.sideTo = c.keep = 0; c.moving = false; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
     const q = this.sample(P, s, this._pt);
     c.x = q.x; c.z = q.z; c.hx = q.tx; c.hz = q.tz;
     c.active = true;
@@ -711,7 +750,7 @@ export class Traffic {
    */
   _claim(c, i, rest) {
     const way = this._way, step = 1.6, plan = c.plan;
-    let n = 0, d = c.d, lane = c.lane, at = c.odo + rest, length = 0, junction = !this._standing(c.d), hop = 0;
+    let n = 0, d = c.d, lane = c.lane, at = c.odo + rest, length = 0, junction = !this._standing(c.d), hop = 0, first = -1;
     this._at = at;
     // the last metres of the approach too, where they pass close by other ways through (junctions at a slant)
     const A = this.path(d, lane), end = A.len - A.t1;
@@ -733,6 +772,7 @@ export class Traffic {
       }
       if (this.deg[this.endNode(d)] > 2) junction = true;
       const nlane = this._turn(d, lane, next, c.route), len = this._bridge(d, lane, next, nlane, this._p);
+      if (!hop) first = nlane;
       const k = Math.max(1, Math.ceil(len / step));
       for (let j = 0; j <= k; j++) {
         const q = this._bez(this._p, j / k, this._pt2);
@@ -763,6 +803,7 @@ export class Traffic {
       return false;
     }
     c.why = 0;
+    if (first >= 0 && !c.conn) c.nlane = first; // the lane asked for is the lane taken (something may have been parked since)
     if (F.id === i) F.id = -1;
     for (let m = 0; junction && m < n; m++) c.claim.push(way[m]);
     c.claimFrom = c.d; c.claimTo = d; c.claimLane = lane; c.claimAt = c.odo + rest;
@@ -932,6 +973,8 @@ export class Traffic {
     // look-ahead is refreshed every other frame for distant cars
     if (near || ((this.frame + i) & 1) === 0) c.gap = this._look(c, i, player);
     else c.gap -= c.v * dt;
+    // held up by a vehicle parked dead in the lane, with room left to steer: take the other lane
+    if (!c.conn && !c.route && c.blocker >= this.total && c.gap > 5 && this._changeLane(c, i)) { c.gap = this._look(c, i, player); }
     let gap = c.gap;
 
     const rest = c.conn ? 0 : P.len - P.t1 - c.s;
@@ -1036,7 +1079,8 @@ export class Traffic {
     // across to pass a parked car, and back again once it is by: only ever while rolling forward
     if (c.keep > 0) c.keep -= step;
     const to = c.keep > 0 && Math.abs(c.sideTo) < Math.abs(c.side) ? c.side : c.sideTo;
-    const more = to - c.side, most = step * (Math.abs(to) > Math.abs(c.side) ? 0.3 : 0.12);
+    if (c.moving && Math.abs(c.side) < 0.3) c.moving = false;
+    const more = to - c.side, most = step * (c.moving || Math.abs(to) > Math.abs(c.side) ? 0.3 : 0.12);
     c.side += more > most ? most : more < -most ? -most : more;
     const x = q.x - hz * c.side, z = q.z + hx * c.side;
     c.vx = (x - c.x) / dt; c.vz = (z - c.z) / dt;

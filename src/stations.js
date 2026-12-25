@@ -240,8 +240,22 @@ const RAIL = {
 };
 const PICKETS = new Set(['LaSalle/Van Buren', 'Merchandise Mart', 'Washington/Wabash']);   // upright-bar fences
 
+// height of the first thing drawn since vertex triple `from` straight above (x, y, z), or null
+function above(m, from, [x, y, z]) {
+  let best = null;
+  const p = m.p;
+  for (let i = from; i < p.length; i += 9) {
+    const ax = p[i] - x, az = p[i + 2] - z, bx = p[i + 3] - x, bz = p[i + 5] - z, cx = p[i + 6] - x, cz = p[i + 8] - z;
+    const u = bx * cz - bz * cx, v = cx * az - cz * ax, w = ax * bz - az * bx, d = u + v + w;
+    if (!d || (u < 0 || v < 0 || w < 0) && (u > 0 || v > 0 || w > 0)) continue;
+    const h = (u * p[i + 1] + v * p[i + 4] + w * p[i + 7]) / d;
+    if (h > y && (best === null || h < best)) best = h;
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------- platform fittings shared by all stations
-function fittings(m, f, pl, name) {
+function fittings(m, f, pl, name, from) {
   const col = RAIL[name], o = f.o1 - 0.07;
   const strip = (a0, a1, v0, v1, y, c) => {
     const q = [[a0, v0], [a0, v1], [a1, v1], [a1, v0]].map(([a, v]) => f.P(a, v, y));
@@ -276,7 +290,11 @@ function fittings(m, f, pl, name) {
   const pendant = name === 'Quincy' || name === 'Harold Washington Library';
   steps(-f.c + 3, f.c - 3, 12, (s) => {
     const v = pl.island ? f.edge(s) - 1.4 : f.oc + 0.7, y = 10.15;
-    if (pendant) { stick(m, f, [s, v, y], [s, v, 10.7], 0.025, 0x33302c, 3); m.beam(f.P(s, v, y - 0.14), f.P(s, v, y), 0.16, 0xfff2cc, 0.24, 6); }
+    // hung from the roof overhead; where the canopy leaves a gap there is no lamp
+    const roof = above(m, from, f.P(s, v, 10.3));
+    if (roof === null || roof > 14.5) return;
+    stick(m, f, [s, v, pendant ? y : 10.25], [s, v, roof], 0.025, 0x33302c, 3);
+    if (pendant) m.beam(f.P(s, v, y - 0.14), f.P(s, v, y), 0.16, 0xfff2cc, 0.24, 6);
     else stick(m, f, [s - 0.6, v, 10.25], [s + 0.6, v, 10.25], 0.07, 0xfdf8e4);
   });
   for (const e of [-1, 1]) for (let a = f.c + 4; a < f.half - 1; a += 9) {
@@ -502,9 +520,9 @@ export function addStations(scene, camera) {
     const m = new Soup();
     for (const st of STATIONS.filter((s) => !s.gen && names.includes(s.name))) {
       st.platforms.forEach((pl, i) => {
-        const f = frameOf(pl), mz = MEZZANINE[st.name];
+        const f = frameOf(pl), mz = MEZZANINE[st.name], from = m.p.length;
         CANOPY[st.name](m, f, pl, i);
-        fittings(m, f, pl, st.name);
+        fittings(m, f, pl, st.name, from);
         if (mz) mezzanine(m, f, mz[0] * f.half, mz[1] * f.half, mz[2], mz[3]);
       });
       for (const h of st.houses) house(m, h);
@@ -559,7 +577,7 @@ function wilson(m, f) {
   sheet(m, f, -f.c, f.c, profile, (i, k) => k === 3 || k === 4 ? 0xbcd4dc : white, 3);
   bays(f, f.c, 6, (a) => {
     for (let k = 0; k + 1 < profile.length; k++) stick(m, f, [a, profile[k][0], profile[k][1] - 0.08], [a, profile[k + 1][0], profile[k + 1][1] - 0.08], 0.09, white);
-    stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.8], 0.14, white);
+    stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.8], 0.15, white, 8);
   });
 }
 // Ashland on Lake and Conservatory: gabled roofs with a little painted gable tower, after the 1893 Lake Street houses
@@ -963,7 +981,7 @@ function outlying(m, st, n) {
     const f = frameOf(local);
     (special ?? BY_TYPE[st.type] ?? BY_TYPE.elevated)(m, f, local, i, line, n);
     if (st.type === 'elevated' && pl.floor > 6) underside(m, f, local, ...structureOf(st));
-    fittings(m, f, local, st.name);
+    fittings(m, f, local, st.name, from);
     if (pl.island) steps(-f.half, f.half, 3, (s, t) => {   // the second tactile edge
       const q = [[s, f.o1 - 0.55], [s, f.o1], [t, f.o1], [t, f.o1 - 0.55]].map(([a, o]) => f.P(a, o, FLOOR + 0.03));
       m.quad(...(pl.side > 0 ? q : q.reverse()), 0x2f7fd0);

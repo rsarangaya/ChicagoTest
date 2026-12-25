@@ -1,11 +1,11 @@
-// node tools/audit_city.mjs [out.json] [--every N]
+// node tools/audit_city.mjs [out.json] [--every N] [--only rx,rz ...]
 // Clipping audit of the static city over every region: the worker's own tile jobs, then geometry checks.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { availableParallelism } from 'node:os';
 import * as W from '../src/city.worker.js';
 import * as R from '../src/regions.js';
-import { auditTile } from './audit_tile.mjs';
+import { auditTile, laneSegments } from './audit_tile.mjs';
 
 globalThis.fetch = async (url) => {
   const text = readFileSync(new URL(url), 'utf8');
@@ -18,8 +18,9 @@ if (isMainThread) {
   const args = process.argv.slice(2);
   const every = args.includes('--every') ? +args[args.indexOf('--every') + 1] : 1;
   const out = args[0] && !args[0].startsWith('--') ? args[0] : null;
-  const regions = index.regions.map(([rx, rz]) => [rx, rz]).filter((_, i) => i % every === 0);
-  const n = Math.max(1, availableParallelism() - 1);
+  const only = args.flatMap((a, i) => args[i - 1] === '--only' ? [a] : []);
+  const regions = index.regions.map(([rx, rz]) => [rx, rz]).filter(([rx, rz], i) => i % every === 0 && (!only.length || only.includes(`${rx},${rz}`)));
+  const n = Math.max(1, Math.min(2, availableParallelism() - 1));
   const parts = Array.from({ length: n }, (_, k) => regions.filter((_, i) => i % n === k));
   const results = await Promise.all(parts.map((list) => new Promise((resolve, reject) => {
     const w = new Worker(new URL(import.meta.url), { workerData: list });
@@ -37,6 +38,8 @@ if (isMainThread) {
   if (out) writeFileSync(out, JSON.stringify(total, null, 1));
   console.log(`${total.regions} regions, ${total.tiles} tiles, mean tile job ${total.jobMs} ms`);
   for (const k of Object.keys(total.count).sort()) console.log(`${k.padEnd(34)} ${total.count[k]}`);
+  // no building wall may cross a lane
+  if (total.count['MAP building wall across a lane']) { console.log('FAIL: a building wall crosses a lane'); process.exitCode = 1; }
 } else {
   const source = await open();
   const cache = new Map();
@@ -60,7 +63,7 @@ if (isMainThread) {
       const out = R.tileJob(near, tx, tz, 0);
       stats.jobMs += performance.now() - t0;
       stats.tiles++;
-      auditTile(src, out, W.AUDIT.list, stats);
+      auditTile(src, out, W.AUDIT.list, stats, laneSegments([...near.values()].flatMap((r) => r.edges)));
     }
   }
   parentPort.postMessage(stats);

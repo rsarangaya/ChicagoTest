@@ -53,7 +53,8 @@ def both(name, color, seq, a, b):
 both("Red", "#c60c30", RED, "95th/Dan Ryan", "Howard")
 both("Blue", "#00a1de", BLUE, "Forest Park", "O'Hare")
 RUNS.append(("Brown", "#62361b", "Loop", BROWN_N + CCW + NORTH[::-1][:] + BROWN_N[:11][::-1]))
-RUNS.append(("Purple", "#522398", "Loop", [("Howard", -3896, -14455)] + NORTH + CW + NORTH[::-1] + [("Howard", -3896, -14455)]))
+EVANSTON = [("Howard", -3896, -14455), ("Wilson", -2645, -8417)]   # the express also calls at Wilson since its rebuilding
+RUNS.append(("Purple", "#522398", "Loop", EVANSTON + NORTH + CW + NORTH[::-1] + EVANSTON[::-1]))
 RUNS.append(("Orange", "#f9461c", "Loop", ORANGE + L("Roosevelt", "Harold Washington Library", "LaSalle/Van Buren", "Quincy", "Washington/Wells", "Clark/Lake",
                                                     "State/Lake", "Washington/Wabash", "Adams/Wabash", "Roosevelt") + ORANGE[::-1]))
 RUNS.append(("Pink", "#e27ea6", "Loop", PINK + CW + PINK[::-1][:]))
@@ -178,7 +179,28 @@ class Router(Tracks):
         segs = [LineString(k) for k in E]
         self.tree, self.segs, self.cache, self.used = STRtree(segs), segs, {}, set()
 
+    inner = False   # set while routing the Red Line: on the four tracks of the North Side it keeps to the middle pair
+    def parallels(self, u, v):   # offsets of the other tracks alongside edge u-v, right of travel positive
+        d = math.dist(u, v); tx, tz = (v[0] - u[0]) / d, (v[1] - u[1]) / d
+        m = ((u[0] + v[0]) / 2, (u[1] + v[1]) / 2)
+        ray = LineString([(m[0] + tz * 17, m[1] - tx * 17), (m[0] - tz * 17, m[1] + tx * 17)])
+        out = []
+        for i in self.tree.query(ray, predicate="intersects"):
+            a, b = self.segs[i].coords
+            if abs((b[0] - a[0]) * tx + (b[1] - a[1]) * tz) <= 0.9 * math.dist(a, b): continue
+            p = ray.intersection(self.segs[i])
+            if p.geom_type != "Point": continue
+            o = -(p.x - m[0]) * tz + (p.y - m[1]) * tx
+            if abs(o) > 1 and all(abs(o - q) > 1.5 for q in out): out.append(o)
+        return out
+
     def cost(self, u, v):
+        if self.inner and NORTH_SIDE[0] < u[1] < NORTH_SIDE[1]:
+            if ("in", u, v) not in self.cache:
+                near = self.parallels(u, v)
+                if len(near) >= 2: self.cache["in", u, v] = math.dist(u, v) * (1 if sum(o > 0 for o in near) == 1 else 2.5)
+                else: self.cache["in", u, v] = None
+            if self.cache["in", u, v] is not None: return self.cache["in", u, v] * (8 if (v, u) in self.used else 1)
         if (u, v) not in self.cache:
             d = math.dist(u, v); tx, tz = (v[0] - u[0]) / d, (v[1] - u[1]) / d
             wrong = False
@@ -266,7 +288,24 @@ HOUSE = {"95th/Dan Ryan": 0xA6343A, "Howard": 0xDDE0E2, "Wilson": 0xD8CCB4, "Con
          "Garfield": 0x9AA0A4, "54th/Cermak": 0x8E5A44}
 
 
-def build(D, segs, L, out_js):
+CLEAR = 4.5   # headroom over a roadway (region.py)
+
+# canopy posts: the colour of the steel they belong to (stations.js draws the roof in it), round where the real ones are
+POSTS = {"Wilson": 0xEEF0F0, "95th/Dan Ryan": 0x8C949A, "Howard": 0xB6BCC0, "Midway": 0xE4E6E6, "Belmont": 0xD6DADE,
+         "Fullerton": 0xD6DADE, "Garfield": 0xD8DCDC, "Damen": 0x55504A, "35th-Bronzeville-IIT": 0x3C4448, "Morgan": 0xC8CED0,
+         "Cermak-McCormick Place": 0xD8DCDE}
+ROUND = {"Wilson"}
+def post_colour(st):
+    if st["name"] in POSTS: return POSTS[st["name"]]
+    if st["type"] == "median" or "Red" in st["lines"]: return 0xECEEEE
+    if "Brown" in st["lines"]: return 0x5A3A2E
+    if "Green" in st["lines"]: return 0x6A7478
+    return 0x9AA2A8
+
+NORTH_SIDE = (-14600, -3400)   # z of Howard and of a little south of Fullerton
+
+def build(D, segs, L, out_js, ways=()):
+    """ways: every road strip of the map as (line, half width), alleys included."""
     """segs: all road and rail segments (rows), L: cta.build's result. Returns what region.build needs on top of L; writes out_js."""
     # ---------- stations ----------
     pts = [((r["names"] or {}).get("primary"), r["g"].centroid) for r in
@@ -296,7 +335,9 @@ def build(D, segs, L, out_js):
     R = Router(E)
     done, lines, stops = {}, [], []
     for name, color, dest, ids in runs:
+        R.inner = name == "Red"
         q = R.route([(stations[i]["x"], stations[i]["z"]) for i in ids])
+        R.inner = False
         for end, i in ((0, ids[0]), (-1, ids[-1])):   # a train waits with its whole length at a terminal: track runs on 85 m past it
             st_ = Point(stations[i]["x"], stations[i]["z"])
             head = LineString(q[:60] if end == 0 else q[-60:])
@@ -359,11 +400,11 @@ def build(D, segs, L, out_js):
     info = bt.drop_columns(["geometry"]).take(near).to_pylist()
     del bt
     decided, used, listing = {}, set(), []   # building id -> "drop" / "house" / "canopy"
-    roads_ = [(s["g"], WIDTH[s["class"]] / 2) for s in segs if s["subtype"] == "road" and s["class"] in WIDTH and s["g"].geom_type == "LineString"]
+    roads_ = list(ways) or [(s["g"], WIDTH[s["class"]] / 2) for s in segs if s["subtype"] == "road" and s["class"] in WIDTH and s["g"].geom_type == "LineString"]
     road_tree = STRtree([g for g, _ in roads_])
     def clear_ground(g):
         if len(houses_tree.query(g, predicate="intersects")): return False
-        return not any(roads_[j][0].distance(g) < roads_[j][1] for j in road_tree.query(g.buffer(9), predicate="intersects"))
+        return not any(roads_[j][0].distance(g) < roads_[j][1] + 0.3 for j in road_tree.query(g.buffer(25), predicate="intersects"))
     wet = [r["g"] for r in rows(table(f"{D}/d_water.parquet", columns=["names", "class", "geometry", "bbox"])) if is_water(r)]
     hit = STRtree(wet).query([Point(s["x"], s["z"]).buffer(200) for s in stations], predicate="intersects")[1]
     water = shapely.union_all([shapely.make_valid(wet[j]) for j in np.unique(hit)])
@@ -373,7 +414,7 @@ def build(D, segs, L, out_js):
             for a in range(0, 360, 30):
                 cx, cz = x + r * math.cos(math.radians(a)), z + r * math.sin(math.radians(a))
                 g = box(cx - w / 2, cz - d / 2, cx + w / 2, cz + d / 2)
-                if not avoid.intersects(g) and not water.intersects(g) and clear_ground(g): return cx, cz, g
+                if not avoid.intersects(g) and not water.intersects(g) and clear_ground(g.buffer(0.8)): return cx, cz, g
         return x + 6, z + 6, box(x + 6 - w / 2, z + 6 - d / 2, x + 6 + w / 2, z + 6 + d / 2)
 
     # what the trains really follow: the finished routes, in short pieces with their height
@@ -395,7 +436,26 @@ def build(D, segs, L, out_js):
             if y1 > y + 0.3 and y0 < y + 4.3: out.append(low[j].buffer(IN - 0.02, quad_segs=2))
         return shapely.union_all(out) if out else None
 
+    outlines = [r["g"] for r in rows(table(f"{D}/d_infra.parquet", columns=["class", "geometry", "bbox"], extra=pc.field("class") == "platform")) if r["g"].geom_type == "Polygon"]
+    outline_tree = STRtree(outlines)
+    def mapped(ln, s, side):
+        """(length, width) of the platform the map draws along track `ln` at s on that side, or None."""
+        sub = shapely.ops.substring(ln, max(0, s - 150), min(ln.length, s + 150))
+        zone_ = shapely.make_valid(strip(ln, max(0, s - 90), min(ln.length, s + 90), side * 0.2, side * 11))
+        best = None
+        for j in outline_tree.query(zone_, predicate="intersects"):
+            g = outlines[j]
+            near = g.distance(sub)
+            if near > 3.8 or g.intersection(zone_).area < 0.5 * g.area: continue   # beyond the next track
+            a = [sub.project(Point(p)) - min(150, s) for p in g.exterior.segmentize(3).coords]
+            length = max(a) - min(a)
+            if length < 60 or min(a) > 30 or max(a) < -30: continue
+            if best is None or near < best[0]: best = (near, length, g.area / length)
+        return best and best[1:]
+    sizes = []   # (station, lines, island, width, length, mapped length or None, mapped width or None)
+
     boxes, trim_hi, trim_lo, stair_g, missing, gaps = [], [], [], [], [], []
+    moved_, in_road_left = [], []
     def box_(lo, hi, col, g, st=0):
         for p in polys(g):
             for q in unholed(p):
@@ -444,12 +504,18 @@ def build(D, segs, L, out_js):
                         if not hit.is_empty: best = min(best, math.dist((fx, fz), shapely.get_coordinates(hit)[0])) if a == 0 or best < 99 else best
                 return best
             g_ = {1: gap(1), -1: gap(-1)}
-            isl = [sd for sd in (-1, 1) if 5.6 <= g_[sd] <= 16]
-            if isl:
-                side = min(isl, key=lambda sd: g_[sd]); w = min(12.8, g_[side] - 2 * IN); island = 1
+            drawn = {sd: m for sd in (-1, 1) for m in [mapped(ln, s, sd)] if m}
+            # between two tracks and no wider than the space there: an island; otherwise a platform of this track's own
+            between = [sd for sd in (-1, 1) if 5.6 <= g_[sd] <= 16 and (not drawn or sd in drawn and g_[sd] - 2 * IN <= drawn[sd][1] + 3.5)]
+            if between:
+                side = min(between, key=lambda sd: g_[sd]); w = min(12.8, g_[side] - 2 * IN); island = 1
+            elif drawn:
+                side = min(drawn, key=lambda sd: (g_[sd] < 5.6, sd)); w = round(min(6.5, max(2.8, drawn[side][1])), 1); island = 0
             else:
                 side = 1 if g_[1] > 5.6 else -1; w = 3.2; island = 0
-            length = 130
+            found = drawn.get(side)
+            # as long as the map draws it (a train is 8 cars at most)
+            length = round(min(200, max(100, found[0]))) if found else 130
             half = length / 2
             s = max(half, min(ln.length - half, s))
             poly = strip(ln, s - half, s + half, side * IN, side * (IN + w))
@@ -458,12 +524,13 @@ def build(D, segs, L, out_js):
             if env is not None: poly = poly.difference(env)
             if any(poly.intersection(q["poly"]).area > 0.3 * poly.area for q in built): continue
             built.append(dict(k=k, s=s, ln=ln, side=side, w=w, island=island, poly=poly, len=length))
+            sizes.append((st["name"], "/".join(st["lines"]), island, round(w, 1), length, found and round(found[0]), found and round(found[1], 1)))
 
         # A platform serves both directions, and the two tracks are not quite parallel (nor is each route of a
         # terminal): wherever a track stops here, the floor reaches its edge beside the platform it faces.
         for k, s, ln, _ in tracks:
             for side in (1, -1):
-                lip = strip(ln, max(0, s - 65), min(ln.length, s + 65), side * IN, side * (IN + 1.6))
+                lip = strip(ln, max(0, s - 100), min(ln.length, s + 100), side * IN, side * (IN + 1.6))
                 lip = shapely.make_valid(lip)
                 env = envelope(lip, solid_lo, F)
                 if env is not None: lip = lip.difference(env)
@@ -475,6 +542,9 @@ def build(D, segs, L, out_js):
 
         others = shapely.union_all([q["poly"] for q in built])
         here, first_step = [], len(stair_g)
+        near_ = road_tree.query(Point(st["x"], st["z"]).buffer(220), predicate="intersects")
+        street = shapely.union_all([roads_[j][0].buffer(roads_[j][1] + 0.45, quad_segs=2) for j in near_])
+        shapely.prepare(street)
         for q in built:
             ln, s, side, w, island, half = q["ln"], q["s"], q["side"], q["w"], q["island"], q["len"] / 2
             def at_(a, o, ln=ln, s=s, side=side):
@@ -483,7 +553,7 @@ def build(D, segs, L, out_js):
             def band(a0, a1, o0, o1, ln=ln, s=s, side=side):
                 a0, a1 = max(a0, 0.2 - s), min(a1, ln.length - 0.2 - s)
                 return strip(ln, s + a0, s + a1, side * o0, side * o1) if a1 - a0 > 0.05 else Polygon()
-            flights, taken, holes = [], [], []
+            flights, taken, holes, gaps_, mine_ = [], [], [], [], []
             N = math.ceil((F - 0.05) / 0.38)   # from road level (0): a foot may land on a street
             wd = min(2.2, w - 0.6)
             o0 = IN + (w - wd) / 2 if island else IN + 0.3
@@ -497,14 +567,128 @@ def build(D, segs, L, out_js):
                 flights.append([round(v, 2) for v in (*foot, *top, wd, 0.12, F)])
                 end = at_(a_foot + e * 0.6, o0 + wd / 2)
                 st["stairs"].append(dict(x=round(end[0], 1), z=round(end[1], 1)))
-            for e in (-1, 1):
-                a_end, a_foot = e * half, e * (half + N * RUN)
-                if s + a_foot < 1 or s + a_foot > ln.length - 1: continue
-                whole = band(*sorted((a_end + e * 0.05, a_foot)), o0, o0 + wd)
+            def fits(a_top, e, o):   # room for a flight: on the line, clear of trains, platforms and water
+                a_foot = a_top + e * N * RUN
+                if s + a_foot < 1 or s + a_foot > ln.length - 1: return False
+                whole = band(*sorted((a_top + e * 0.05, a_foot)), o, o + wd)
                 hit = envelope(whole, 0, F)
-                if (hit is not None and hit.intersection(whole).area > 0.3) or whole.intersects(others.buffer(-0.3)) or water.intersects(whole.buffer(1.5)): continue
-                flight(a_end, e, o0, wd)
-                landing = band(*sorted((a_end - e * 0.2, a_foot + e * 2.0)), o0 - 0.4, o0 + wd + 0.4)   # and room to step off
+                return not ((hit is not None and hit.intersection(whole).area > 0.3) or water.intersects(whole.buffer(1.5)) or
+                            (o == o0 and abs(a_top) >= half and whole.intersects(others.buffer(-0.3))) or (o != o0 and whole.intersects(others)))
+            def low_part(a_top, e, o):   # where a flight and the step off it are solid below the headroom of a road
+                n0 = next((n for n in range(N) if F * (N - n) / N < CLEAR + 0.5), 0) if st["type"] == "elevated" else 0
+                return band(*sorted((a_top + e * RUN * n0, a_top + e * (RUN * N + 0.9))), o - 0.05, o + wd + 0.05)
+            def road_area(g): return street.intersection(g).area if street.intersects(g) else 0.0
+            def off_road(end):
+                """Where the flight from this end of the platform (or one led there by a walkway or a bridge across to
+                the pavement) comes down clear of every roadway: (top along, direction, offset) with the least detour."""
+                a_end = end * half
+                if fits(a_end, end, o0) and road_area(low_part(a_end, end, o0)) < 0.2: return a_end, end, o0
+                cand = [(abs(k), k, end, 0.0) for k in range(-int(2 * half - N * RUN - 1), 31, 2) if k]
+                if not island:   # sideways, over the kerb: beyond the platform's outer edge
+                    first = IN + w + 0.25 - o0
+                    cand += [(6 + 2 * (first + x) + abs(a - a_end) * 0.4, a - a_end, d, first + x)
+                             for x in range(0, 22) for a in range(int(-half) + 3, int(half) - 2, 6) for d in (end, -end)]
+                best = None
+                for cost, k, d, off in sorted(cand):
+                    if best and cost >= best[0]: break
+                    a_top, o = a_end + (end * k if off == 0 else k), o0 + off
+                    if road_area(low_part(a_top, d, o)) >= 0.2: continue
+                    if F < CLEAR + 0.25:   # a low platform: the way to the stairs stands on the ground too
+                        way_ = (band(*sorted((a_top - d * 1.8, a_top)), IN + w - 0.1, o + wd) if off else
+                                band(*sorted((a_end, a_top)), o, o + wd) if end * k > 0 else Polygon())
+                        if road_area(way_) >= 0.2: continue
+                    foot = band(*sorted((a_top, a_top + d * (N * RUN + 0.9))), o - 0.3, o + wd + 0.3)
+                    if any(foot.intersects(t) for t in mine_) or not fits(a_top, d, o): continue
+                    if off == 0 and end * k > 0 and envelope(band(*sorted((a_end, a_top)), o, o + wd), F - 0.3, F) is not None: continue
+                    built_on = len(houses_tree.query(foot.buffer(-0.2), predicate="intersects")) > 0
+                    total = cost + (25 if built_on else 0)
+                    if best is None or total < best[0]: best = (total, a_top, d, o)
+                return best[1:] if best else None
+            def overpass(end):
+                """An island platform over a street: stairs up to a bridge above the trains, across to the pavement and down."""
+                H = F + 4.6
+                wu = min(1.6, max(1.1, w / 2 - 1.1))
+                om = IN + w / 2 - wu - 0.3                 # beside the canopy posts
+                a_t = end * (half - 1.0)
+                n1, n2 = math.ceil((H - F) / 0.36), math.ceil((H - 0.05) / 0.38)
+                a_up = a_t - end * n1 * RUN
+                best = None
+                for x in range(0, 24):
+                    for od in (IN + w + IN + 0.6 + x, -(IN + 0.6 + x) - wd):
+                        for dd in (end, -end):
+                            top = a_t + end * 1.8 if dd == end else a_t
+                            foot_a = top + dd * n2 * RUN
+                            if best or s + foot_a < 1 or s + foot_a > ln.length - 1: continue
+                            solid = band(*sorted((top + dd * RUN * next(n for n in range(n2) if H * (n2 - n) / n2 < CLEAR + 0.5), foot_a + dd * 0.9)), od - 0.05, od + wd + 0.05)
+                            if road_area(solid) >= 0.2: continue
+                            whole = band(*sorted((top + dd * 0.05, foot_a)), od, od + wd)
+                            hit = envelope(whole, 0, H)
+                            if (hit is not None and hit.intersection(whole).area > 0.3) or water.intersects(whole) or any(whole.intersects(t) for t in mine_) or whole.intersects(others): continue
+                            best = (od, dd, top)
+                if not best: return False
+                od, dd, top = best
+                for n in range(n1):
+                    h = round(F + (H - F) * (n + 1) / n1, 1)
+                    box_(round(h - 0.5, 1), h, 0x6E6A64, band(*sorted((a_up + end * RUN * n, a_up + end * RUN * (n + 1))), om, om + wu))
+                flights.append([round(v, 2) for v in (*at_(a_up, om + wu / 2), *at_(a_t, om + wu / 2), wu, F, H)])
+                a0, a1 = sorted((a_t, a_t + end * 1.8))
+                o0_, o1_ = min(om, od), max(om + wu, od + wd)
+                deck_g = band(a0, a1, o0_, o1_)
+                box_(H - 0.25, H, floor_col, deck_g); trim_hi.append(deck_g)
+                for edge, opening in ((a_t, [(om, om + wu)] + ([(od, od + wd)] if dd != end else [])), (a_t + end * 1.8, [(od, od + wd)] if dd == end else [])):
+                    a_ = min(max(edge - 0.06, a0), a1 - 0.12)
+                    at_o = o0_
+                    for g0, g1 in sorted(opening) + [(o1_, o1_)]:
+                        if g0 - at_o > 0.2: box_(H + 0.7, H + 1.1, rail_col, band(a_, a_ + 0.12, at_o, g0))
+                        at_o = max(at_o, g1)
+                for o_ in (o0_, o1_ - 0.12): box_(H + 0.7, H + 1.1, rail_col, band(a0, a1, o_, o_ + 0.12))
+                for n in range(n2):
+                    h = round(H * (n2 - n) / n2, 1)
+                    box_(round(h - 0.5, 1) if h > 1.3 else 0, h, 0x6E6A64, band(*sorted((top + dd * RUN * n, top + dd * RUN * (n + 1))), od, od + wd))
+                foot_a = top + dd * n2 * RUN
+                flights.append([round(v, 2) for v in (*at_(foot_a, od + wd / 2), *at_(top, od + wd / 2), wd, 0.12, H)])
+                end_ = at_(foot_a + dd * 0.6, od + wd / 2)
+                st["stairs"].append(dict(x=round(end_[0], 1), z=round(end_[1], 1)))
+                mine_.append(band(*sorted((top, foot_a)), od - 0.1, od + wd + 0.1))
+                taken.append(sorted((round(a_up, 1), round(a_t, 1))))
+                landing = band(*sorted((top - dd * 0.2, foot_a + dd * 2.0)), od - 0.4, od + wd + 0.4)
+                stair_g.append(landing); trim_lo.append(landing); trim_hi.append(landing)
+                return True
+            for e in (-1, 1):
+                a_end = e * half
+                found = off_road(e)
+                if found is None:   # no way off the road: over the top, or the plain flight if there is room for it at all
+                    if island and st["type"] != "subway" and fits(a_end, e, o0) and overpass(e): moved_.append(st["name"]); continue
+                    if not fits(a_end, e, o0): continue
+                    found = (a_end, e, o0); in_road_left.append(st["name"])
+                a_top, d, o = found
+                flight(a_top, d, o, wd)
+                mine_.append(band(*sorted((a_top, a_top + d * N * RUN)), o - 0.1, o + wd + 0.1))
+                deck_g = []
+                if o != o0:   # a bridge from the platform's edge out to the head of the stairs
+                    moved_.append(st["name"])
+                    a0, a1 = sorted((a_top - d * 1.8, a_top))
+                    deck_g.append(band(a0, a1, IN + w - 0.1, o + wd))
+                    for r_ in (band(a0, a0 + 0.12, IN + w, o + wd) if d > 0 else band(a1 - 0.12, a1, IN + w, o + wd),
+                               band(a1 - 0.12, a1, IN + w, o) if d > 0 else band(a0, a0 + 0.12, IN + w, o), band(a0, a1, o + wd - 0.12, o + wd)):
+                        box_(F + 0.7, F + 1.1, rail_col, r_)
+                    gaps_.append((a0, a1))
+                elif (a_top - a_end) * e > 0.05:   # a walkway on from the end of the platform
+                    moved_.append(st["name"])
+                    a0, a1 = sorted((a_end - e * 0.1, a_top))
+                    deck_g.append(band(a0, a1, o, o + wd))
+                    for o_ in (o, o + wd - 0.12): box_(F + 0.7, F + 1.1, rail_col, band(a0, a1, o_, o_ + 0.12))
+                elif (a_end - a_top) * e > 0.05:   # inside the platform: an opening in it
+                    moved_.append(st["name"])
+                    stop_ = a_end + e * 0.1
+                    if st["type"] == "elevated" and F > 6:   # the floor closes again once there is headroom under it
+                        down = a_top + d * RUN * math.ceil(N * 0.6)
+                        if (stop_ - down) * e > 0: stop_ = down
+                    hole = band(*sorted((a_top, stop_)), o, o + wd)
+                    holes.append(hole); taken.append(sorted((round(a_top, 1), round(min(stop_, a_end, key=lambda v: v * e), 1))))
+                for g_ in deck_g:
+                    box_(0 if F < 2.5 else F - 0.25, F, floor_col, g_); trim_hi.append(g_)
+                landing = band(*sorted((a_top - d * 0.2, a_top + d * (N * RUN + 2.0))), o - 0.4, o + wd + 0.4)   # and room to step off
                 stair_g.append(landing); trim_lo.append(landing); trim_hi.append(landing)
             if not flights:   # no room past the ends: the stair goes down through the platform instead
                 width = min(1.8, w - 1.1)
@@ -524,6 +708,8 @@ def build(D, segs, L, out_js):
             if holes: slab = shapely.make_valid(slab.difference(shapely.union_all(holes)))
             box_(solid_lo, F, floor_col, slab)
             rails = [] if island else [[-half, half]]
+            for g0, g1 in sorted(gaps_):   # the railing opens where a bridge leaves
+                rails = [r_ for a0, a1 in rails for r_ in ([a0, min(a1, g0)], [max(a0, g1), a1]) if r_[1] - r_[0] > 0.2]
             for a0, a1 in rails:
                 rail = band(a0, a1, IN + w - 0.14, IN + w)
                 hit = envelope(rail, F + 0.7, F + 1.1)   # a track that turns off across the platform edge
@@ -536,14 +722,14 @@ def build(D, segs, L, out_js):
             mid_o = IN + w / 2
             a = -cover + 1.5
             while a < cover - 1:
-                post = band(a - .12, a + .12, mid_o - .12, mid_o + .12)
-                if envelope(post, F, F + 3.6) is None: box_(F, F + 3.6, rail_col, post)
+                post = Point(at_(a, mid_o)).buffer(.14, quad_segs=2) if st["name"] in ROUND else band(a - .12, a + .12, mid_o - .12, mid_o + .12)
+                if envelope(post, F, F + 3.6) is None and not any(post.intersects(h) for h in holes): box_(F, F + 3.6, post_colour(st), post)
                 a += 9
             benches, breaks = [], []
             for share in (-0.66, 0.66): 
                 a = share * half; o = mid_o + (0.9 if island else w / 2 - 0.45)
                 seat = band(a - .9, a + .9, o - .22, o + .22)
-                if envelope(seat, F, F + 0.45) is not None: continue
+                if envelope(seat, F, F + 0.45) is not None or any(seat.intersects(h) for h in holes): continue
                 benches.append(round(a, 1)); box_(F, F + 0.45, 0x8E9496, seat)
             signs = []
             for a in (-half * .55, -half * .1, half * .45):
@@ -607,7 +793,7 @@ def build(D, segs, L, out_js):
                                 off = p_["mid"] * p_["side"]
                                 for k in range(2, 20, 3):
                                     x_, z_ = p_["axis"][k * 2] - p_["dirz"] * off, p_["axis"][k * 2 + 1] + p_["dirx"] * off
-                                    post = box(x_ - .2, z_ - .2, x_ + .2, z_ + .2)
+                                    post = box(x_ - .15, z_ - .15, x_ + .15, z_ + .15)
                                     if q.contains(Point(x_, z_)) and envelope(post, st["floor"], 5.8) is None: box_(st["floor"], 5.8, 0x8C949A, post)
                     continue
                 under = st["type"] == "elevated" and over > 0.02   # a house below the tracks stays under the deck
@@ -616,7 +802,7 @@ def build(D, segs, L, out_js):
                 if not under: shape = shape.difference(plats.buffer((9.0 if st["type"] == "median" else 3.0) if over > 0.2 else 0.4))   # clear of the platform
                 env = envelope(shape, 0, top)
                 if env is not None: shape = shape.difference(env)
-                streets = [roads_[j][0].buffer(roads_[j][1], cap_style=2) for j in road_tree.query(shape.buffer(9), predicate="intersects")]
+                streets = [roads_[j][0].buffer(roads_[j][1], cap_style=2) for j in road_tree.query(shape.buffer(25), predicate="intersects")]
                 if streets: shape = shape.difference(shapely.union_all(streets))
                 for part in polys(shapely.make_valid(shape)):
                     if part.area < 25: continue
@@ -691,7 +877,7 @@ def build(D, segs, L, out_js):
                 for n in range(int(ring.length // 30)):
                     q = ring.interpolate(n * 30 + 15)
                     sq = q.buffer(0.3, quad_segs=1)
-                    if any(roads_[j][0].distance(q) < roads_[j][1] for j in road_tree.query(q.buffer(9), predicate="intersects")): continue
+                    if any(roads_[j][0].distance(q) < roads_[j][1] + 0.45 for j in road_tree.query(q.buffer(25), predicate="intersects")): continue
                     if envelope(sq, 0, h - 1) is not None and envelope(sq, 0, h - 1).intersects(sq): continue
                     if stairs_all.distance(q) < 0.8: continue
                     box_(0, h - 1.0, 0x54402F, box(q.x - .3, q.y - .3, q.x + .3, q.y + .3)); ncol += 1
@@ -726,6 +912,10 @@ def build(D, segs, L, out_js):
         for row in listing: f.write("\t".join(map(str, row)) + "\n")
     print("4c: station buildings", collections.Counter(v for v in decided.values()), flush=True)
     types = collections.Counter(s["type"] for s in stations)
+    with open(out_js.rsplit("/", 2)[0] + "/station-platforms.tsv", "w") as f:
+        for row in sizes: f.write("\t".join(map(str, row)) + "\n")
+    print("platforms sized from a mapped outline:", sum(r[5] is not None for r in sizes), "without one:", [(r[0], r[1]) for r in sizes if r[5] is None])
+    print("stairs led off the road:", len(moved_), "left in it:", len(in_road_left), in_road_left)
     print("4c: stations", len(stations), dict(types), "platforms", sum(len(s["platforms"]) for s in stations), "no stairs", missing,
           "boxes", len(boxes), "columns", ncol, flush=True)
     over = shapely.union_all([p for lo, hi, col, sty, p in boxes if col in (0x87776A, 0xA9A59C)])

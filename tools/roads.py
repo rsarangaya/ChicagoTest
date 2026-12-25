@@ -4,11 +4,12 @@ import shapely
 from shapely import ops
 from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
-from common import lines, REGION
+from common import lines, REGION, DT
 
 WIDTH = dict(motorway=11, trunk=13, primary=16, secondary=14, tertiary=12, residential=9, unclassified=9,
              living_street=7, service=4.6)
 CLS = ["motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "living_street"]
+UNDERPASS = 300   # metres
 FOOT = ("footway", "path", "cycleway", "pedestrian")
 SUFFIX = dict(Street="St", Avenue="Ave", Drive="Dr", Boulevard="Blvd", Place="Pl", Court="Ct", Road="Rd", Parkway="Pkwy",
               Lane="Ln", Terrace="Ter", Plaza="Plz", Expressway="Expy", Highway="Hwy")
@@ -46,11 +47,14 @@ def pieces(s, extra=()):
     """The surface parts of one segment (no tunnels), cut where a rule changes: (a, b, level, line)."""
     g = s["g"]
     if g.geom_type != "LineString" or g.length < 0.5: return
-    for a, b in cuts(s, extra):
-        t = (a + b) / 2
-        fl = rule(s.get("road_flags") or s.get("rail_flags"), t, "values") or []
-        lv = rule(s.get("level_rules"), t, "value") or 0
-        if "is_tunnel" in fl or lv < 0: continue
+    parts = [(a, b, "is_tunnel" in (rule(s.get("road_flags") or s.get("rail_flags"), (a + b) / 2, "values") or []),
+              rule(s.get("level_rules"), (a + b) / 2, "value") or 0) for a, b in cuts(s, extra)]
+    # a street's short dip under a railway or through a building is drawn on the ground like the rest of it, or the street
+    # would stop there; long tunnels, and everything underground downtown (where streets lie over one another), are left out
+    under = sum(b - a for a, b, tunnel, lv in parts if tunnel or lv < 0) * g.length
+    short = s.get("subtype") == "road" and s.get("class") in CLS and s.get("class") != "unclassified" and under < UNDERPASS and not g.intersects(shapely.box(*DT)) and "Lower" not in ((s.get("names") or {}).get("primary") or "")
+    for a, b, tunnel, lv in parts:
+        if (tunnel or lv < 0) and not short: continue
         p = ops.substring(g, a, b, normalized=True)
         if p.geom_type == "LineString": yield a, b, lv, p
 
@@ -64,8 +68,9 @@ def rails(segs):
     return elev, grade
 
 
-def graph(segs, signals, longest=800):
+def graph(segs, signals, narrowed={}, longest=800):
     """Returns nodes [(x, z, signal)] and edges [(a, b, cls, oneway, width, pts, name)], positions on the 0.1 m grid."""
+    import widths
     drive = [s for s in segs if s["subtype"] == "road" and s["class"] in CLS]
     use = collections.Counter(c["connector_id"] for s in drive for c in s["connectors"])
     P = lambda p: (round(p[0] * 10), round(p[1] * 10))
@@ -74,9 +79,8 @@ def graph(segs, signals, longest=800):
         c = s["class"]
         con = {k["at"]: k["connector_id"] for k in s["connectors"] if use[k["connector_id"]] > 1 or k["at"] in (0, 1)}
         ow, name = oneway(s), street(s)
-        w = WIDTH[c] * (0.8 if ow and c in ("primary", "secondary", "tertiary") else 1)
         ends = {k["at"]: k["connector_id"] for k in s["connectors"]}
-        for a, b, lv, p in pieces(s, con):
+        for a, b, lv, p, w, _ in widths.parts(s, narrowed, con):
             keys = [ends.get(at) or con.get(at) or f"{s['id']}@{at:.6f}" for at in (a, b)]
             q = list(p.simplify(0.4).coords)
             if ow == -1: q.reverse(); keys.reverse()
