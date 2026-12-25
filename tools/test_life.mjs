@@ -583,7 +583,7 @@ async function standing(name) {
       const c = tr.cars[i];
       if (!c.active || c.conn || Math.hypot(c.x - x, c.z - z) > 160 || Math.hypot(c.x - x, c.z - z) < 20) continue;
       const P = tr.path(c.d, c.lane), q = tr.sample(P, (P.len - P.t1 + P.t0) / 2, {});
-      if (list.every(v => Math.hypot(v.pos.x - q.x, v.pos.z - q.z) > 30)) list.push({ pos: new Vector3(q.x - q.tz * 1.6, 0, q.z + q.tx * 1.6), yaw: Math.atan2(-q.tx, -q.tz) });
+      if (list.every(v => Math.hypot(v.pos.x - q.x, v.pos.z - q.z) > 30)) list.push({ pos: new Vector3(q.x - q.tz * 1.6, q.y, q.z + q.tx * 1.6), yaw: Math.atan2(-q.tx, -q.tz) });
     }
   }
   for (let m = 1; m <= 10; m++) {
