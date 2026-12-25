@@ -158,6 +158,17 @@ compare('car turn + handbrake', 5, (t, g) => {
   check('car drifts and recovers', maxSlip > 0.35 && maxSlip < 1.3 && slip() < 0.05, `slip max ${(maxSlip * 57.3).toFixed(0)} deg, after 1.5 s throttle ${(held * 57.3).toFixed(0)} deg, end ${(slip() * 57.3).toFixed(1)} deg`);
 }
 {
+  // a drift held for 5 s on throttle and steering, then ended straight
+  const g = world([]), v = car(g);
+  const slip = () => Math.abs(Math.atan2(v.vel.x * Math.cos(v.yaw) - v.vel.z * Math.sin(v.yaw), -v.vel.x * Math.sin(v.yaw) - v.vel.z * Math.cos(v.yaw)));
+  run(g, 60, 4, () => { g.input.moveY = 1; });
+  run(g, 60, 0.6, () => { g.input.moveX = 1; g.input.held.add('Space'); });
+  let lo = 9, hi = 0, slow = 99;
+  run(g, 60, 5, () => { g.input.held.delete('Space'); }, () => { lo = Math.min(lo, slip()); hi = Math.max(hi, slip()); slow = Math.min(slow, v.speed); });
+  run(g, 60, 1.5, () => { g.input.moveX = 0; });
+  check('a drift holds 5 s and ends straight', lo > 0.25 && hi < 1.2 && slow > 9 && slip() < 0.05 && !v.drift, `slip ${(lo * 57.3).toFixed(0)}-${(hi * 57.3).toFixed(0)} deg, ${(slow * 3.6).toFixed(0)} km/h or more, end ${(slip() * 57.3).toFixed(1)} deg`);
+}
+{
   const g = world([{ x0: -20, x1: 20, z0: -31, z1: -30, y0: 0, y1: 10 }]), v = car(g);
   let minZ = 0;
   run(g, 30, 4, () => { g.input.moveY = 1; }, () => { minZ = Math.min(minZ, v.p.z); });

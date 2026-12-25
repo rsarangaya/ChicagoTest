@@ -24,6 +24,19 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
 const COLORS = [0xd8432f, 0x2f6fd8, 0xf2b632, 0x2fa37a, 0xe8e4da, 0x5b4a9e, 0x333842];
 
+// How a car drives, one row per type. Accelerations in m/s2, speeds in m/s; front and rear are the axles' distances
+// from the middle. grip is the most the tyres give sideways on dry asphalt, inertia the yaw inertia per kg (m2),
+// loose how readily power steps the tail out, soft how far the body leans.
+export const CAR_TYPES = {
+  sedan: { mass: 1450, accel: 6.35, top: 53, brake: 12, grip: 15.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1 },
+};
+const PEAK = 0.11; // slip angle at which a tyre gives its most, rad
+// share of that most at slip angle a: rises quickly, then falls only a little, so a slide can be caught
+function tyre(a) {
+  const t = Math.abs(a) / PEAK, f = t < 1 ? t * (2 - t) : Math.max(0.82, 1 - (t - 1) * 0.1);
+  return a < 0 ? -f : f;
+}
+
 // hull circles covering the drawn body: [offset forward of the middle, offset to the right, radius]
 const HULL = {
   car: { c: [[1.42, 0, 0.93], [0, 0, 0.93], [-1.42, 0, 0.93], [1.82, 0.5, 0.5], [1.82, -0.5, 0.5], [-1.82, 0.5, 0.5], [-1.82, -0.5, 0.5],
@@ -106,10 +119,14 @@ class Vehicle {
     this.p = this.pos.clone();
     this.prev = this.pos.clone();
     this.pyaw = yaw; this.prevYaw = yaw;
-    this.yawRate = 0; this.steer = 0; this.grip = 9; this.throttle = 0; this.drift = false;
+    this.yawRate = 0; this.steer = 0; this.throttle = 0; this.drift = false;
+    this.kind = 'sedan';
+    this.driftK = 0; this.driftDir = 0; this.calm = 0; this.lastIn = 0; this.flickT = 0; // drifting: how far, which way
+    this.ax = 0; this.ay = 0; this.pitchV = 0; this.rollV = 0; // filtered accelerations (forward, right), the body's springs
+    this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
     this.grounded = true; this.awake = false; this.sink = 0;
     this.visY = 0; this.pitch = 0; this.roll = 0; this.leanP = 0; this.leanR = 0; this.spin = 0; this.rotorSpeed = 0; this.rotorA = 0;
-    this.groundPitch = 0; this.groundRoll = 0; this.prevVf = 0; this.bumpT = 0;
+    this.groundPitch = 0; this.groundRoll = 0; this.bumpT = 0;
     this.home = { x, y, z, yaw };
     this.parked = false;
     this.transient = false; this.anchor = null;
@@ -269,7 +286,7 @@ export class Vehicles {
     this.lastUsed = v;
     v.occupied = true; v.awake = true; v.steer = 0;
     v.p.copy(v.pos); v.prev.copy(v.pos); v.pyaw = v.prevYaw = v.yaw;
-    v.grip = 9;
+    v.driftK = v.driftDir = v.lastIn = v.flickT = 0;
     this._detailed(v, true);
     player.enterVehicle(v);
     player.root.visible = v.type === 'boat';
@@ -402,7 +419,7 @@ export class Vehicles {
       if (s) { v.p.set(s.x, WATER_Y, s.z); v.pyaw = s.yaw; }
       else { v.p.set(v.home.x, v.home.y, v.home.z); v.pyaw = v.home.yaw; }
     } else v.p.y += 6;
-    v.vel.set(0, 0, 0); v.yawRate = 0; v.sink = 0; v.grounded = v.type !== 'heli';
+    v.vel.set(0, 0, 0); v.yawRate = 0; v.sink = 0; v.ax = v.ay = v.driftK = 0; v.drift = false; v.grounded = v.type !== 'heli';
     v.crumbs = v.back = v.stall = 0;
     v.prev.copy(v.p); v.pos.copy(v.p); v.prevYaw = v.yaw = v.pyaw; v.visY = 0; v.awake = true;
   }
@@ -692,11 +709,6 @@ export class Vehicles {
     let y = v.pos.y + v.visY, pitch = 0, roll = 0;
     if (v.type === 'car') {
       const vf = v.vel.x * -Math.sin(v.yaw) + v.vel.z * -Math.cos(v.yaw);
-      const vr = v.vel.x * Math.cos(v.yaw) - v.vel.z * Math.sin(v.yaw);
-      const acc = clamp((vf - v.prevVf) / Math.max(dt, 1e-3), -18, 18);
-      v.prevVf = vf;
-      v.leanP += (acc * 0.0032 - v.leanP) * damp(7, dt);
-      v.leanR += (clamp(v.yawRate * vf * 0.0035 + vr * 0.004, -0.08, 0.08) - v.leanR) * damp(7, dt);
       v.pitch += (v.groundPitch - v.pitch) * damp(v.grounded ? 16 + v.speed * 0.5 : 2, dt); // quicker at speed, where slopes change sooner
       v.roll += (v.groundRoll - v.roll) * damp(v.grounded ? 16 : 2, dt);
       pitch = v.pitch; roll = v.roll;
@@ -744,6 +756,7 @@ export class Vehicles {
     if (v.p.y < -30) this.reset(v);
     // go to sleep once nobody is in it and nothing moves
     if (!v.occupied && v.grounded && v.sink <= 0 && v.vel.x ** 2 + v.vel.z ** 2 < 0.02 && (v.type !== 'heli' || v.rotorSpeed < 1)) {
+      if (v.type === 'car') { v.leanP = v.leanR = v.pitchV = v.rollV = v.ax = v.ay = v.driftK = 0; v.body.rotation.set(0, 0, 0); }
       v.vel.set(0, 0, 0); v.awake = false; v.prev.copy(v.p); v.pos.copy(v.p); v.speed = 0; v.yawRate = 0;
       this._detailed(v, false);
     }
@@ -893,50 +906,124 @@ export class Vehicles {
     return n;
   }
 
-  _car(v, h, input) {
-    const col = this.game.col, p = v.p, vel = v.vel;
+  // Two axles with their own slip angles (a bicycle model), stepped in world axes. The turn rate r and everything
+  // sideways count positive to the right.
+  _drive(v, h, input) {
+    const T = CAR_TYPES[v.kind] ?? CAR_TYPES.sedan, vel = v.vel;
     const throttle = input ? input.moveY : 0, steerIn = input ? input.moveX : 0;
     const hand = input ? input.down('Space') : false;
     v.throttle = throttle;
     v.steer += (steerIn - v.steer) * damp(steerIn * v.steer < 0 || !steerIn ? 14 : 9, h);
-
-    let fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
-    let vf = vel.x * fx + vel.z * fz, vr = vel.x * -fz + vel.z * fx;
-    const speed = Math.hypot(vel.x, vel.z);
-
-    if (v.grounded && v.sink <= 0) {
-      // engine, brakes, drag
-      let a = 0;
-      if (throttle > 0) a = vf < -0.5 ? 16 : 6.35 * Math.max(0, 1 - (vf / 53) ** 2) * throttle;
-      else if (throttle < 0) a = vf > 0.5 ? -15 * -throttle : vf > -12 ? 6 * throttle : 0;
-      vf += a * h;
-      if (!throttle) vf -= Math.sign(vf) * Math.min(Math.abs(vf), (input ? 1.6 + vf * vf * 0.001 : 6) * h);
-      if (hand) vf -= Math.sign(vf) * Math.min(Math.abs(vf), 3.5 * h);
-
-      // grip: drops at once with the handbrake, returns gradually, stays loose while you hold a drift on the throttle
-      const slip = Math.atan2(Math.abs(vr), Math.abs(vf) + 0.5);
-      v.drift = speed > 6 && slip > 0.16;
-      const want = hand ? 1.3 : v.drift && throttle > 0 && steerIn ? 2.8 : 9;
-      v.grip += (want - v.grip) * damp(want < v.grip ? 18 : 2.6, h);
-      const kept = vr * Math.exp(-v.grip * h);
-      // part of the lateral speed that grip removes comes back as forward speed
-      vf += Math.sign(vf || 1) * (Math.abs(vr) - Math.abs(kept)) * 0.4 * clamp(throttle, 0, 1);
-      vr = kept;
-
-      // steering: tight at low speed, limited by lateral acceleration when fast
-      const av = Math.abs(vf);
-      const curve = Math.min(0.19, 21 / (av * av + 1));
-      let rate = -v.steer * vf * curve * (hand ? 1.45 : 1);
-      if (v.drift) {
-        // do not let the tail swing right round
-        const off = Math.atan2(-vr, Math.max(vf, 1));
-        if (Math.abs(off) > 0.75) rate += Math.sign(off) * (Math.abs(off) - 0.75) * 5;
-      }
-      v.yawRate += (rate - v.yawRate) * damp(v.drift ? 6 : 11, h);
-      vel.x = fx * vf - fz * vr; vel.z = fz * vf + fx * vr;
-    } else {
-      v.yawRate *= Math.exp(-0.5 * h);
+    // a flick: hard over one way, then hard over the other at once
+    v.flickT -= h;
+    let flick = false;
+    if (Math.abs(steerIn) > 0.7) {
+      if (v.lastIn * steerIn < 0 && v.flickT > 0) flick = true;
+      v.lastIn = Math.sign(steerIn); v.flickT = 0.3;
     }
+    if (!v.grounded || v.sink > 0) {
+      v.yawRate *= Math.exp(-0.5 * h);
+      v.braking = v.reversing = false;
+      v.ax -= v.ax * damp(8, h); v.ay -= v.ay * damp(8, h);
+      this._lean(v, h, T);
+      return;
+    }
+
+    const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw), rx = -fz, rz = fx;
+    const vf = vel.x * fx + vel.z * fz, vr = vel.x * rx + vel.z * rz;
+    const speed = Math.hypot(vel.x, vel.z), ahead = vf < 0 ? -1 : 1;
+    let r = -v.yawRate;
+    // the angle between where it points and where it goes: positive when it goes right of its nose
+    const beta = Math.atan2(vr, Math.max(Math.abs(vf), 1));
+
+    // engine, brakes, drag
+    let a = 0;
+    v.braking = (throttle > 0 && vf < -0.5) || (throttle < 0 && vf > 0.5);
+    v.reversing = throttle < 0 && !v.braking;
+    if (v.braking) a = T.brake * throttle * (throttle > 0 ? 1.3 : 1);
+    else if (throttle > 0) a = T.accel * Math.max(0, 1 - (vf / T.top) ** 2) * throttle;
+    else if (throttle < 0) a = vf > -12 ? 6 * throttle : 0;
+    let drag = !throttle ? (input ? 1.6 + vf * vf * 0.001 : 6) : 0;
+    if (hand) drag += 3.5;
+
+    // drifting: started with the handbrake, a flick or a slide on the throttle, kept with the throttle
+    if (speed > 9 && vf > 0 && Math.abs(steerIn) > 0.2 && (hand || flick || (Math.abs(beta) > 0.3 && throttle > 0.5))) {
+      if (!v.drift || flick) v.driftDir = Math.sign(steerIn);
+      v.drift = true; v.calm = 0;
+    } else if (v.drift) {
+      v.calm = Math.abs(beta) < 0.1 ? v.calm + h : 0;
+      if (speed < 7 || vf < 0 || (!hand && throttle < 0.3) || v.calm > 0.15) v.drift = false;
+    }
+    v.driftK += ((v.drift ? 1 : 0) - v.driftK) * damp(v.drift ? 9 : 5, h);
+
+    // the front wheels: less lock the faster it goes, and turned into a slide to help hold and catch it
+    const L = T.front + T.rear;
+    const lock = Math.min(0.58, L * T.grip * 1.1 / (speed * speed + 1) + PEAK * 1.15);
+    let d = v.steer * lock;
+    if (speed > 6 && vf > 0 && Math.abs(beta) > 0.06) d = clamp(d + clamp(beta, -0.6, 0.6) * 0.7, -0.62, 0.62);
+
+    // what each axle carries: braking loads the front, throttle the rear; cornering costs a little of both
+    const wf = clamp(0.5 - v.ax * 0.009, 0.4, 0.6), wr = 1 - wf;
+    const mu = T.grip * (1 - Math.min(0.08, Math.abs(v.ay) * 0.004));
+    let rear = 1.07;
+    if (hand) rear *= 0.35;
+    else if (throttle > 0.5 && speed > 4) rear *= 1 - T.loose * throttle * Math.abs(v.steer) * clamp((24 - speed) / 12, 0, 1);
+    const u = Math.max(Math.abs(vf), 3);
+    v.slipF = Math.atan((vr + r * T.front) / u) - d * ahead;
+    v.slipR = Math.atan((vr - r * T.rear) / u);
+    const Ff = -mu * 0.97 * wf * tyre(v.slipF), Fr = -mu * rear * wr * tyre(v.slipR);
+    r += (T.front * Ff - T.rear * Fr) / T.inertia * h;
+    r *= Math.exp(-(v.steer ? 0.4 : 2.5) * h);
+    // never let the tail swing right round
+    if (!hand && vf > 3 && Math.abs(beta) > 0.6) r += Math.sign(beta) * (Math.abs(beta) - 0.6) * 25 * h;
+
+    // forces on the middle
+    const along = a - Ff * Math.sin(d) * 0.35 * ahead, side = Ff + Fr;
+    let ax = fx * along + rx * side, az = fz * along + rz * side;
+    if (v.driftK > 0.001 && speed > 1) {
+      // in a drift the path bends by how much you steer into it, and the nose holds an angle to the path
+      const into = clamp(steerIn * v.driftDir, -1, 1), dir = v.driftDir, k = v.driftK;
+      const bend = dir * mu * Math.max(0, 0.5 + 0.3 * into) * Math.min(1, Math.abs(beta) / 0.4 + Math.max(0, into));
+      const push = Math.max(0, throttle) * T.accel * Math.max(0, 1 - (speed / (T.top * 0.6)) ** 2) * 0.7 - 1.2 - (hand ? 4 : 0);
+      const ux = vel.x / speed, uz = vel.z / speed;
+      ax += (ux * push - uz * bend - ax) * k; az += (uz * push + ux * bend - az) * k;
+      // letting go of the wheel or counter-steering straightens it up
+      const want = into > 0.1 ? -dir * (0.35 + 0.3 * into) : 0;
+      const turn = (-uz * ax + ux * az) / speed; // how fast the path turns
+      r += (turn + (beta - want) * 4 - r) * damp(12 * k, h);
+    }
+    vel.x += ax * h; vel.z += az * h;
+    if (drag) {
+      const now = Math.hypot(vel.x, vel.z);
+      if (now > 0) { const keep = Math.max(0, now - drag * h) / now; vel.x *= keep; vel.z *= keep; }
+    }
+
+    // too slow for slip angles: the wheels simply roll where they point
+    const roll = clamp((speed - 1.5) / 4, 0, 1);
+    if (roll < 1) {
+      const k = damp(30 * (1 - roll), h), f2 = vel.x * fx + vel.z * fz;
+      const rk = f2 * Math.tan(d) / L, to = (rk * T.rear - (vel.x * rx + vel.z * rz)) * k;
+      r += (rk - r) * k;
+      vel.x += rx * to; vel.z += rz * to;
+      if (!throttle && speed < 0.3) { const keep = Math.exp(-8 * h); vel.x *= keep; vel.z *= keep; }
+    }
+    v.yawRate = -r;
+    v.ax += (clamp(along - ahead * drag, -18, 18) - v.ax) * damp(8, h);
+    v.ay += (clamp(ax * rx + az * rz, -20, 20) - v.ay) * damp(8, h);
+    this._lean(v, h, T);
+  }
+
+  // the body pitches and rolls on a damped spring
+  _lean(v, h, T) {
+    const pitch = clamp(v.ax * 0.0042, -0.06, 0.05) * T.soft, roll = clamp(-v.ay * 0.0046, -0.07, 0.07) * T.soft;
+    v.pitchV += ((pitch - v.leanP) * 110 - v.pitchV * 12) * h; v.leanP += v.pitchV * h;
+    v.rollV += ((roll - v.leanR) * 110 - v.rollV * 12) * h; v.leanR += v.rollV * h;
+  }
+
+  _car(v, h, input) {
+    const col = this.game.col, p = v.p, vel = v.vel;
+    this._drive(v, h, input);
+    let fx, fz;
     v.pyaw = wrap(v.pyaw + v.yawRate * h);
     // without grip the velocity keeps its direction while the nose turns
     p.x += vel.x * h; p.z += vel.z * h;
@@ -994,7 +1081,7 @@ export class Vehicles {
       vel.y = -1.3; v.grounded = false;
       v.groundPitch = -0.25;
       if (v.sink > 4) { // back to where it was parked
-        v.sink = 0; v.grounded = true; vel.set(0, 0, 0); v.yawRate = 0;
+        v.sink = 0; v.ax = v.ay = v.driftK = 0; v.drift = false; v.grounded = true; vel.set(0, 0, 0); v.yawRate = 0;
         p.set(v.home.x, v.home.y, v.home.z); v.pyaw = v.home.yaw; v.prev.copy(p); v.prevYaw = v.pyaw;
         v.groundPitch = v.pitch = 0;
       }
