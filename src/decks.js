@@ -11,6 +11,7 @@ const SAME = 2.2; // heights closer than this are one level: the roads join
 const WALLED = 2.5; // a ramp lower than this stands on a wall, not on air
 const OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
 const CLEAR = 1.1, TAPER = 16;
+const BLEND = 1.5, FADE = 8; // m: heights closer than BLEND are draped onto one another, over FADE m along
 const AHEAD = 4.5; // m: how far past a road's end another road still makes a crossing of it
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
 
@@ -54,10 +55,53 @@ export function deckModel(city) {
     hit.y = heightAt(g.e, g.s0 + u);
     return hit;
   };
-  // the height the surface of road e is drawn at, s metres along it: the graph's own, which cars follow. Overlapping
-  // carriageways are given one height in the data (tools/levels.py); bending a ribbon onto its neighbour here made
-  // ridges and drops.
-  const surface = (e, s) => heightAt(e, s);
+  // Where the roads of two heights less than BLEND apart lie over one another, both are draped: each counts by how
+  // deep the point lies in it, so a shoulder takes the height of the lane it reaches into and overlapping lanes meet.
+  // A road on the ground cannot move; the raised one comes down to it. The same height is drawn and driven on.
+  const depth = (d, o) => Math.max(0, Math.min(1, (o.w / 2 + SHOULDER - d) / (SHOULDER + o.w / Math.max(1, Math.round(o.w / 3.6)))));
+  const meet = (e, x, z, y, off) => {
+    if (y < 0.02) return y;
+    let all = null;
+    for (const g of near(x, z)) {
+      if (g.e === e || g.e.cls > 6) continue;
+      const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
+      if (u < -g.e.w || u > g.l + g.e.w) continue;
+      const h = at(g, x, z), dy = Math.abs(h.y - y);
+      if (dy >= BLEND || h.d >= g.e.w / 2 + SHOULDER) continue;
+      const w = depth(h.d, g.e) * Math.min(1, (BLEND - dy) / 0.5);
+      all ??= [{ y, w: Math.max(0.15, depth(off, e)) }];
+      // the pieces of one carriageway, and the two sides of a joint, count once
+      const same = all.find((q) => Math.abs(q.y - h.y) < 0.05);
+      if (same) same.w = Math.max(same.w, w); else all.push({ y: h.y, w });
+    }
+    if (!all) return y;
+    let sum = 0, n = 0, ground = 0;
+    for (const q of all) {
+      if (q.y < 0.02) ground = Math.max(ground, q.w);
+      else { sum += q.w * q.y; n += q.w; }
+    }
+    return sum / n * (1 - ground);
+  };
+  // where on e is s, running straight on past its ends
+  const along = (e, s) => {
+    const p = e.pts;
+    let i = 0, l = Math.hypot(p[2] - p[0], p[3] - p[1]);
+    while (i < p.length - 4 && s > l) { s -= l; i += 2; l = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); }
+    const tx = (p[i + 2] - p[i]) / (l || 1), tz = (p[i + 3] - p[i + 1]) / (l || 1);
+    return [p[i] + tx * s, p[i + 1] + tz * s, tx, tz];
+  };
+  // the height road e is drawn and driven at, s metres along it at (x, z). The change is averaged over FADE m along
+  const surface = (e, s, x, z) => {
+    const y = heightAt(e, s);
+    if (x === undefined) return y;
+    const [cx, cz, tx, tz] = along(e, s), o = (z - cz) * tx - (x - cx) * tz;
+    let sum = 0;
+    for (let k = -2; k <= 2; k++) {
+      const s2 = s + k * FADE / 4, [px, pz, ux, uz] = along(e, s2), v = heightAt(e, Math.max(0, Math.min(e.len, s2)));
+      sum += meet(e, px - uz * o, pz + ux * o, v, Math.abs(o)) - v;
+    }
+    return Math.max(0, y + sum / 5);
+  };
   // is (x, z) at height y on the carriageway of a road other than e, so that nothing may be stood up there?
   const covered = (e, x, z, y, margin = -0.15) => near(x, z).some((g) => {
     const o = g.e;
@@ -179,9 +223,22 @@ function sections(m, e) {
   // coming out of a wider road the deck narrows over TAPER m, not in a step: its parapet would cross the outer lanes
   const taper = Math.min(TAPER, len / 2), ends = [wider(m, e, 0), wider(m, e, 1)].map((w) => (w / 2 + SHOULDER) / (e.w / 2 + SHOULDER) - 1);
   for (const s of [ends[0] > 0 ? taper : -1, ends[1] > 0 ? len - taper : -1]) if (s > 0 && stations.every((v) => Math.abs(v - s) > 0.4)) stations.push(s);
+  // close together where the road is draped onto another
+  const hw = e.w / 2 + SHOULDER, drapedAt = (s) => {
+    let j = 0;
+    while (j < n - 2 && s > cum[j + 1]) j++;
+    const [tx, tz] = dir(j), x = p[j * 2] + tx * (s - cum[j]), z = p[j * 2 + 1] + tz * (s - cum[j]), y = heightAt(e, s);
+    return [-1, -0.5, 0, 0.5, 1].some((k) => Math.abs(m.surface(e, s, x - tz * hw * k, z + tx * hw * k) - y) > 0.02);
+  };
+  let draped = false;
+  if (near2(m, e)) for (let s = 1; s < len; s += 2) {
+    if (!drapedAt(s)) continue;
+    draped = true;
+    if (stations.every((v) => Math.abs(v - s) > 0.8)) stations.push(s);
+  }
   stations.sort((a, b) => a - b);
   let i = 0;
-  return stations.map((s, k) => {
+  const rows = stations.map((s, k) => {
     while (i < n - 2 && s > cum[i + 1] + 1e-3) i++;
     const [tx, tz] = dir(i), x = p[i * 2] + tx * (s - cum[i]), z = p[i * 2 + 1] + tz * (s - cum[i]);
     // the direction on the other side of a vertex, or of the node in the road that carries straight on
@@ -199,6 +256,27 @@ function sections(m, e) {
     const k3 = 1 + Math.max(ends[0] * Math.max(0, 1 - s / taper), ends[1] * Math.max(0, 1 - (len - s) / taper));
     return { s, x, z, rx: rx * k3, rz: rz * k3 };
   });
+  rows.draped = draped;
+  return rows;
+}
+
+// is there a road over or beside e, at another height less than BLEND from its own, anywhere along it?
+function near2(m, e) {
+  const p = e.pts;
+  for (let k = 0, s0 = 0; k + 3 < p.length; k += 2) {
+    const dx = p[k + 2] - p[k], dz = p[k + 3] - p[k + 1], l = Math.hypot(dx, dz);
+    for (let u = 0; u <= l; u += 6) {
+      const x = p[k] + dx / (l || 1) * u, z = p[k + 1] + dz / (l || 1) * u, y = heightAt(e, s0 + u);
+      if (y < 0.02) continue;
+      if (m.near(x, z).some((g) => {
+        if (g.e === e) return false;
+        const v = Math.max(0, Math.min(g.l, (x - g.ax) * g.tx + (z - g.az) * g.tz)), dy = Math.abs(heightAt(g.e, g.s0 + v) - y);
+        return dy > 0.02 && dy < BLEND && Math.hypot(x - g.ax - g.tx * v, z - g.az - g.tz * v) < (g.e.w + e.w) / 2 + 4;
+      })) return true;
+    }
+    s0 += l;
+  }
+  return false;
 }
 
 // a quad a, b, c, d (each [x, y, z]) seen from the side (nx, ny, nz) points to
@@ -223,25 +301,29 @@ export function meshDecks(m, col, t, city, simple) {
     if (!e?.lv) continue;
     const hw = e.w / 2 + SHOULDER, S0 = sections(D, e);
     let runs = null; // made only if this tile draws some of the edge
+    const across = S0.draped ? 2 * Math.ceil(hw / 1.2) : 2;
     const row = (c) => {
-      // left, middle, right of the ribbon, each at the height it is drawn
-      const out = [-1, 0, 1].map((k) => {
-        const x = c.x + c.rx * hw * k, z = c.z + c.rz * hw * k;
+      // the ribbon from left to right, each point at the height it is drawn; p: left, middle, right
+      const f = Array.from({ length: across + 1 }, (_, j) => {
+        const k = j * 2 / across - 1, x = c.x + c.rx * hw * k, z = c.z + c.rz * hw * k;
         return [x, D.surface(e, c.s, x, z), z];
       });
-      return { c, p: out };
+      return { c, f, p: [f[0], f[across / 2], f[across]] };
     };
     const rows = thin(S0.map(row));
     for (let i = 0; i + 1 < rows.length; i++) {
       const A = rows[i], B = rows[i + 1], a = A.c, b = B.c;
       if (!own((a.x + b.x) / 2, (a.z + b.z) / 2)) continue;
-      if (Math.max(...A.p.map((q) => q[1]), ...B.p.map((q) => q[1])) <= 0.02) continue;
+      if (Math.max(heightAt(e, a.s), heightAt(e, b.s)) <= 0.02) continue;
       // the asphalt
-      const q = [A.p[0], B.p[0], B.p[2], A.p[2]].map(([x, y, z]) => [x, y + LIFT, z]);
-      for (const [u, v, w] of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
-        m.tri(u, v, w, ...ASPHALT, S.asphalt);
-        const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
-        col.tri(...u, ...(up ? v : w), ...(up ? w : v));
+      const step = 1; // all strips of a draped edge: a whole quad beside split ones leaves hairline cracks in the floor
+      for (let j = 0; j < across; j += step) {
+        const q = [A.f[j], B.f[j], B.f[j + step], A.f[j + step]].map(([x, y, z]) => [x, y + LIFT, z]);
+        for (const [u, v, w] of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
+          m.tri(u, v, w, ...ASPHALT, S.asphalt);
+          const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
+          col.tri(...u, ...(up ? v : w), ...(up ? w : v));
+        }
       }
       runs ??= [railRuns(D, e, S0, -1), null, railRuns(D, e, S0, 1)];
       const high = Math.max(A.p[0][1], A.p[2][1], B.p[0][1], B.p[2][1]);
@@ -278,12 +360,14 @@ export function meshDecks(m, col, t, city, simple) {
         }
       }
       if (!wall && !simple) {
-        const under = [A.p[0], B.p[0], B.p[2], A.p[2]].map(([x, y, z]) => [x, y - THICK, z]);
-        quad(m, ...under, 0, -1, 0, SOFFIT, S.under);
-        const [u, v, w, x] = under;
-        for (const [p, q, r] of [[u, v, w], [u, w, x]]) {
-          const up = (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2]) >= 0;
-          col.tri(...p, ...(up ? r : q), ...(up ? q : r)); // facing down: stops rays, never stood on
+        for (let j = 0; j < across; j += step) {
+          const under = [A.f[j], B.f[j], B.f[j + step], A.f[j + step]].map(([x, y, z]) => [x, y - THICK, z]);
+          quad(m, ...under, 0, -1, 0, SOFFIT, S.under);
+          const [u, v, w, x] = under;
+          for (const [p, q, r] of [[u, v, w], [u, w, x]]) {
+            const up = (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2]) >= 0;
+            col.tri(...p, ...(up ? r : q), ...(up ? q : r)); // facing down: stops rays, never stood on
+          }
         }
       }
     }
@@ -406,7 +490,7 @@ function thin(rows) {
       if (span > LONG) break;
       const fits = rows.slice(i + 1, j + 1).every((m) => {
         const t = (m.c.s - a.c.s) / span;
-        return m.p.every((q, k) => q.every((v, n) => Math.abs(a.p[k][n] + (b.p[k][n] - a.p[k][n]) * t - v) < 0.02));
+        return m.f.every((q, k) => q.every((v, n) => Math.abs(a.f[k][n] + (b.f[k][n] - a.f[k][n]) * t - v) < 0.02));
       });
       if (!fits) break;
     }
