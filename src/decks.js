@@ -12,6 +12,7 @@ const WALLED = 2.5; // a ramp lower than this stands on a wall, not on air
 const OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
 const CLEAR = 1.1, TAPER = 16;
 const BLEND = 1.5, FADE = 8; // m: heights closer than BLEND are draped onto one another, over FADE m along
+const STEP = 4; // m: the grain of the look-up of which pieces drape an edge
 const AHEAD = 4.5; // m: how far past a road's end another road still makes a crossing of it
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
 
@@ -23,13 +24,14 @@ export function deckModel(city) {
   const edges = city.graph.edges;
   if (!edges.some((e) => e?.lv)) { models.set(city, null); return null; }
   const grid = new Map(), ends = new Map();
+  let segs = 0, stamp = 0;
   for (const e of edges) {
     if (!e) continue;
     const p = e.pts;
     for (let k = 0, s0 = 0; k + 3 < p.length; k += 2) {
       const l = Math.hypot(p[k + 2] - p[k], p[k + 3] - p[k + 1]);
       if (l < 0.02) continue;
-      const g = { e, s0, ax: p[k], az: p[k + 1], tx: (p[k + 2] - p[k]) / l, tz: (p[k + 3] - p[k + 1]) / l, l };
+      const g = { id: segs++, seen: 0, e, s0, ax: p[k], az: p[k + 1], tx: (p[k + 2] - p[k]) / l, tz: (p[k + 3] - p[k + 1]) / l, l };
       s0 += l;
       const x0 = Math.floor((Math.min(p[k], p[k + 2]) - REACH) / CELL), x1 = Math.floor((Math.max(p[k], p[k + 2]) + REACH) / CELL);
       const z0 = Math.floor((Math.min(p[k + 1], p[k + 3]) - REACH) / CELL), z1 = Math.floor((Math.max(p[k + 1], p[k + 3]) + REACH) / CELL);
@@ -59,47 +61,111 @@ export function deckModel(city) {
   // deep the point lies in it, so a shoulder takes the height of the lane it reaches into and overlapping lanes meet.
   // A road on the ground cannot move; the raised one comes down to it. The same height is drawn and driven on.
   const depth = (d, o) => Math.max(0, Math.min(1, (o.w / 2 + SHOULDER - d) / (SHOULDER + o.w / Math.max(1, Math.round(o.w / 3.6)))));
-  const meet = (e, x, z, y, off) => {
+  // one pair of scratch lists: the heights that meet at a point, and how much each counts
+  const gy = [], gw = [];
+  const meet = (list, e, x, z, y, off) => {
     if (y < 0.02) return y;
-    let all = null;
-    for (const g of near(x, z)) {
-      if (g.e === e || g.e.cls > 6) continue;
-      const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
-      if (u < -g.e.w || u > g.l + g.e.w) continue;
-      const h = at(g, x, z), dy = Math.abs(h.y - y);
-      if (dy >= BLEND || h.d >= g.e.w / 2 + SHOULDER) continue;
-      const w = depth(h.d, g.e) * Math.min(1, (BLEND - dy) / 0.5);
-      all ??= [{ y, w: Math.max(0.15, depth(off, e)) }];
+    let count = 0;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i], u = (x - g.ax) * g.tx + (z - g.az) * g.tz, ew = g.e.w;
+      if (u < -ew || u > g.l + ew) continue;
+      const c = u < 0 ? 0 : u > g.l ? g.l : u, dx = x - g.ax - g.tx * c, dz = z - g.az - g.tz * c, reach = ew / 2 + SHOULDER;
+      if (dx * dx + dz * dz >= reach * reach) continue;
+      const h = heightAt(g.e, g.s0 + c), dy = Math.abs(h - y);
+      if (dy >= BLEND) continue;
+      const w = depth(Math.sqrt(dx * dx + dz * dz), g.e) * Math.min(1, (BLEND - dy) / 0.5);
+      if (!count) { gy[0] = y; gw[0] = Math.max(0.15, depth(off, e)); count = 1; }
       // the pieces of one carriageway, and the two sides of a joint, count once
-      const same = all.find((q) => Math.abs(q.y - h.y) < 0.05);
-      if (same) same.w = Math.max(same.w, w); else all.push({ y: h.y, w });
+      let j = 0;
+      while (j < count && Math.abs(gy[j] - h) >= 0.05) j++;
+      if (j < count) gw[j] = Math.max(gw[j], w); else { gy[count] = h; gw[count++] = w; }
     }
-    if (!all) return y;
+    if (!count) return y;
     let sum = 0, n = 0, ground = 0;
-    for (const q of all) {
-      if (q.y < 0.02) ground = Math.max(ground, q.w);
-      else { sum += q.w * q.y; n += q.w; }
+    for (let j = 0; j < count; j++) {
+      if (gy[j] < 0.02) ground = Math.max(ground, gw[j]);
+      else { sum += gw[j] * gy[j]; n += gw[j]; }
     }
     return sum / n * (1 - ground);
   };
-  // where on e is s, running straight on past its ends
+  // where on e is s, running straight on past its ends: into the scratch point
+  const spot = { x: 0, z: 0, tx: 0, tz: 0 }, lengths = new Map();
   const along = (e, s) => {
     const p = e.pts;
-    let i = 0, l = Math.hypot(p[2] - p[0], p[3] - p[1]);
-    while (i < p.length - 4 && s > l) { s -= l; i += 2; l = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); }
-    const tx = (p[i + 2] - p[i]) / (l || 1), tz = (p[i + 3] - p[i + 1]) / (l || 1);
-    return [p[i] + tx * s, p[i + 1] + tz * s, tx, tz];
+    let lens = lengths.get(e);
+    if (!lens) lengths.set(e, lens = Float64Array.from({ length: p.length / 2 - 1 }, (_, k) => Math.hypot(p[k * 2 + 2] - p[k * 2], p[k * 2 + 3] - p[k * 2 + 1])));
+    let k = 0;
+    while (k < lens.length - 1 && s > lens[k]) s -= lens[k++];
+    const i = k * 2, l = lens[k], dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1];
+    spot.tx = dx / (l || 1); spot.tz = dz / (l || 1);
+    spot.x = p[i] + spot.tx * s; spot.z = p[i + 1] + spot.tz * s;
+    return spot;
+  };
+  // Looked up once per edge: for every STEP m of it the pieces of other roads near enough to drape it there, or null
+  // where none of them has a height that could change anything. Most of most edges has none.
+  const looks = new Map();
+  const look = (e) => {
+    let found = looks.get(e);
+    if (found !== undefined) return found;
+    const omax = (Math.max(e.w, wider(m, e, 0), wider(m, e, 1)) / 2 + SHOULDER) * 1.55, rad = omax + STEP / 2 + 0.1;
+    const buckets = Array(Math.ceil((e.len + 2 * FADE) / STEP) + 1).fill(null), list = [];
+    let any = false;
+    for (let b = 0; b < buckets.length; b++) {
+      const t = b * STEP - FADE, { x, z, tx, tz } = along(e, t);
+      const y0 = heightAt(e, t - STEP / 2), y1 = heightAt(e, t), y2 = heightAt(e, t + STEP / 2);
+      if (y0 < 0.02 && y1 < 0.02 && y2 < 0.02) continue;
+      list.length = 0;
+      stamp++;
+      let active = false;
+      for (let cx = Math.floor((x - rad) / CELL); cx <= Math.floor((x + rad) / CELL); cx++) for (let cz = Math.floor((z - rad) / CELL); cz <= Math.floor((z + rad) / CELL); cz++) {
+        for (const g of grid.get(cx * 65536 + cz) ?? []) {
+          if (g.seen === stamp) continue;
+          g.seen = stamp;
+          if (g.e === e || g.e.cls > 6) continue;
+          const c = Math.max(0, Math.min(g.l, (x - g.ax) * g.tx + (z - g.az) * g.tz));
+          const reach = g.e.w / 2 + SHOULDER + rad;
+          if ((x - g.ax - g.tx * c) ** 2 + (z - g.az - g.tz * c) ** 2 >= reach * reach) continue;
+          let close = false;
+          for (let k = -1; k <= 1; k++) for (let o = -1; o <= 1; o++) {
+            const qx = x + tx * k * STEP / 2 - tz * o * omax, qz = z + tz * k * STEP / 2 + tx * o * omax;
+            const dy = Math.abs(heightAt(g.e, g.s0 + Math.max(0, Math.min(g.l, (qx - g.ax) * g.tx + (qz - g.az) * g.tz))) - (k < 0 ? y0 : k ? y2 : y1));
+            if (dy < BLEND + 1) close = true;
+            if (dy > 0.001 && dy < BLEND + 0.6) active = true;
+          }
+          if (close) list.push(g);
+        }
+      }
+      if (active) { buckets[b] = list.slice().sort((p, q) => p.id - q.id); any = true; }
+    }
+    if (any) buckets.seen = new Map();
+    looks.set(e, found = any ? buckets : null);
+    return found;
+  };
+  // how far the meeting moves the point o m beside e at s; kept, as the sections, the walls and the mesh ask again
+  const delta = (buckets, e, s, o) => {
+    const list = buckets[Math.round((s + FADE) / STEP)];
+    if (!list) return 0;
+    const key = Math.round(s * 256) * 65536 + Math.round(o * 256);
+    let d = buckets.seen.get(key);
+    if (d === undefined) {
+      const q = along(e, s), v = heightAt(e, Math.max(0, Math.min(e.len, s)));
+      buckets.seen.set(key, d = meet(list, e, q.x - q.tz * o, q.z + q.tx * o, v, Math.abs(o)) - v);
+    }
+    return d;
   };
   // the height road e is drawn and driven at, s metres along it at (x, z). The change is averaged over FADE m along
   const surface = (e, s, x, z) => {
     const y = heightAt(e, s);
     if (x === undefined) return y;
-    const [cx, cz, tx, tz] = along(e, s), o = (z - cz) * tx - (x - cx) * tz;
+    const buckets = look(e);
+    if (!buckets) return y;
+    let b = Math.max(0, Math.round((s + FADE / 2) / STEP));
+    const last = Math.min(buckets.length - 1, Math.round((s + FADE * 1.5) / STEP));
+    while (b <= last && !buckets[b]) b++;
+    if (b > last) return y;
+    const at = along(e, s), o = (z - at.z) * at.tx - (x - at.x) * at.tz;
     let sum = 0;
-    for (let k = -2; k <= 2; k++) {
-      const s2 = s + k * FADE / 4, [px, pz, ux, uz] = along(e, s2), v = heightAt(e, Math.max(0, Math.min(e.len, s2)));
-      sum += meet(e, px - uz * o, pz + ux * o, v, Math.abs(o)) - v;
-    }
+    for (let k = -2; k <= 2; k++) sum += delta(buckets, e, s + k * FADE / 4, o);
     return Math.max(0, y + sum / 5);
   };
   // is (x, z) at height y on the carriageway of a road other than e, so that nothing may be stood up there?
@@ -117,11 +183,12 @@ export function deckModel(city) {
   });
   // is (x, z) within r of the middle of a lane of a road other than e, at a height h with ok(h)? Where it is, a car of
   // that road would meet whatever is stood there
-  const inLane = (e, x, z, r, ok) => near(x, z).some((g) => {
+  const inLane = (e, x, z, r, ok, list = near(x, z)) => list.some((g) => {
     const o = g.e;
     if (o === e || o.cls > 6) return false;
     const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
     if (u < -r || u > g.l + r) return false;
+    if (Math.abs((z - g.az) * g.tx - (x - g.ax) * g.tz) > o.w / 2 + r) return false; // no lane of it is that near
     const v = Math.max(0, Math.min(g.l, u)), lat = (z - g.az) * g.tx - (x - g.ax) * g.tz, n = Math.max(1, Math.round(o.w / 3.6));
     for (let j = 0; j < n; j++) {
       if (Math.hypot(u - v, lat - ((j + 0.5) * o.w / n - o.w / 2)) < r) return ok(heightAt(o, g.s0 + v));
@@ -165,7 +232,7 @@ export function deckModel(city) {
     const u = (x - g.x) * g.dx + (z - g.z) * g.dz;
     return g.e !== e && u > -0.5 && u < g.len + 1 && Math.abs((x - g.x) * g.dz - (z - g.z) * g.dx) < g.hw + 0.2 && Math.abs(y - g.y) < 0.6;
   });
-  models.set(city, m = { edges, ends, near, surface, covered, passes, pierces, blocks, inLane, stubs, dead, bridged });
+  models.set(city, m = { edges, ends, near, surface, look, covered, passes, pierces, blocks, inLane, stubs, dead, bridged });
   return m;
 }
 
@@ -231,7 +298,7 @@ function sections(m, e) {
     return [-1, -0.5, 0, 0.5, 1].some((k) => Math.abs(m.surface(e, s, x - tz * hw * k, z + tx * hw * k) - y) > 0.02);
   };
   let draped = false;
-  if (near2(m, e)) for (let s = 1; s < len; s += 2) {
+  if (m.look(e) && near2(m, e)) for (let s = 1; s < len; s += 2) {
     if (!drapedAt(s)) continue;
     draped = true;
     if (stations.every((v) => Math.abs(v - s) > 0.8)) stations.push(s);
@@ -279,6 +346,16 @@ function near2(m, e) {
   return false;
 }
 
+// does a road along p come into tile t? A tile draws only what lies in it
+function reaches(p, t) {
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+  for (let i = 0; i < p.length; i += 2) {
+    x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]);
+    z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]);
+  }
+  return x1 >= t.x0 - 1 && x0 < t.x1 + 1 && z1 >= t.z0 - 1 && z0 < t.z1 + 1;
+}
+
 // a quad a, b, c, d (each [x, y, z]) seen from the side (nx, ny, nz) points to
 function quad(m, a, b, c, d, nx, ny, nz, col, st) {
   const ux = c[0] - a[0], uy = c[1] - a[1], uz = c[2] - a[2], vx = d[0] - b[0], vy = d[1] - b[1], vz = d[2] - b[2];
@@ -298,7 +375,7 @@ export function meshDecks(m, col, t, city, simple) {
   const ballast = t.layers[4];
   const nodes = new Map(); // raised nodes where a road turns off or ends: -> [half width]
   for (const e of D.edges) {
-    if (!e?.lv) continue;
+    if (!e?.lv || !reaches(e.pts, t)) continue;
     const hw = e.w / 2 + SHOULDER, S0 = sections(D, e);
     let runs = null; // made only if this tile draws some of the edge
     const across = S0.draped ? 2 * Math.ceil(hw / 1.2) : 2;
@@ -310,15 +387,15 @@ export function meshDecks(m, col, t, city, simple) {
       });
       return { c, f, p: [f[0], f[across / 2], f[across]] };
     };
-    const rows = thin(S0.map(row));
+    const rows = thin(trim(S0.map(row)));
     for (let i = 0; i + 1 < rows.length; i++) {
       const A = rows[i], B = rows[i + 1], a = A.c, b = B.c;
       if (!own((a.x + b.x) / 2, (a.z + b.z) / 2)) continue;
       if (Math.max(heightAt(e, a.s), heightAt(e, b.s)) <= 0.02) continue;
       // the asphalt
-      const step = 1; // all strips of a draped edge: a whole quad beside split ones leaves hairline cracks in the floor
-      for (let j = 0; j < across; j += step) {
-        const q = [A.f[j], B.f[j], B.f[j + step], A.f[j + step]].map(([x, y, z]) => [x, y + LIFT, z]);
+      const strips = A.f.length - 1;
+      for (let j = 0; j < strips; j++) {
+        const q = [A.f[j], B.f[j], B.f[j + 1], A.f[j + 1]].map(([x, y, z]) => [x, y + LIFT, z]);
         for (const [u, v, w] of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
           m.tri(u, v, w, ...ASPHALT, S.asphalt);
           const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
@@ -360,8 +437,8 @@ export function meshDecks(m, col, t, city, simple) {
         }
       }
       if (!wall && !simple) {
-        for (let j = 0; j < across; j += step) {
-          const under = [A.f[j], B.f[j], B.f[j + step], A.f[j + step]].map(([x, y, z]) => [x, y - THICK, z]);
+        for (let j = 0; j < strips; j++) {
+          const under = [A.f[j], B.f[j], B.f[j + 1], A.f[j + 1]].map(([x, y, z]) => [x, y - THICK, z]);
           quad(m, ...under, 0, -1, 0, SOFFIT, S.under);
           const [u, v, w, x] = under;
           for (const [p, q, r] of [[u, v, w], [u, w, x]]) {
@@ -433,7 +510,7 @@ const PROBES = [[-0.5, -0.5], [-0.1, -0.5], [0, -0.1], [0.45, SHOULDER - 0.06]];
 function railRuns(D, e, rows, side) {
   const hw = e.w / 2 + SHOULDER, out = [];
   // on: how far past the other road's carriageway the point still counts as on it
-  const taken = (x, z, y, h, on) => D.near(x, z).some((g) => {
+  const taken = (list, x, z, y, h, on) => list.some((g) => {
     if (g.e === e) return false;
     const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
     if (u < -0.3 || u > g.l + 0.3 || Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx) > g.e.w / 2 + on) return false;
@@ -448,18 +525,24 @@ function railRuns(D, e, rows, side) {
       const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
       const y = D.surface(e, s, x + rx * hw * side, z + rz * hw * side);
       const h = heightAt(e, s);
+      // the pieces near enough to matter to any of the questions below
+      const px = x + rx * hw * side, pz = z + rz * hw * side, list = [];
+      for (const g of D.near(px, pz)) {
+        const c = Math.max(0, Math.min(g.l, (px - g.ax) * g.tx + (pz - g.az) * g.tz)), dx = px - g.ax - g.tx * c, dz = pz - g.az - g.tz * c, reach = g.e.w / 2 + 2.5;
+        if (dx * dx + dz * dz < reach * reach) list.push(g);
+      }
       // the parapet line itself in another carriageway, or asphalt going on beyond it. The road that carries on past a
       // fork at a slight angle touches the line without either, and the parapet must not break off there
       if (D.bridged(e, x + rx * hw * side, z + rz * hw * side, h)) return null;
       // no wall within CLEAR of the middle of another road's lane, where it would reach up into or down onto a car
-      if (D.inLane(e, x + rx * hw * side, z + rz * hw * side, CLEAR, (v) => h - v > -0.55 && h - v < WALLED)) return null;
+      if (D.inLane(e, px, pz, CLEAR, (v) => h - v > -0.55 && h - v < WALLED, list)) return null;
       // on the inside of a sharp bend the line can fold back into the road it belongs to
-      const px = x + rx * hw * side, pz = z + rz * hw * side;
-      if (D.near(px, pz).some((g) => {
+      if (list.some((g) => {
         const u = (px - g.ax) * g.tx + (pz - g.az) * g.tz;
         return g.e === e && u > 0 && u < g.l && Math.abs((px - g.ax) * g.tz - (pz - g.az) * g.tx) < e.w / 2 - 0.1;
       })) return null;
-      return PROBES.some(([o, on]) => taken(x + rx * (hw + o) * side, z + rz * (hw + o) * side, y, h, on)) ? null : y;
+      for (const [o, on] of PROBES) if (taken(list, x + rx * (hw + o) * side, z + rz * (hw + o) * side, y, h, on)) return null;
+      return y;
     };
     let before = free(0);
     for (let k = 0; k < n; k++) {
@@ -477,6 +560,23 @@ function railRuns(D, e, rows, side) {
     }
   }
   return out;
+}
+
+// Leave out every line along the ribbon that its neighbours give to within 8 mm, in all cross sections of the edge
+// alike: a flat road is one strip again. (Strips that change from one section to the next would leave hairline cracks.)
+function trim(rows) {
+  const last = rows[0].f.length - 1, keep = [0];
+  for (let j = 2; j <= last; j++) {
+    const i = keep[keep.length - 1];
+    const fits = rows.every(({ f }) => {
+      for (let k = i + 1; k < j; k++) if (Math.abs(f[i][1] + (f[j][1] - f[i][1]) * (k - i) / (j - i) - f[k][1]) > 0.008) return false;
+      return true;
+    });
+    if (!fits) keep.push(j - 1);
+  }
+  keep.push(last);
+  if (keep.length <= last) for (const r of rows) r.f = keep.map((j) => r.f[j]);
+  return rows;
 }
 
 // leave out every cross section that its neighbours give to within 2 cm, up to LONG m
