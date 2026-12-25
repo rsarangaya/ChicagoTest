@@ -3,7 +3,7 @@
 import {
   decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, roadSigns, meshFar, shortName,
 } from './city.worker.js';
-import { deckLamps } from './decks.js';
+import { deckLamps, deckModel } from './decks.js';
 import { decodeShops, editBuildings } from './shopsite.js';
 
 export const REGION = 2048, TILE = 512;
@@ -266,7 +266,9 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     for (const s of shops?.exits ?? []) if (!bare) exitBoards(list, col, standing, s);
     const at = [];
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
-    const { trees, lamps, cans, benches } = placeProps(t, city, roads, at, bare ? null : spots);
+    const { trees, lamps, cans: placed, benches } = placeProps(t, city, roads, at, bare ? null : spots);
+    // under and beside raised roads the map's ground is all pavement: no can may stand in a lane there
+    const D = deckModel(city), cans = !D ? placed : Float32Array.from(placed).filter((_, i) => !D.inLane(null, placed[i - i % 3], placed[i - i % 3 + 1], 1.1, (h) => h < 0.5));
     Object.assign(msg, { trees, lamps, cans, benches });
     msg.deckLamps = Float32Array.from(deckLamps(t, city));
     for (let i = 0; i < msg.deckLamps.length; i += 4) col.post(msg.deckLamps[i], msg.deckLamps[i + 1], 0.1, msg.deckLamps[i + 3] + 6.2, msg.deckLamps[i + 3]);
