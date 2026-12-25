@@ -4,6 +4,9 @@ import { Player, RUN, SPRINT, WATER_Y } from '../src/player.js';
 import { Vehicles } from '../src/vehicles.js';
 import { CameraRig } from '../src/camera.js';
 import { capture, restore } from '../src/save.js';
+import { City, raisedSegments } from '../src/city.js';
+import { Hud } from '../src/hud.js';
+import { Missions } from '../src/missions.js';
 
 let failed = 0;
 const check = (name, ok, info = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? '  ' + info : ''}`); if (!ok) failed++; };
@@ -881,6 +884,36 @@ for (const speed of ['run', 'dash and slide']) {
   h.p.set(0, 20, -188); h.prev.copy(h.p); h.vel.set(0, 0, 0); h.grounded = false;
   run(g, 60, 5, () => { g.input.held.add('KeyC'); });
   check('and lands on top of one', h.grounded && h.p.y === 5.9, `y ${h.p.y.toFixed(2)}`);
+}
+{
+  // street names by level, discovery on decks, and missions on raised roads
+  const street = { pts: Float32Array.from([-100, 0, 100, 0]), w: 10, lv: null };
+  const road = { name: 'Expressway', pts: Float32Array.from([-100, 1, 100, 1]), w: 10, lv: Float32Array.from([0, 5.9, 200, 5.9]) };
+  const streets = { x0: -128, z0: -128, cell: 256, nx: 1, nz: 1, start: [0, 2], items: [0, 1], segs: Float32Array.from([-100, 0, 100, 0, 5, 0, -100, 1, 100, 1, 5, 1]) };
+  const region = { streets, names: ['Street', 'Expressway'], raised: raisedSegments(streets, [0], [road]) };
+  const name = (z, y) => City.prototype.streetAt.call({ regions: new Map([['0_0', region]]) }, 0, z, y);
+  check('the street name is that of the level you are on', name(1, 0) === 'Street' && name(0, 5.9) === 'Expressway' && name(1, undefined) === 'Expressway', `${name(1, 0)}, ${name(0, 5.9)}`);
+  check('with no road on your level, the near one', name(1, 30) === 'Expressway' && street.lv === null);
+  const there = (y, mode, grounded) => Hud.prototype._there({ pos: { y }, mode, vehicle: { grounded } });
+  check('places are found from a deck, not from a helicopter in the air', there(12.1, 'car') && there(0.1, 'foot') && !there(10, 'heli', false) && !there(30, 'foot') && there(5.9, 'heli', true));
+  const g = levels(), city = mockCity(g);
+  city.ready = () => true;
+  city.graph = { nx: Float32Array.from([0, 0, 40]), nz: Float32Array.from([-188, -200, -188]), ny: Float32Array.from([5.9, 5.9, 0]), out: [[0], [1], [2]],
+    edges: [{ a: 0, b: 1, cls: 3 }, { a: 2, b: 2, cls: 3 }] };
+  city.graph.out = [[0], [1], [2]];
+  city.graph.edges = [{ a: 0, b: 1, cls: 3, w: 10 }, { a: 2, b: 2, cls: 3, w: 10 }];
+  const missions = new Missions(g);
+  missions.active = 1;
+  const p = { t: 'car', x: 1, z: -189 };
+  missions._snap(p);
+  check('a car point on a raised road takes its height', Math.abs(p.y - 5.9) < 0.01 && Math.abs(missions._height(p) - 8.9) < 0.01, `y ${p.y}`);
+  const low = { t: 'car', x: 38, z: -188 };
+  missions._snap(low);
+  check('one on the ground stays there', low.y === 0 && missions._height(low) === 3);
+  const v = missions._board('car', p, { x: 0, z: -300 }, false);
+  check('its car is put on the deck', Math.abs(v.p.y - 5.9) < 0.01, `y ${v.p.y}`);
+  missions._board('car', p, { x: 0, z: -300 }, false);
+  check('and again when the mission is restarted', Math.abs(v.p.y - 5.9) < 0.01, `y ${v.p.y}`);
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

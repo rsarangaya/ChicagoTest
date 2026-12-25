@@ -7,6 +7,7 @@ import { STATIONS } from './cta.js';
 import { ColBuilder } from './city.worker.js';
 import { ShopSigns } from './shops.js';
 import { FAR_MASK } from './materials.js';
+import { heightAt } from './regions.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
 const TILE = 512, REGION = 2048;
@@ -203,6 +204,31 @@ class Props {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     if (this.extra) this.extra.needsUpdate = true;
   }
+}
+
+// which segments of a region's street index belong to a raised edge, and how far along it they start
+export function raisedSegments(streets, ids, edges) {
+  const byStart = new Map(); // x of a segment's first point -> [az, bx, bz, hit, ..]; numbers only, no strings to build
+  for (const id of ids) {
+    const e = edges[id], p = e.pts;
+    if (!e.lv || !e.name) continue;
+    for (let i = 0, along = 0; i + 3 < p.length; i += 2) {
+      let list = byStart.get(p[i]);
+      if (!list) byStart.set(p[i], list = []);
+      list.push(p[i + 1], p[i + 2], p[i + 3], { edge: e, s: along });
+      along += Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
+    }
+  }
+  if (!streets || !byStart.size) return null;
+  const out = new Map(), S = streets.segs;
+  for (let o = 0; o < S.length; o += 6) {
+    const list = byStart.get(S[o]);
+    if (!list) continue;
+    for (let i = 0; i < list.length; i += 4) {
+      if (list[i] === S[o + 1] && list[i + 1] === S[o + 2] && list[i + 2] === S[o + 3]) { out.set(o / 6, list[i + 3]); break; }
+    }
+  }
+  return out;
 }
 
 export class City {
@@ -553,6 +579,7 @@ export class City {
     const region = {
       key, rx, rz, x0: rx * REGION, z0: rz * REGION, x1: (rx + 1) * REGION, z1: (rz + 1) * REGION,
       ids, edges, streets: d.streets, names: d.names, lLines: d.lLines,
+      raised: raisedSegments(d.streets, edges, g.edges),
     };
     this.regions.set(key, region);
     this.lLines.push(...d.lLines);
@@ -659,8 +686,9 @@ export class City {
   }
 
   // name of the nearest named road within about 20 m, or null
-  streetAt(x, z) {
-    let best = 20, name = null;
+  // with a height y, a road on that level (within 3 m) is preferred to one above or below it
+  streetAt(x, z, y) {
+    let best = 120, name = null;
     for (const region of this.regions.values()) {
       const s = region.streets;
       if (!s) continue;
@@ -675,7 +703,12 @@ export class City {
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const ex = x - ax - dx * t, ez = z - az - dz * t, far = Math.sqrt(ex * ex + ez * ez);
         // distance from the kerb, so a wide avenue beats the alley beside it
-        const d = Math.max(0, far - S[o + 4]) + far * 0.02;
+        let d = Math.max(0, far - S[o + 4]) + far * 0.02;
+        if (!(d < 20)) continue;
+        if (y !== undefined) {
+          const up = region.raised?.get(s.items[i]);
+          if (Math.abs((up ? heightAt(up.edge, up.s + t * Math.sqrt(l2)) : 0) - y) > 3) d += 100;
+        }
         if (d < best) { best = d; name = region.names[S[o + 5]]; }
       }
     }

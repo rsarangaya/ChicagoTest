@@ -132,7 +132,7 @@ export function capture(game, now = Date.now()) {
   }
   const best = { ...(game.missions?.best ?? {}) };
   return {
-    v: VERSION, date: now, play: Math.round(game.playTime ?? 0), place: game.hud?.placeName?.(x, z) ?? 'Chicago',
+    v: VERSION, date: now, play: Math.round(game.playTime ?? 0), place: game.hud?.placeName?.(x, z, y) ?? 'Chicago',
     x, y, z, yaw, vehicle, inVehicle, visited: [...(game.hud?.visited ?? [])], best,
   };
 }

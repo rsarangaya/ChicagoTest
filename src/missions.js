@@ -138,10 +138,11 @@ export class Missions {
       let best = -1, bd = 150 * 150;
       for (let n = 0; n < graph.out.length; n++) {
         if (!graph.out[n]?.length) continue;
-        const d = (graph.nx[n] - p.x) ** 2 + (graph.nz[n] - p.z) ** 2;
+        // a street on the ground wins over a deck that is about as near
+        const d = (graph.nx[n] - p.x) ** 2 + (graph.nz[n] - p.z) ** 2 + (graph.ny?.[n] > 1 ? 100 : 0);
         if (d < bd && graph.out[n].some(o => graph.edges[o >> 1].cls >= 2 && graph.edges[o >> 1].cls <= 6)) { bd = d; best = n; }
       }
-      if (best >= 0) { p.x = graph.nx[best]; p.z = graph.nz[best]; p.y = 0; p.snapped = true; }
+      if (best >= 0) { p.x = graph.nx[best]; p.z = graph.nz[best]; p.y = graph.ny?.[best] ?? 0; p.snapped = true; }
     } else if (p.t === 'boat') {
       p.y = -5;
       const open = (x, z) => this._isWater(x, z) && this._isWater(x + 8, z) && this._isWater(x - 8, z) && this._isWater(x, z + 8) && this._isWater(x, z - 8) ? -5 : null;
@@ -156,7 +157,7 @@ export class Missions {
   settle(i) { const job = this.settleSteps(i); while (!job.next().done); }
   *settleSteps(i) {
     const s = MISSIONS[i].start;
-    if (s.t !== 'foot' || s.final || !ready(this.game, s.x, s.z)) return;
+    if ((s.t !== 'foot' && s.t !== 'car') || s.final || !ready(this.game, s.x, s.z)) return;
     yield* this._snapSteps(s); s.final = true;
     this.markers[i].position.set(s.x, s.y, s.z);
   }
@@ -184,7 +185,7 @@ export class Missions {
   /** Puts a fresh vehicle of `type` at `from`, pointed at `to`; `enter` seats the player in it. */
   _board(type, from, to, enter) {
     const game = this.game, veh = game.vehicles, m = MISSIONS[this.active];
-    const p = { t: type === 'heli' ? 'foot' : type, x: from.x, z: from.z };
+    const p = { t: type === 'heli' ? 'foot' : type, x: from.x, z: from.z, y: from.y };
     if (type !== 'car' || from.t !== 'car') this._snap(p);
     let dx = to.x - p.x, dz = to.z - p.z;
     if (type === 'car') {
@@ -209,12 +210,20 @@ export class Missions {
     const yaw = yawOf(dx, dz), key = `${this.active}:${type}`;
     let v = this.fleet[key];
     if (v && veh.current !== v) {
-      const y = type === 'boat' ? -5 : Math.max(0, game.col?.floor(p.x, p.z, 2) ?? 0);
+      const y = type === 'boat' ? -5 : Math.max(0, game.col?.floor(p.x, p.z, this._level(p) + 2) ?? 0);
       for (const q of [v.p, v.prev, v.pos]) q?.set(p.x, y, p.z);
       v.yaw = v.pyaw = v.prevYaw = yaw; v.vel.set(0, 0, 0); v.awake = true;
       v.group?.position.set(p.x, y, p.z);
       if (v.group) v.group.rotation.y = yaw;
-    } else v = this.fleet[key] = veh?.spawn?.(type, p.x, p.z, yaw, m.color ?? 0xf2c230);
+    } else {
+      v = this.fleet[key] = veh?.spawn?.(type, p.x, p.z, yaw, m.color ?? 0xf2c230);
+      // spawn() puts it on the street: one whose road is up on a deck goes up there
+      const up = v && type === 'car' && this._level(p) > 0.5 ? game.col?.floor(p.x, p.z, p.y + 1) : 0;
+      if (up > 0.5) {
+        for (const q of [v.p, v.prev, v.pos]) if (q) q.y = up;
+        if (v.group) v.group.position.y = up;
+      }
+    }
     if (v && enter) veh.enter(v);
     return v;
   }
@@ -276,16 +285,18 @@ export class Missions {
     this.next.visible = !!n;
     if (n) this._place(this.next, n);
     this.ring.visible = this.column.visible = true;
-    this.column.position.set(p.x, p.y, p.z);
+    this.column.position.set(p.x, p.y ?? 0, p.z);
     const r = p.t === 'heli' ? 1.5 : p.t === 'foot' ? 0.25 : 0.8;
     this.column.scale.set(r, p.t === 'heli' ? -Math.min(p.y, 60) : p.t === 'foot' ? 14 : 40, r);
     if (p.hint) this.game.hud?.toast?.(p.hint);
     this.snapT = 0;
   }
-  _height(p) { return p.t === 'foot' ? (p.y ?? 0.12) + (p.jump ? 4.2 : 1.5) : p.t === 'car' ? 3 : p.t === 'boat' ? -5 + 5 : p.y; }
+  _height(p) { return p.t === 'foot' ? (p.y ?? 0.12) + (p.jump ? 4.2 : 1.5) : p.t === 'car' ? (p.y ?? 0) + 3 : p.t === 'boat' ? -5 + 5 : p.y; }
+  // the height of the road a car point is on; the others are on the ground
+  _level(p) { return p.t === 'car' ? p.y ?? 0 : 0; }
   _radius(p) { return p.jump ? 1.7 : RADIUS[p.t]; }
   _place(mesh, p) {
-    if (p.t === 'foot' || p.t === 'boat') this._snap(p);
+    if (p.t !== 'heli') this._snap(p);
     mesh.visible = true;
     mesh.position.set(p.x, this._height(p), p.z);
     mesh.scale.setScalar(this._radius(p));
@@ -307,7 +318,7 @@ export class Missions {
         this.refresh = 2;
         for (let i = 0; i < MISSIONS.length; i++) {
           const s = MISSIONS[i].start;
-          if (s.final || s.t !== 'foot' || Math.hypot(s.x - pos.x, s.z - pos.z) >= 250) continue;
+          if (s.final || (s.t !== 'foot' && s.t !== 'car') || Math.hypot(s.x - pos.x, s.z - pos.z) >= 250) continue;
           if (game.jobs) game.jobs.add(this.settleSteps(i)); else this.settle(i);
         }
       }
@@ -342,9 +353,9 @@ export class Missions {
 
     if ((this.snapT -= dt) <= 0) {
       this.snapT = 1;
-      if ((p.t === 'foot' || p.t === 'boat') && !p.final && Math.hypot(p.x - pos.x, p.z - pos.z) < 250 && ready(game, p.x, p.z)) {
+      if (p.t !== 'heli' && !p.final && Math.hypot(p.x - pos.x, p.z - pos.z) < 250 && ready(game, p.x, p.z)) {
         this._place(this.ring, p); p.final = true;
-        this.column.position.set(p.x, p.y, p.z);
+        this.column.position.set(p.x, p.y ?? 0, p.z);
       }
     }
     const ringY = this._height(p), r = this._radius(p);
@@ -354,7 +365,7 @@ export class Missions {
 
     const dx = p.x - pos.x, dz = p.z - pos.z, dist = Math.hypot(dx, dz);
     const cy = pos.y + (P_.mode === 'foot' ? 0.9 : 1), dy = ringY - cy;
-    const vertical = p.t === 'car' || p.t === 'boat' ? Math.abs(pos.y - (p.t === 'boat' ? -5 : 0)) < 6 : Math.abs(dy) < r + (p.jump ? 0 : 1);
+    const vertical = p.t === 'car' ? Math.abs(pos.y - (p.y ?? 0)) < 4 : p.t === 'boat' ? Math.abs(pos.y + 5) < 6 : Math.abs(dy) < r + (p.jump ? 0 : 1);
     if (P_.mode === p.t && dist < r && vertical) {
       this.index++;
       game.audio?.chime?.('check');

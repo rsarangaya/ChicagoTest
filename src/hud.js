@@ -360,6 +360,8 @@ export class Hud {
     if (now) this.toast(`Entering ${now}`);
   }
 
+  _there(P) { return P.pos.y < 14 && (P.mode !== 'heli' || !!P.vehicle?.grounded); }
+
   _discover(pos) {
     for (const p of PLACES) {
       if (this.visited.has(p.name) || (p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > p.r * p.r) continue;
@@ -372,13 +374,13 @@ export class Hud {
 
   // ---------- saves ----------
   /** A name for a save made here. */
-  placeName(x, z) {
+  placeName(x, z, y) {
     let best = null, bd = 350 * 350;
     for (const p of PLACES) {
       const d = (p.x - x) ** 2 + (p.z - z) ** 2;
       if (d < bd) { bd = d; best = p; }
     }
-    return best?.name ?? this.game.city.streetAt?.(x, z) ?? 'Chicago';
+    return best?.name ?? this.game.city.streetAt?.(x, z, y) ?? 'Chicago';
   }
 
   setVisited(names) {
@@ -489,12 +491,13 @@ export class Hud {
     }
     if (game.input?.hit('KeyM')) { this._open(!this.full); this.acc = 1; }
     if (this.full && game.input?.hit('KeyC')) { const v = this.view; v.x = P.pos.x; v.z = P.pos.z; v.dirty = true; }
-    if ((this.lookT += dt) > 0.5) { this.lookT = 0; if (P.pos.y < 12) { this._discover(P.pos); this._enter(P.pos); } }
+    // down on the ground or up on a deck (they reach 12.1 m), but not from a helicopter in the air
+    if ((this.lookT += dt) > 0.5) { this.lookT = 0; if (this._there(P)) { this._discover(P.pos); this._enter(P.pos); } }
     this.tick++;
     if ((this.acc += dt) >= (this.full ? 0 : 1 / 30)) {
       this.acc = 0;
       if (this.full) this._drawFull(); else this._drawMini();
-      this._set(this.el.street, 'text', game.city.streetAt?.(P.pos.x, P.pos.z) ?? '');
+      this._set(this.el.street, 'text', game.city.streetAt?.(P.pos.x, P.pos.z, P.mode === 'heli' ? undefined : P.pos.y) ?? '');
     }
   }
 
