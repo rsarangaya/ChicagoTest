@@ -41,6 +41,8 @@ export function carKind(color) {
   const n = Math.imul(color | 0, 0x9e3779b1) >>> 28; // 0..15
   return n < 4 ? 'compact' : n < 9 ? 'sedan' : n < 13 ? 'suv' : 'sports';
 }
+// what the ground does to a car, by the surface number of collision.js: share of the grip, and drag in m/s2
+const SURF_GRIP = [1, 1, 0.6, 0.48, 0.7], SURF_DRAG = [0, 0, 2.2, 3.8, 1.5];
 // the automatic box, as shares of the top speed where each gear ends and of the first gear's pull
 const GEAR_TOP = [0.18, 0.31, 0.45, 0.61, 0.78, 1], GEAR_PULL = [1, 0.84, 0.7, 0.58, 0.47, 0.39];
 const SHIFT = 0.18; // s with little pull while it changes
@@ -140,6 +142,7 @@ class Vehicle {
     this.ax = 0; this.ay = 0; this.pitchV = 0; this.rollV = 0; // filtered accelerations (forward, right), the body's springs
     this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
     this.gear = 0; this.shiftT = 0; this.rpm = 0.2; this.lamps = 0;
+    this.surf = 1;
     this.grounded = true; this.awake = false; this.sink = 0;
     this.visY = 0; this.pitch = 0; this.roll = 0; this.leanP = 0; this.leanR = 0; this.spin = 0; this.rotorSpeed = 0; this.rotorA = 0;
     this.groundPitch = 0; this.groundRoll = 0; this.bumpT = 0;
@@ -964,8 +967,12 @@ export class Vehicles {
     else if (throttle > 0) a = this._engine(v, vf, T) * throttle;
     else if (throttle < 0) a = vf > -12 ? 6 * throttle : 0;
     this._gears(v, vf, T, h);
+    // off the asphalt: the tyres bite less, and the ground holds the car back
+    const grip = SURF_GRIP[v.surf] ?? 1;
+    if (v.braking) a *= grip;
     let drag = !throttle ? (input ? 1.6 + vf * vf * 0.001 : 6) : 0;
     if (hand) drag += 3.5;
+    drag += (SURF_DRAG[v.surf] ?? 0) * Math.min(1, speed / 8); // a car can always pull away
 
     // drifting: started with the handbrake, a flick or a slide on the throttle, kept with the throttle
     if (speed > 9 && vf > 0 && Math.abs(steerIn) > 0.2 && (hand || flick || (Math.abs(beta) > 0.3 && throttle > 0.5))) {
@@ -985,7 +992,7 @@ export class Vehicles {
 
     // what each axle carries: braking loads the front, throttle the rear; cornering costs a little of both
     const wf = clamp(0.5 - v.ax * 0.009, 0.4, 0.6), wr = 1 - wf;
-    const mu = T.grip * (1 - Math.min(0.08, Math.abs(v.ay) * 0.004));
+    const mu = T.grip * grip * (1 - Math.min(0.08, Math.abs(v.ay) * 0.004));
     let rear = 1.07;
     if (hand) rear *= 0.35;
     else if (throttle > 0.5 && speed > 4) rear *= 1 - T.loose * throttle * Math.abs(v.steer) * clamp((24 - speed) / 12, 0, 1);
@@ -1086,6 +1093,7 @@ export class Vehicles {
     let l = col ? col.floor(p.x + fz * 0.8, p.z - fx * 0.8, top) : 0;
     let r = col ? col.floor(p.x - fz * 0.8, p.z + fx * 0.8, top) : 0;
     const c = col ? col.floor(p.x, p.z, top) : 0;
+    v.surf = col?.surf ?? 1; // of what is under the middle
     const n = (f >= WATER_Y) + (b >= WATER_Y) + (l >= WATER_Y) + (r >= WATER_Y);
     let ground = -Infinity;
     if (n >= 2 || c >= WATER_Y) {

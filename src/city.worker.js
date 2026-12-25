@@ -143,7 +143,7 @@ export class Mesh {
       // 3D normal y of (a,c,d) is -area
       if (-area * up < 0) { const s = c; c = d; d = s; }
       this.ix.push(base + a, base + c, base + d);
-      if (floor) floor.tri(coords[a * 2], y, coords[a * 2 + 1], coords[c * 2], y, coords[c * 2 + 1], coords[d * 2], y, coords[d * 2 + 1]);
+      if (floor) floor.tri(coords[a * 2], y, coords[a * 2 + 1], coords[c * 2], y, coords[c * 2 + 1], coords[d * 2], y, coords[d * 2 + 1], st === S.grass ? 2 : st === S.sand ? 3 : st === S.ballast ? 4 : 1);
     }
   }
   // axis-rotated box: centre, half sizes along (ux,uz) and its perpendicular
@@ -184,8 +184,9 @@ export class Mesh {
 // ---------------------------------------------------------------- collision data
 const CELL = 16;
 export class ColBuilder {
-  constructor() { this.f = []; this.w = []; }
-  tri(ax, ay, az, bx, by, bz, cx, cy, cz) { this.f.push(ax, ay, az, bx, by, bz, cx, cy, cz); }
+  constructor() { this.f = []; this.w = []; this.s = []; }
+  // surf: what the ground is underfoot, 1 paved, 2 grass, 3 sand, 4 loose stone and dirt
+  tri(ax, ay, az, bx, by, bz, cx, cy, cz, surf = 1) { this.f.push(ax, ay, az, bx, by, bz, cx, cy, cz); this.s.push(surf); }
   wall(x0, z0, x1, z1, y0, y1) { this.w.push(x0, z0, x1, z1, y0, y1); }
   // a trunk or post: a small square you cannot walk through (Collision.ray looks past walls this short, so the
   // sides of a thick trunk are made of two)
@@ -196,7 +197,7 @@ export class ColBuilder {
       this.wall(x - a, z + half, x - b, z + half, y0, y1); this.wall(x - half, z - a, x - half, z - b, y0, y1);
     }
   }
-  // kind per floor triangle: 1 walkable (facing up), 0 ceiling (ray only)
+  // kind per floor triangle: its surface where walkable (facing up), 0 ceiling (ray only)
   build(kinds) {
     const tris = new Float32Array(this.f), walls = new Float32Array(this.w);
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, y1 = -Infinity, y0 = Infinity;
@@ -240,7 +241,7 @@ export class ColBuilder {
       const k = j * 9;
       // normal y sign
       const ny = (tris[k + 5] - tris[k + 2]) * (tris[k + 6] - tris[k]) - (tris[k + 3] - tris[k]) * (tris[k + 8] - tris[k + 2]);
-      kind[j] = ny > 0 ? 1 : 0;
+      kind[j] = ny > 0 ? this.s[j] : 0;
     }
     return { x0, z0, x1, z1, y0, y1, nx, nz, cell: CELL, tris, kind, walls, fStart: F.start, fItems: F.items, wStart: W.start, wItems: W.items };
   }

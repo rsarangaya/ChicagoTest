@@ -6,6 +6,7 @@ export class Collision {
     this.tiles = [];
     this.nx = 0;
     this.nz = 0;
+    this.surf = 1; // of the surface floor() last returned
   }
 
   addTile(t) { this.tiles.push(t); }
@@ -15,9 +16,9 @@ export class Collision {
     if (i >= 0) this.tiles.splice(i, 1);
   }
 
-  // highest walkable surface y <= yMax, or -Infinity
+  // highest walkable surface y <= yMax, or -Infinity; this.surf is then what that surface is (see ColBuilder.tri)
   floor(x, z, yMax) {
-    let best = -Infinity;
+    let best = -Infinity, surf = 1;
     const tiles = this.tiles;
     for (let k = 0; k < tiles.length; k++) {
       const t = tiles[k];
@@ -40,9 +41,10 @@ export class Collision {
         const w = 1 - u - v;
         if (u < -EPS || v < -EPS || w < -EPS) continue;
         const y = u * T[o + 1] + v * T[o + 4] + w * T[o + 7];
-        if (y > best && y <= yMax) best = y;
+        if (y > best && y <= yMax) { best = y; surf = t.kind[j]; }
       }
     }
+    this.surf = surf;
     return best;
   }
 

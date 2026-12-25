@@ -184,6 +184,23 @@ compare('car turn + handbrake', 5, (t, g) => {
   check('paint gives every type, yellow a taxi', kinds.size === 4 && carKind(0xf2c230) === 'taxi', [...kinds].join(' '));
 }
 {
+  // grass and sand: slower away, longer to stop, wider round a bend
+  const out = [];
+  for (const surf of [1, 2, 3]) {
+    const g = world([]), floor = g.col.floor.bind(g.col);
+    g.col.floor = (x, z, y) => { g.col.surf = surf; return floor(x, z, y); };
+    const v = car(g), o = {};
+    run(g, 60, 6, () => { g.input.moveY = 1; });
+    o.speed = v.speed;
+    v.vel.set(0, 0, -20); let z = v.p.z;
+    run(g, 120, 4, () => { g.input.moveY = -1; }, () => { if (v.vel.z < -0.3) o.stop = z - v.p.z; });
+    out.push(o);
+  }
+  const [road, grass, sand] = out;
+  check('grass and sand slow a car and lengthen its stop', grass.speed < road.speed - 3 && sand.speed < grass.speed - 3 && sand.speed > 8 && grass.stop > road.stop * 1.1 && sand.stop > road.stop * 1.1,
+    out.map((o) => `${(o.speed * 3.6).toFixed(0)} km/h after 6 s, ${o.stop.toFixed(0)} m to stop from 72`).join(' | '));
+}
+{
   // a car taken from traffic keeps its type
   const g = world([]);
   g.traffic = { takeNearest: () => ({ x: 2, z: 0, yaw: 0, color: 0xf2c230 }) };
