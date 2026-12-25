@@ -20,6 +20,9 @@ TIGHT_ROAD = 4.3 + DECK         # fallback clearance (a CTA bus is 3.2 m)
 L_LOW, L_HIGH = 5.6 - 4.3, 11.5   # highest road under the L, lowest road over it
 TOP = 24.0
 LEVEL, LOW, LOW_RAIL = 0.4, 3.8, 2.2   # two roads this near are level; a gap under LOW cuts through
+# places where lanes cross on one surface, though the data draws them without junctions: the Skyway's toll plaza and a
+# roundabout west of O'Hare
+PLAZAS = [(5075, 17195, 190), (-25525, -7705, 70)]
 TALL = 14.0   # a deck higher than this over a lower deck is a sign the two are chasing each other
 HIGH_BRIDGE, CALUMET_X = 18.0, 6000   # the Skyway over the Calumet River (the real deck is higher still)
 MOTOR = (0, 1)                  # motorway, trunk
@@ -356,6 +359,10 @@ def solve(D, city, root):
     unresolved = []
     for n, (i, j, x, z, si, sj, sine) in enumerate(X):
         e, f = edges[i], edges[j]
+        if any(math.hypot(x - a, z - b) < r for a, b, r in PLAZAS):
+            stat["lanes crossing in a plaza or a roundabout"] += 1
+            same_level.append((i, j, si, sj))
+            continue
         if e.level != f.level: up = e.level > f.level
         elif (e.cls in MOTOR) != (f.cls in MOTOR): up = e.cls in MOTOR; stat["same level: expressway put on top"] += 1
         elif e.cls <= 1: up = e.cls < f.cls or e.len >= f.len; stat["same level: two expressways, longer on top"] += 1
