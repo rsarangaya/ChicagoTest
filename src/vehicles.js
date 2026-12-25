@@ -29,11 +29,11 @@ const COLORS = [0xd8432f, 0x2f6fd8, 0xf2b632, 0x2fa37a, 0xe8e4da, 0x5b4a9e, 0x33
 // inertia the yaw inertia per kg (m2), loose how readily power steps the tail out, soft how far the body leans,
 // note the engine's pitch.
 export const CAR_TYPES = {
-  compact: { mass: 1150, accel: 7.2, top: 46, brake: 11.5, grip: 15.2, front: 1.3, rear: 1.3, inertia: 1.8, loose: 0.4, soft: 1.1, note: 1.12 },
-  sedan: { mass: 1450, accel: 8, top: 53, brake: 12, grip: 15.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1, note: 1 },
-  suv: { mass: 2100, accel: 7, top: 47, brake: 10.8, grip: 13.8, front: 1.45, rear: 1.45, inertia: 2.8, loose: 0.4, soft: 1.5, note: 0.84 },
-  taxi: { mass: 1700, accel: 7.4, top: 49, brake: 11.2, grip: 14.5, front: 1.45, rear: 1.45, inertia: 2.5, loose: 0.48, soft: 1.2, note: 0.93 },
-  sports: { mass: 1350, accel: 11, top: 64, brake: 14.5, grip: 18.5, front: 1.35, rear: 1.4, inertia: 1.9, loose: 0.55, soft: 0.6, note: 1.28 },
+  compact: { mass: 1150, accel: 8.3, top: 46, brake: 13.3, grip: 21.2, front: 1.3, rear: 1.3, inertia: 1.8, loose: 0.4, soft: 1.1, note: 1.12 },
+  sedan: { mass: 1450, accel: 9.1, top: 53, brake: 13.9, grip: 22, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1, note: 1 },
+  suv: { mass: 2100, accel: 7.9, top: 47, brake: 12.1, grip: 18.2, front: 1.45, rear: 1.45, inertia: 2.8, loose: 0.4, soft: 1.5, note: 0.84 },
+  taxi: { mass: 1700, accel: 8.6, top: 49, brake: 13, grip: 20.4, front: 1.45, rear: 1.45, inertia: 2.5, loose: 0.48, soft: 1.2, note: 0.93 },
+  sports: { mass: 1350, accel: 10.9, top: 64, brake: 15.5, grip: 25.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.55, soft: 0.6, note: 1.28 },
 };
 /** The type of a car nobody has named one for: paint is all that a car in traffic keeps. Yellow cabs are taxis. */
 export function carKind(color) {
@@ -935,7 +935,7 @@ export class Vehicles {
     const throttle = input ? input.moveY : 0, steerIn = input ? input.moveX : 0;
     const hand = input ? input.down('Space') : false;
     v.throttle = throttle;
-    v.steer += (steerIn - v.steer) * damp(steerIn * v.steer < 0 || !steerIn ? 14 : 9, h);
+    v.steer += (steerIn - v.steer) * damp(steerIn * v.steer < 0 || !steerIn ? 14 : Math.max(4, Math.min(12, 130 / (Math.hypot(vel.x, vel.z) + 1))), h);
     // a flick: hard over one way, then hard over the other at once
     v.flickT -= h;
     let flick = false;
@@ -986,7 +986,7 @@ export class Vehicles {
 
     // the front wheels: less lock the faster it goes, and turned into a slide to help hold and catch it
     const L = T.front + T.rear;
-    const lock = Math.min(0.58, L * T.grip * 1.1 / (speed * speed + 1) + PEAK * 1.15);
+    const lock = Math.min(0.58, L * Math.min(T.grip, 23) * 0.85 / (speed * speed + 1) + PEAK * 0.3);
     let d = v.steer * lock;
     if (speed > 6 && vf > 0 && Math.abs(beta) > 0.06) d = clamp(d + clamp(beta, -0.6, 0.6) * 0.7, -0.62, 0.62);
 
@@ -996,12 +996,12 @@ export class Vehicles {
     let rear = 1.07;
     if (hand) rear *= 0.35;
     else if (throttle > 0.5 && speed > 4) rear *= 1 - T.loose * throttle * Math.abs(v.steer) * clamp((24 - speed) / 12, 0, 1);
-    const u = Math.max(Math.abs(vf), 3);
+    const u = Math.max(Math.abs(vf), 6);
     v.slipF = Math.atan((vr + r * T.front) / u) - d * ahead;
     v.slipR = Math.atan((vr - r * T.rear) / u);
     const Ff = -mu * 0.97 * wf * tyre(v.slipF), Fr = -mu * rear * wr * tyre(v.slipR);
     r += (T.front * Ff - T.rear * Fr) / T.inertia * h;
-    r *= Math.exp(-(v.steer ? 0.4 : 2.5) * h);
+    r *= Math.exp(-(steerIn ? 0.4 : 10) * h);
     // never let the tail swing right round
     if (!hand && vf > 3 && Math.abs(beta) > 0.6) r += Math.sign(beta) * (Math.abs(beta) - 0.6) * 25 * h;
 
@@ -1011,7 +1011,7 @@ export class Vehicles {
     if (v.driftK > 0.001 && speed > 1) {
       // in a drift the path bends by how much you steer into it, and the nose holds an angle to the path
       const into = clamp(steerIn * v.driftDir, -1, 1), dir = v.driftDir, k = v.driftK;
-      const bend = dir * mu * Math.max(0, 0.5 + 0.3 * into) * Math.min(1, Math.abs(beta) / 0.4 + Math.max(0, into));
+      const bend = dir * mu * 0.75 * Math.max(0, 0.5 + 0.3 * into) * Math.min(1, Math.abs(beta) / 0.4 + Math.max(0, into));
       const push = Math.max(0, throttle) * this._engine(v, speed, T) * Math.max(0, 1 - (speed / (T.top * 0.6)) ** 2) * 0.7 - 1.2 - (hand ? 4 : 0);
       const ux = vel.x / speed, uz = vel.z / speed;
       ax += (ux * push - uz * bend - ax) * k; az += (uz * push + ux * bend - az) * k;

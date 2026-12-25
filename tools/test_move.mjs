@@ -175,8 +175,11 @@ compare('car turn + handbrake', 5, (t, g) => {
     console.log(`     ${kind.padEnd(8)} 0-100 ${o.t100?.toFixed(2)} s, braking from 100 ${o.brake.toFixed(1)} m, top ${o.top.toFixed(0)} km/h, round a 50 m bend ${o.corner.toFixed(0)} km/h, drift held 5 s ${o.drift ? 'yes' : 'NO'}`);
   }
   const all = Object.values(n);
+  // what the owner asked for: quick and sharp for every type, with clear steps between them
+  const WANT = { compact: [5.9, 31, 105], sedan: [5.0, 28.6, 107], suv: [6.1, 32.6, 97], taxi: [5.5, 31, 103], sports: [3.7, 25.6, 118] };
+  check('each type is as quick, stops as short and turns as hard as asked', Object.entries(WANT).every(([k, [a, b, c]]) => n[k].t100 <= a && n[k].brake <= b && n[k].corner >= c));
   check('car 0-100', all.every((o) => o.t100 > 3 && o.t100 < 8), `${Math.min(...all.map((o) => o.t100)).toFixed(1)}-${Math.max(...all.map((o) => o.t100)).toFixed(1)} s`);
-  check('car braking', all.every((o) => o.brake > 22 && o.brake < 40));
+  check('car braking', all.every((o) => o.brake > 20 && o.brake < 36));
   check('car top speed', all.every((o) => o.top > 155 && o.top < 235) && n.sports.top > n.sedan.top && n.sedan.top > n.compact.top);
   check('car corner speed', all.every((o) => o.corner > 80) && n.sports.corner > n.sedan.corner && n.sedan.corner > n.suv.corner);
   check('every car type holds a drift and ends it straight', all.every((o) => o.drift));
