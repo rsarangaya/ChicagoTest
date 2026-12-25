@@ -291,6 +291,11 @@ if (!isMainThread) {
     }
   }
   for (const old of readdirSync(city)) if (/^p_-?\d+_-?\d+\.json$/.test(old)) unlinkSync(join(city, old));
+  // a file for every region of the map, empty where there is nothing: the game asks for each as it comes near
+  for (const [rx, rz] of JSON.parse(readFileSync(join(city, 'index.json'))).regions) {
+    const key = regionKey(rx, rz);
+    if (!Object.keys(out.get(key)?.T ?? {}).length) writeFileSync(join(city, `p_${key}.json`), '{"T":{}}');
+  }
   for (const [key, f] of out) {
     if (!Object.keys(f.T).length) continue;
     const text = JSON.stringify({ c: f.colours, T: f.T });
