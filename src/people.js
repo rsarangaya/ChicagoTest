@@ -697,7 +697,7 @@ export class People {
     p.yaw = Math.atan2(-q.dx * p.dir, -q.dz * p.dir);
     const r = this.rand();
     if (r < 0.05) { p.state = 'phone'; p.t = 5 + this.rand() * 12; }
-    else if (r < 0.1) {
+    else if (r < 0.1 && !this.game.traffic?.buses?.placed.some((o) => Math.hypot(o.x - q.x, o.z - q.z) < 8)) { // no bench of theirs by a shelter
       p.state = 'sit';
       p.yaw = Math.atan2((q.x - q.cx), (q.z - q.cz)); // facing the street
       putMatrix(this.benches.instanceMatrix.array, p.i, p.x, p.y, p.z, Math.sin(p.yaw), Math.cos(p.yaw));

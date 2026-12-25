@@ -133,6 +133,8 @@ const ROUTES = [
   { name: '20 Madison', per: 3, dest: ['Austin', 'Columbus/Randolph'], far: x => -x, on: /Madison|Washington/,
     via: [at(-87.6255, 41.8820), at(-87.6335, 41.8821), at(-87.6335, 41.8832), at(-87.6255, 41.8833)] },
 ];
+// the shelter's bench in model space
+export const BENCH_X = -0.27;
 const HALF = 6, DWELL = 9, BUS_PANELS = 24, SHELTERS = 96, ASLEEP = 6.5; // m/s a bus makes while its streets are unloaded
 // where a shelter may stand, tried from its own spot outwards: along the street, then across the pavement
 const ALONG = [0, 3, -3, 6, -6, 9, -9, 13, -13, 18, -18, 24, -24], OUT = [0, -0.6, 0.7, -1.2, 1.4, 2.2, 3.2, 4.4, 5.6, 7, 8.5];
@@ -393,9 +395,10 @@ export class Buses {
       this.pending.splice(i--, 1);
       // two routes calling at one place share its shelter
       if (found && !this.placed.some(o => Math.hypot(o.x - found.x, o.z - found.z) < 5)) {
+        found.y = this.game.col?.floor(found.x, found.z, 0.6) ?? 0.12;
         s.placed = found;
         this.placed.push(found);
-        putMatrix(this.shelters.instanceMatrix.array, s.shelter, found.x, 0.12, found.z, s.hx, s.hz);
+        putMatrix(this.shelters.instanceMatrix.array, s.shelter, found.x, found.y, found.z, s.hx, s.hz);
         this.shelters.instanceMatrix.needsUpdate = true;
       }
     }
@@ -411,7 +414,7 @@ export class Buses {
         const m = t.props[kind]?.m;
         for (let i = 0; m && i < m.length; i += 16) {
           const px = m[i + 12] + t.x0, pz = m[i + 14] + t.z0;
-          if (Math.abs(px - x) < r && Math.abs(pz - z) < r) out.push(px, pz, kind === 'trees' || kind === 'benches' ? 1.1 : kind === 'cans' || kind === 'drums' ? 0.45 : 0.3);
+          if (Math.abs(px - x) < r && Math.abs(pz - z) < r) out.push(px, pz, kind === 'benches' ? 4.5 : kind === 'trees' ? 1.1 : kind === 'cans' || kind === 'drums' ? 0.45 : 0.3);
         }
       }
     }
@@ -549,7 +552,9 @@ export class Buses {
     this.door = instanced(this.game.scene, boxes([[0, 1.75, 0, 0.06, 2.25, 0.68, 0x1c232b], [0, 1.75, 0, 0.08, 2.1, 0.07, 0xb9c0c6]]), n * 4);
     const sh = boxes([
       [-0.55, 1.35, -1.6, 0.09, 2.5, 0.09, dark], [-0.55, 1.35, 1.6, 0.09, 2.5, 0.09, dark], [0.45, 1.35, -1.6, 0.09, 2.5, 0.09, dark], [0.45, 1.35, 1.6, 0.09, 2.5, 0.09, dark],
-      [-0.05, 2.65, 0, 1.4, 0.12, 3.6, dark], [-0.57, 1.5, 0, 0.04, 1.6, 3.1, 0x8fb0bf], [-0.25, 0.62, 0, 0.45, 0.1, 2.4, 0x6b4a32],
+      [-0.05, 2.65, 0, 1.4, 0.12, 3.6, dark], [-0.57, 1.5, 0, 0.04, 1.6, 3.1, 0x8fb0bf],
+      [BENCH_X, 0.43, 0, 0.42, 0.05, 2.4, 0x6b4a32], [-0.5, 0.82, 0, 0.04, 0.15, 2.4, 0x6b4a32],
+      ...[-1.1, 0, 1.1].map((z) => [BENCH_X, 0.205, z, 0.36, 0.41, 0.07, dark]),
       [0.5, 1.4, 2.4, 0.08, 2.6, 0.08, 0x777b80], [0.5, 2.75, 2.4, 0.06, 0.55, 0.55, blue], [0.54, 2.75, 2.4, 0.06, 0.16, 0.5, 0xffffff],
     ]);
     this.shelters = instanced(this.game.scene, sh, SHELTERS);

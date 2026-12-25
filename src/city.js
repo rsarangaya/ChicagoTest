@@ -10,6 +10,7 @@ import { ShopSigns } from './shops.js';
 import { FAR_MASK } from './materials.js';
 import { Sites } from './sitesview.js';
 import { heightAt } from './regions.js';
+import { BENCH_X } from './bus.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
 const TILE = 512, REGION = 2048;
@@ -857,7 +858,7 @@ export class City {
     return out;
   }
 
-  // a trash can at every bus shelter and a bench at every other one, once it stands and its pavement is loaded
+  // a trash can at every bus shelter and the seats of its bench, once it stands and its pavement is loaded
   _busFurniture(focus) {
     const routes = this.game.traffic?.buses?.routes;
     if (!routes?.length) return;
@@ -879,14 +880,12 @@ export class City {
       const free = (x, z) => Math.abs(col.floor(x, z, 0.5) - 0.12) < 0.02 && !col.push({ x, z }, 0.4, 0.3, 1.5);
       const at = (d) => ({ d, x: p.x + s.hx * d, z: p.z + s.hz * d });
       const can = [3.4, -2.6, 4.4, -3.4].map(at).find((q) => free(q.x, q.z));
-      // the bench faces the road, which is to the left of travel
-      const seat = k & 1 ? null : [-3.3, 4.3, -5, 6].map(at).find((q) => (!can || Math.abs(q.d - can.d) > 1.5)
-        && [-0.8, 0, 0.8].every((e) => free(q.x + s.hx * e, q.z + s.hz * e)));
-      const yaw = Math.atan2(-s.hz, s.hx);
+      // the shelter's own bench, facing the road, which is to the left of travel
+      const bx = p.x + s.hz * BENCH_X, bz = p.z - s.hx * BENCH_X, yaw = Math.atan2(-s.hz, s.hx);
       const solid = new ColBuilder();
       if (can) solid.post(can.x, can.z, 0.22, 1.1);
-      if (seat) solid.post(seat.x, seat.z, 0.22, 0.6);
-      const set = { col: solid.build(), can, bench: seat ? Float32Array.of(seat.x, seat.z, yaw) : null };
+      for (const e of [-0.9, 0, 0.9]) solid.post(bx + s.hx * e, bz + s.hz * e, 0.18, p.y + 0.4);
+      const set = { col: solid.build(), can, seat: Float32Array.of(bx, bz, yaw), y: p.y };
       col.addTile(set.col);
       this._stops.set(key, set);
       this._propsDirty = this._stopsChanged = true;
@@ -899,17 +898,14 @@ export class City {
     const made = this._stopTile, bin = x > -1500 && x < 900 && z > -2000 && z < 2600 ? 'cans' : 'drums';
     if (made && !this._stopsChanged && made.x0 === ox && made.z0 === oz && made.props[bin]) return made;
     this._stopsChanged = false;
-    const cans = [], benches = [];
-    for (const s of this._stops.values()) {
-      if (s.can) cans.push(s.can.x, s.can.z);
-      if (s.bench) benches.push(...s.bench);
-    }
+    const cans = [];
+    for (const s of this._stops.values()) if (s.can) cans.push(s.can.x, s.can.z);
     const place = (list, stride) => ({ m: matrices(list, stride, (o) => {
       pos.set(list[o] - ox, 0.12, list[o + 1] - oz);
-      if (stride === 3) quat.setFromAxisAngle(UP, list[o + 2]); else quat.identity();
+      quat.identity();
       scale.set(1, 1, 1);
     }) });
-    return this._stopTile = { x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE, lod: 0, props: { [bin]: place(cans, 2), benches: place(benches, 3) } };
+    return this._stopTile = { x0: ox, z0: oz, x1: ox + TILE, z1: oz + TILE, lod: 0, props: { [bin]: place(cans, 2), benches: place([], 3) } };
   }
 
   /**
@@ -918,22 +914,20 @@ export class City {
    */
   seatAt(pos, out) {
     let best = SEAT_REACH;
-    const look = (b) => {
+    const look = (b, y = 0.12) => {
       for (let i = 0; i < b.length; i += 3) {
         const dx = b[i] - pos.x, dz = b[i + 1] - pos.z;
         if (Math.abs(dx) > 3 || Math.abs(dz) > 3) continue;
         const c = Math.cos(b[i + 2]), s = Math.sin(b[i + 2]);
         for (const k of [-0.45, 0.45]) {
           const x = b[i] + c * k, z = b[i + 1] - s * k, d = Math.hypot(x - pos.x, z - pos.z);
-          if (d < best) { best = d; out.x = x; out.y = 0.12; out.z = z; out.yaw = b[i + 2]; out.car = null; }
+          if (d < best && Math.abs(pos.y - y) < 1) { best = d; out.x = x; out.y = y; out.z = z; out.yaw = b[i + 2]; out.car = null; }
         }
       }
     };
-    if (Math.abs(pos.y - 0.12) < 1) {
-      // only benches that have been drawn
-      for (const t of this.tiles.values()) if (t.props?.benches.filled && boxDistance(pos.x, pos.z, t) < 3) look(t.benches);
-      for (const s of this._stops.values()) if (s.drawn && s.bench) look(s.bench);
-    }
+    // only benches that have been drawn
+    for (const t of this.tiles.values()) if (t.props?.benches.filled && boxDistance(pos.x, pos.z, t) < 3) look(t.benches);
+    for (const s of this._stops.values()) look(s.seat, s.y);
     return best < SEAT_REACH;
   }
 

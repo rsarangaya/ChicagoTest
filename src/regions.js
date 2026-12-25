@@ -210,6 +210,13 @@ function exitBoards(list, col, standing, s) {
   if (s.y < 0.3) standing.push(s.x, s.z);
 }
 
+/** The (x, z, yaw) entries of list that are at least r from every (x, z) of spots. */
+function farFrom(list, spots, r) {
+  if (!spots.length) return list;
+  const near = (i) => { for (let k = 0; k < spots.length; k += 2) if (Math.hypot(list[i] - spots[k], list[i + 1] - spots[k + 1]) < r) return true; return false; };
+  return list.filter((v, i) => !near(i - i % 3));
+}
+
 /** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz).
  * spots: flat x, z of station stairs and subway entrances (they get a trash can).
  * bare: without road signs, cans and benches, for the tiles the first frame waits for; asked for again later.
@@ -274,7 +281,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     const props = placeProps(t, city, roads, at, bare ? null : spots);
     // nothing of the street's on a landmark's ground
     const outside = (list, stride) => (list.some((v, i) => !(i % stride) && cleared(v, list[i + 1])) ? list.filter((v, i) => !cleared(list[i - i % stride], list[i - i % stride + 1])) : list);
-    const trees = outside(props.trees, 4), lamps = outside(props.lamps, 3), placed = outside(props.cans, 3), benches = outside(props.benches, 3);
+    const trees = outside(props.trees, 4), lamps = outside(props.lamps, 3), placed = outside(props.cans, 3), benches = farFrom(outside(props.benches, 3), avoid, 6); // no loose bench beside a bus shelter
     // under and beside raised roads the map's ground is all pavement: no can may stand in a lane there
     const D = deckModel(city), cans = !D ? placed : Float32Array.from(placed).filter((_, i) => !D.inLane(null, placed[i - i % 3], placed[i - i % 3 + 1], 1.1, (h) => h < 0.5));
     Object.assign(msg, { trees, lamps, cans, benches });
