@@ -921,6 +921,7 @@ export class Train {
       }
     }
     if (P) this._carry(P);
+    this.game.people?.follow?.();
     this.nearDist = near; this.nearSpeed = speed;
     this.body.instanceMatrix.needsUpdate = true;
     this.door.instanceMatrix.needsUpdate = true;

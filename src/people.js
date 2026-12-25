@@ -1121,11 +1121,35 @@ export class People {
       const p = this.list[i];
       if (!p.state) continue;
       this._avoid(dt, p);
-      f.set(i, p.x + p.ox, p.y - (p.pose === POSE.sit ? (HIP - 0.5) * p.size : 0) + (p.amp > 0.1 && !p.lie ? Math.abs(Math.cos(p.phase)) * 0.045 * p.amp : 0),
-        p.z + p.oz, p.yaw, p.phase, p.amp, p.pose, p.lie);
+      this._show(i, p);
     }
     f.flush();
     this.npc.update(dt);
+  }
+
+  _show(i, p) {
+    this.figures.set(i, p.x + p.ox, p.y - (p.pose === POSE.sit ? (HIP - 0.5) * p.size : 0) + (p.amp > 0.1 && !p.lie ? Math.abs(Math.cos(p.phase)) * 0.045 * p.amp : 0),
+      p.z + p.oz, p.yaw, p.phase, p.amp, p.pose, p.lie);
+  }
+
+  /**
+   * Puts the passengers where their cars are now. The trains call this once they have moved: they move after the
+   * crowd has stepped, and a rider placed by the car of the frame before trails it by a frame's run, more or less
+   * with every frame's length.
+   */
+  follow() {
+    const train = this.game.train;
+    let any = false;
+    for (let i = 0; i < CROWD; i++) {
+      const p = this.list[i];
+      if (p.state !== 'ride' && p.state !== 'alight') continue;
+      const c = p.car, d = train.local(c, p.u, p.v, FLOOR, this._v), turn = wrap(Math.atan2(-c.hx, -c.hz) - Math.atan2(-c.phx, -c.phz));
+      p.x = d.x; p.y = d.y; p.z = d.z;
+      if (Math.abs(turn) < 1) p.yaw += turn; // (more is the two ends changing places, not the car turning)
+      this._show(i, p);
+      any = true;
+    }
+    if (any) this.figures.flush();
   }
 }
 
