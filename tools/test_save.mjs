@@ -273,5 +273,17 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   check('with the City of Chicago terms', all.includes('This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org,') && all.includes("being used at one's own risk."));
   check('links open in a new tab, the places licences among them', links.length === 3 && links.every((a) => a.target === '_blank') && links.some((a) => a.href === 'city/PLACES-LICENSE.txt'));
 }
+// ---------------------------------------------------------------- which graphics card
+{
+  const { isWeakGpu, cleanGpu } = await import('../src/gpu.js');
+  const angle = (v, r) => `ANGLE (${v}, ${r} Direct3D11 vs_5_0 ps_5_0, D3D11)`;
+  const weak = [angle('Intel', 'Intel(R) UHD Graphics (0x00009A60)'), angle('Intel', 'Intel(R) Iris(R) Xe Graphics (0x000046A6)'),
+    angle('AMD', 'AMD Radeon(TM) Graphics (0x00001638)'), 'intel gen-12lp', 'intel xe-lpg'];
+  const strong = [angle('NVIDIA', 'NVIDIA RTX A3000 Laptop GPU (0x000024B6)'), 'nvidia ampere', 'Intel(R) Arc(TM) A770 Graphics', angle('Intel', 'Intel(R) Arc(TM) Graphics')];
+  check('built-in chips are flagged', weak.every((n) => isWeakGpu(n)));
+  check('cards and Arc are not', strong.every((n) => !isWeakGpu(n)));
+  check('names are cleaned', cleanGpu(strong[0]) === 'NVIDIA RTX A3000' && cleanGpu(weak[0]) === 'Intel UHD Graphics'
+    && cleanGpu(weak[1]) === 'Intel Iris Xe Graphics' && cleanGpu('nvidia ampere') === 'NVIDIA ampere');
+}
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

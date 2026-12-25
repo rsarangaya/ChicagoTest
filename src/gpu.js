@@ -3,7 +3,6 @@
 import { WebGPURenderer } from 'three/webgpu';
 
 const PREF = 'high-performance';
-const NOTE_KEY = 'chicago.gpuNoteDismissed';
 
 // Clearly integrated or software GPUs. Apple and Intel Arc are never flagged.
 export function isWeakGpu(name) {
@@ -16,6 +15,17 @@ export function isWeakGpu(name) {
     || /radeon(\(tm\))? graphics(?!\s*(rx\s*)?\d)/i.test(name);
 }
 
+// The card's name as people know it, out of what ANGLE or the adapter calls it.
+export function cleanGpu(name) {
+  let n = String(name || '');
+  if (/swiftshader/i.test(n)) return 'SwiftShader (software)';
+  const angle = n.match(/^ANGLE \((.*)\)$/);
+  if (angle) n = angle[1].split(', ')[1] ?? angle[1];
+  n = n.replace(/^ANGLE Metal Renderer: /, '').replace(/\((R|TM|C)\)/gi, '').replace(/\(0x[0-9a-f]+\)/gi, '')
+    .replace(/\s*(Direct3D|OpenGL|Vulkan|D3D)\d*.*$/i, '').replace(/\s+Laptop GPU\b/i, '').replace(/\s+/g, ' ').trim();
+  return n.replace(/^(intel|nvidia|amd|apple)\b/i, (v) => ({ intel: 'Intel', nvidia: 'NVIDIA', amd: 'AMD', apple: 'Apple' })[v.toLowerCase()]) || 'unknown GPU';
+}
+
 function adapterName(adapter) {
   const i = adapter.info || {};
   return i.description || [i.vendor, i.architecture, i.device].filter(Boolean).join(' ') || 'unknown GPU';
@@ -26,12 +36,29 @@ function glName(gl) {
   return String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || 'unknown GPU');
 }
 
-async function tryWebGPU(canvas, allowSoftware) {
+// The card a high-performance WebGL2 context gets, asked on a canvas of its own that is given up at once.
+function otherCard() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2', { powerPreference: PREF });
+    if (!gl) return null;
+    const name = glName(gl);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return name;
+  } catch { return null; }
+}
+
+// forced (?webgpu): also a software adapter, and whatever card it is
+async function tryWebGPU(canvas, forced) {
   if (!navigator.gpu) return null;
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: PREF, featureLevel: 'compatibility' });
   if (!adapter) return null;
   const fallback = adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter;
-  if (fallback && !allowSoftware) return null;
+  if (fallback && !forced) return null;
+  // Chrome on Windows may give WebGPU the built-in chip although asked for the fast card; WebGL2 sometimes gets it
+  if (!forced && isWeakGpu(adapterName(adapter))) {
+    const other = otherCard();
+    if (other && !isWeakGpu(other)) return null;
+  }
   const renderer = new WebGPURenderer({ canvas, antialias: true, powerPreference: PREF, reversedDepthBuffer: true });
   renderer._getFallback = null; // we do the WebGL2 fallback ourselves, with the right attributes
   await renderer.init();
@@ -64,21 +91,28 @@ export async function createRenderer(canvas) {
   return result || webgl(canvas);
 }
 
-// Small dismissible hint on the pause / start screen when the browser picked a weak GPU.
-export function gpuNote(name, parent) {
+// On the start and pause menus: which card draws the game, and, where it is a weak one, what to do about it.
+export function gpuNote(name, backend, parent) {
+  const card = cleanGpu(name), line = document.createElement('div');
+  line.id = 'gpu-line';
+  line.textContent = `Graphics: ${card} · ${backend}`;
+  parent.append(line);
   if (!isWeakGpu(name)) return null;
-  try { if (localStorage.getItem(NOTE_KEY)) return null; } catch { /* private mode */ }
   const el = document.createElement('div');
   el.id = 'gpu-note';
-  el.textContent = `Running on ${name}. If this PC has a dedicated graphics card, set your browser to High performance in Windows Settings > System > Display > Graphics, then restart it.`;
+  el.textContent = `The game is running on the slower graphics (${card}). If this PC has a dedicated card, on Windows 11:\n`
+    + '1. Settings > System > Display > Graphics\n'
+    + '2. Add or pick your browser (Chrome or Edge)\n'
+    + '3. Options > High performance > Save\n'
+    + '4. Close the browser completely, then open it again\n';
   const close = document.createElement('button');
   close.textContent = 'Dismiss';
   close.addEventListener('click', (e) => {
     e.stopPropagation();
-    el.remove();
-    try { localStorage.setItem(NOTE_KEY, '1'); } catch { /* private mode */ }
+    el.remove(); // for this visit only: it is worth seeing again until the fast card is used
   });
   el.append(close);
-  parent.append(el);
+  el.addEventListener('click', (e) => e.stopPropagation());
+  (parent.parentElement ?? parent).append(el); // beside the panel, where no scrolling is needed to see it
   return el;
 }

@@ -189,11 +189,9 @@ async function main() {
   progress(1, 'Ready');
   $('loading').remove();
   if (game.menu) {
+    gpuNote(gpu, backend, $('pause').querySelector('.panel'));
     if (playNow) game.menu.playNow();
-    else {
-      game.menu.open('start');
-      gpuNote(gpu, $('pause').querySelector('.panel'));
-    }
+    else game.menu.open('start');
   }
 
   game.train?.begin?.();   // the CTA's lines and timetable are built behind the first frames
