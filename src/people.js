@@ -9,7 +9,7 @@ import {
 } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
-import { putMatrix, addInteract, ready, clock, APART } from './traffic.js';
+import { putMatrix, addInteract, ready, clock, level, APART } from './traffic.js';
 import { Npc } from './npc.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
@@ -244,7 +244,7 @@ export class People {
       if (g.edges[i] !== e) continue;
       this._removeEdge(i);
       this.E[i] = e;
-      if (e.cls === 0 || e.cls === 1 || e.lv || e.len < 8) continue; // no pavements on motorways, ramps or decks
+      if (e.cls === 0 || e.cls === 1 || e.len < 8) continue; // no pavements on motorways
       for (const n of [e.a, e.b]) { let list = this.at.get(n); if (!list) this.at.set(n, list = []); list.push(i); }
       const cells = new Set();
       for (let k = 0; k + 3 < e.pts.length; k += 2) {
@@ -514,6 +514,7 @@ export class People {
     out.cx = p[i] + dx * rest; out.cz = p[i + 1] + dz * rest;
     out.x = out.cx - dz * off; out.z = out.cz + dx * off;
     out.dx = dx; out.dz = dz;
+    out.high = !!e.lv && level.at(e, s) > 0.6; // up on a ramp or a deck: nobody walks there
     return out;
   }
 
@@ -545,6 +546,7 @@ export class People {
   /** Height of walkable pavement at a walk point, or null if it is road, water or behind a wall. */
   _ground(q) {
     const col = this.game.col;
+    if (q.high) return null;
     if (!col) return 0.12;
     if (!this._paved(q.x, q.z)) return null;
     const y = col.floor(q.x, q.z, 0.6);
