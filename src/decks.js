@@ -10,6 +10,7 @@ const LIFT = 0.008; // the deck's asphalt over ground asphalt at a ramp's foot
 const SAME = 2.2; // heights closer than this are one level: the roads join
 const WALLED = 2.5; // a ramp lower than this stands on a wall, not on air
 const OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
+const TAPER = 16, STUB = 12, AROUND = [-65537, -65536, -65535, -1, 0, 1, 65535, 65536, 65537];
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
 
 const models = new WeakMap();
@@ -63,6 +64,12 @@ export function deckModel(city) {
     const h = at(g, x, z);
     return h.d < o.w / 2 + margin && Math.abs(h.y - y) < SAME;
   });
+  // would a pole of height h standing at (x, z) on road e at height y go up through a road above?
+  const pierces = (e, x, z, y, h) => near(x, z).some((g) => {
+    if (g.e === e) return false;
+    const o = at(g, x, z);
+    return o.d < g.e.w / 2 + SHOULDER && o.y > y + 1 && o.y - THICK < y + h;
+  });
   // is a road passing under (x, z), lower than y?
   const passes = (e, x, z, y, room = 0) => near(x, z).some((g) => {
     if (g.e === e) return false;
@@ -75,7 +82,29 @@ export function deckModel(city) {
     const h = at(g, x, z);
     return h.d < g.e.w / 2 + SHOULDER + room && h.y > 0.15 && h.y - THICK < height;
   });
-  models.set(city, m = { edges, ends, near, surface, covered, passes, blocks });
+  // where a road goes straight on over a node, its lanes run on a little way into what comes after: a narrower road
+  // there (or a turning one) must not put its parapet across them. [x, z, direction, length, height, road]
+  const stubs = new Map();
+  for (const [node, arms] of ends) {
+    const y = city.graph.ny[node];
+    if (!(y > 0.15) || arms.length < 2) continue;
+    for (const { e, end } of arms) {
+      const [dx, dz] = away(e, end);
+      if (!arms.some((o) => { const [ox, oz] = away(o.e, o.end); return o.e !== e && dx * ox + dz * oz < -0.87; })) continue;
+      const n = Math.max(1, Math.round(e.w / 3.6)), x = city.graph.nx[node], z = city.graph.nz[node];
+      for (let j = 0; j < n; j++) {
+        const off = (j + 0.5) * e.w / n - e.w / 2, g = { e, x: x - dz * off, z: z + dx * off, tx: -dx, tz: -dz, y };
+        const key = Math.floor(x / CELL) * 65536 + Math.floor(z / CELL);
+        for (const k of AROUND) (stubs.get(key + k) ?? stubs.set(key + k, []).get(key + k)).push(g);
+      }
+    }
+  }
+  const inLane = (e, x, z, y) => (stubs.get(Math.floor(x / CELL) * 65536 + Math.floor(z / CELL)) ?? []).some((g) => {
+    if (g.e === e || Math.abs(g.y - y) > 1) return false;
+    const u = (x - g.x) * g.tx + (z - g.z) * g.tz;
+    return u > 0.5 && u < STUB && Math.abs((x - g.x) * g.tz - (z - g.z) * g.tx) < 1;
+  });
+  models.set(city, m = { edges, ends, near, surface, covered, passes, pierces, blocks, inLane });
   return m;
 }
 
@@ -99,6 +128,17 @@ function partner(m, e, end) {
   return found;
 }
 
+// the width of the widest road that carries on from this end of e, where that is wider than e
+function wider(m, e, end) {
+  const [dx, dz] = away(e, end);
+  let w = e.w;
+  for (const o of m.ends.get(end ? e.b : e.a)) {
+    const [ox, oz] = away(o.e, o.end);
+    if (o.e !== e && o.e.lv && dx * ox + dz * oz < -0.87) w = Math.max(w, o.e.w);
+  }
+  return w;
+}
+
 // cross sections along an edge: s, centre, and the mitred offset to the right for one metre of half width
 function sections(m, e) {
   const p = e.pts, n = p.length / 2, cum = [0];
@@ -119,6 +159,10 @@ function sections(m, e) {
     for (let i = 1; i <= k; i++) stations.push(last + (s - last) * i / k);
   }
   stations[stations.length - 1] = len;
+  // coming out of a wider road the deck narrows over TAPER m, not in a step: its parapet would cross the outer lanes
+  const taper = Math.min(TAPER, len / 2), ends = [wider(m, e, 0), wider(m, e, 1)].map((w) => (w / 2 + SHOULDER) / (e.w / 2 + SHOULDER) - 1);
+  for (const s of [ends[0] > 0 ? taper : -1, ends[1] > 0 ? len - taper : -1]) if (s > 0 && stations.every((v) => Math.abs(v - s) > 0.4)) stations.push(s);
+  stations.sort((a, b) => a - b);
   let i = 0;
   return stations.map((s, k) => {
     while (i < n - 2 && s > cum[i + 1] + 1e-3) i++;
@@ -135,7 +179,8 @@ function sections(m, e) {
         rx = mx / l * k2; rz = mz / l * k2;
       }
     }
-    return { s, x, z, rx, rz };
+    const k3 = 1 + Math.max(ends[0] * Math.max(0, 1 - s / taper), ends[1] * Math.max(0, 1 - (len - s) / taper));
+    return { s, x, z, rx: rx * k3, rz: rz * k3 };
   });
 }
 
@@ -259,12 +304,14 @@ const WHOLE = [[0, 1]];
 // The sides of e as runs [s0, s1, parapet] along it. A side is left open where another road's asphalt goes on beyond
 // it at about the same height; a parapet shorter than RAIL_MIN would be a loose piece in the road, so it is left out.
 const RAIL_MIN = 4;
+const PROBES = [[-0.5, -0.5], [-0.1, -0.5], [0, -0.1], [0.45, SHOULDER - 0.06]]; // [past the parapet line, past their carriageway]
 function railRuns(D, e, rows, side) {
   const hw = e.w / 2 + SHOULDER, out = [];
-  const taken = (x, z, y, h) => D.near(x, z).some((g) => {
+  // on: how far past the other road's carriageway the point still counts as on it
+  const taken = (x, z, y, h, on) => D.near(x, z).some((g) => {
     if (g.e === e) return false;
     const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
-    if (u < -0.3 || u > g.l + 0.3 || Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx) > g.e.w / 2 + SHOULDER - 0.06) return false;
+    if (u < -0.3 || u > g.l + 0.3 || Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx) > g.e.w / 2 + on) return false;
     const v = heightAt(g.e, g.s0 + u);
     return Math.abs(v - y) < SAME || Math.abs(v - h) < SAME;
   });
@@ -276,7 +323,9 @@ function railRuns(D, e, rows, side) {
       const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
       const y = D.surface(e, s, x + rx * hw * side, z + rz * hw * side);
       const h = heightAt(e, s);
-      return [-0.5, -0.1, 0.45].some((o) => taken(x + rx * (hw + o) * side, z + rz * (hw + o) * side, y, h)) ? null : y;
+      // the parapet line itself in another carriageway, or asphalt going on beyond it. The road that carries on past a
+      // fork at a slight angle touches the line without either, and the parapet must not break off there
+      return PROBES.some(([o, on]) => taken(x + rx * (hw + o) * side, z + rz * (hw + o) * side, y, h, on)) ? null : y;
     };
     let before = free(0);
     for (let k = 0; k < n; k++) {
@@ -371,7 +420,7 @@ export function deckLamps(t, city) {
       for (let s = Math.ceil((s0 - 18) / 42) * 42 + 18; s < s0 + l; s += 42) {
         const u = (s - s0) / (l || 1), y = heightAt(e, s), off = e.w / 2 + 0.05;
         const x = p[k] + dx * u - dz / l * off, z = p[k + 1] + dz * u + dx / l * off;
-        if (y <= 0.5 || x < t.x0 || x >= t.x1 || z < t.z0 || z >= t.z1 || D.covered(e, x, z, y, 0.1)) continue;
+        if (y <= 0.5 || x < t.x0 || x >= t.x1 || z < t.z0 || z >= t.z1 || D.covered(e, x, z, y, 0.1) || D.pierces(e, x, z, y, 6.4)) continue;
         out.push(x, z, Math.atan2(-dz / l, dx / l), y);
       }
       s0 += l;
