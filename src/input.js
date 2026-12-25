@@ -1,8 +1,8 @@
 // Keyboard, pointer-lock mouse and standard gamepad.
 // moveX: +1 = right. moveY: +1 = forward / throttle (WASD, arrows, left stick, triggers).
 // mx/my: mouse (or right stick, already converted to pixels) delta for this frame.
-// Gamepad buttons show up as key codes: A=Space B=KeyC X=ShiftLeft Y=KeyF LB=KeyQ RB=KeyE Back=KeyR Start=Escape.
-const PAD_KEYS = ['Space', 'KeyC', 'ShiftLeft', 'KeyF', 'KeyQ', 'KeyE', null, null, 'KeyR', 'Escape'];
+// Gamepad buttons show up as key codes: A=Space B=KeyC X=ShiftLeft Y=KeyF LB=KeyQ RB=KeyE Back=KeyR Start=Escape R3=KeyV.
+const PAD_KEYS = ['Space', 'KeyC', 'ShiftLeft', 'KeyF', 'KeyQ', 'KeyE', null, null, 'KeyR', 'Escape', null, 'KeyV'];
 // Held back from the browser during play, on top of every Ctrl, Meta and Alt combination.
 const BLOCK = new Set(['Space', 'Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ControlLeft', 'ControlRight',
   'AltLeft', 'AltRight', 'ContextMenu', 'Slash', 'Quote', 'F1', 'F3', 'F5', 'F6', 'F7', 'F10']);

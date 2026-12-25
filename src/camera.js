@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import { WATER_Y } from './player.js';
 import { forProps } from './vehicles.js';
 import { CAR_KINDS } from './body.js';
+import { pointAt, FLOOR, HALF_L, LEN } from './train.js';
 
 // dist behind, pivot height above the focus, shoulder offset to the right, fov, pivot follow rate
 const PROFILES = {
@@ -12,7 +13,9 @@ const PROFILES = {
   heli: { dist: 14, height: 2.6, shoulder: 0, fov: 70, k: 10 },
   interior: { dist: 1.9, height: 1.62, shoulder: 0.32, fov: 76, k: 30 },
   ride: { dist: 9, height: 2.6, shoulder: 0, fov: 68, k: 14 },
+  train: { dist: 19, height: 3.2, shoulder: 0, fov: 66, k: 30 }, // the car ridden in, seen from outside (V)
 };
+const WALK = ['Space', 'ShiftLeft', 'ShiftRight', 'KeyC'];
 const KEYS = ['dist', 'height', 'shoulder', 'fov', 'k'];
 const wrap = (a) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -55,6 +58,10 @@ export class CameraRig {
     this.landSeq = 0; this.dipT = 10; this.dipAmp = 0;
     this.ready = false;
     this.mode = 'foot';
+    // the train view: on or not, the car it looks at, and the look to come back to
+    this.trainView = false; this.trainSeen = false; this.tunnelView = false; this.armed = false; this.off = 9;
+    this.car3 = null; this.carAt = new THREE.Vector3(); this.backYaw = 0; this.backPitch = 0;
+    this.q = { x: 0, y: 0, z: 0 };
     this.lift = 0;       // height added to clear a car, or taken off to duck under a tree
     this.drop = 0;       // how far the boom is lowered to stay under a deck
     this.want = 0; this.short = 0; this.eye = new THREE.Vector3(); this.push = new THREE.Vector3();
@@ -107,6 +114,37 @@ export class CameraRig {
     try { globalThis.localStorage?.setItem('chicago.sensitivity', String(this.sensScale)); } catch { /* storage blocked */ }
   }
 
+  // V while riding: the train from outside, or the hero inside. Walking, sitting down, getting off and V end it.
+  _trainKeys(dt) {
+    const g = this.game, P = g.player, input = g.input;
+    const aboard = P.mode === 'foot' && P.state !== 'knocked' && (!P.sitting || !!P.sitting.car) && !!g.train?.riding?.train;
+    if (aboard && this.off > 5) g.hud?.toast?.('V  train view');
+    this.off = aboard ? 0 : this.off + dt;
+    let walking = !!input && (input.moveX !== 0 || input.moveY !== 0);
+    for (let i = 0; i < WALK.length; i++) walking ||= !!input?.down?.(WALK[i]);
+    if (aboard && (this.trainView || input?.hit?.('KeyV'))) {
+      // the car the hero is in
+      const cars = g.train.riding.train.cars;
+      let car = cars[0], best = Infinity;
+      for (let i = 0; i < cars.length; i++) { const d = (cars[i].x - P.pos.x) ** 2 + (cars[i].z - P.pos.z) ** 2; if (d < best) { best = d; car = cars[i]; } }
+      this.car3 = car;
+    }
+    if (!this.trainView) {
+      if (aboard && input?.hit?.('KeyV') && !g.hud?.full) {
+        this.trainView = true; this.armed = false; this.idle = 0;
+        this.backYaw = wrap(this.yaw - this._behind()); this.backPitch = this.pitch; // the look inside, against the car
+        this.yaw = this._behind(); this.pitch = -0.25;
+      }
+    } else if (!aboard || input?.hit?.('KeyV') || input?.hit?.('KeyE') || input?.hit?.('KeyF') || (walking && this.armed)) {
+      this.trainView = false; this.ready = false;
+      this.yaw = wrap(this._behind() + this.backYaw); this.pitch = this.backPitch;
+    }
+    if (!walking) this.armed = true; // a key still held from getting here does not end it at once
+  }
+
+  // the yaw that looks the way the car is heading
+  _behind() { return Math.atan2(-this.car3.hx, -this.car3.hz); }
+
   snap(yaw) { if (yaw !== undefined) this.yaw = yaw; this.ready = false; }
 
   // called by the player when a platform moves under it
@@ -122,7 +160,8 @@ export class CameraRig {
     if (!player || !cam || dt <= 0) return;
     player.syncSeat?.();
     player.seatPrompt?.(); // after the trains and vehicles have said theirs, before the HUD draws
-    const f = player.focus;
+    this._trainKeys(dt);
+    let f = player.focus;
 
     // which profile
     let mode = player.mode;
@@ -138,6 +177,20 @@ export class CameraRig {
         if (top > f.y + 1.8) { mode = 'interior'; roofY = top; }
       }
     }
+    // from outside the train: unless it is passing into or out of a tunnel, where there is no room for that
+    let tunnel = false;
+    if (this.trainView) {
+      const t = g.train.riding.train, at = t.s - HALF_L;
+      tunnel = !!g.train.under;
+      if (tunnel || (pointAt(t.line, at, this.q).y >= 0 && pointAt(t.line, t.s - LEN - 15, this.q).y >= 0)) {
+        mode = 'train'; roofY = Infinity;
+        const c = this.car3;
+        f = this.carAt.set(c.x, c.y, c.z);
+      }
+    }
+    const seen = mode === 'train';
+    if (seen !== this.trainSeen) { this.ready = false; this.trainSeen = seen; } // a cut, not a glide through the walls
+    this.tunnelView = seen && tunnel;
     this.mode = mode;
     let want = PROFILES[mode] ?? PROFILES.foot;
     const p = this.p;
@@ -159,6 +212,16 @@ export class CameraRig {
     // vehicles: swing back behind after a moment without the mouse
     const v = player.vehicle;
     this.idle = mx || my ? 0 : this.idle + dt;
+    if (seen) {
+      // never below the roofs, so never inside the train
+      this.pitch = clamp(this.pitch, -1.2, -0.23); // from above: clear of the car and station roofs
+      const t = g.train.riding.train, c = this.car3;
+      if (this.idle > 1.5 && t.v > 2) {
+        const r = clamp((this.idle - 1.5) * 2, 0, 1) * 2.4;
+        this.yaw = wrap(this.yaw + wrap(this._behind() - this.yaw) * damp(r, dt));
+        this.pitch += (-0.25 - this.pitch) * damp(r * 0.6, dt);
+      }
+    }
     if (v && this.idle > 1.5 && v.speed > 2) {
       const r = clamp((this.idle - 1.5) * 2, 0, 1) * (mode === 'car' ? 3.2 : 2.2);
       this.yaw = wrap(this.yaw + wrap(v.yaw - this.yaw) * damp(r, dt));
@@ -168,8 +231,9 @@ export class CameraRig {
     // pivot follows the focus with lag that does not depend on the frame rate
     const tx = f.x, ty = f.y + p.height, tz = f.z, s = this.pivot, l = this.last;
     let snapped = false;
-    if (!this.ready || Math.abs(tx - s.x) + Math.abs(ty - s.y) + Math.abs(tz - s.z) > 20) {
-      s.set(tx, ty, tz); l.set(tx, ty, tz); this.dist = p.dist; this.ready = true; snapped = true;
+    if (seen || !this.ready || Math.abs(tx - s.x) + Math.abs(ty - s.y) + Math.abs(tz - s.z) > 20) { // the train: held fast, no lag
+      const fresh = !this.ready;
+      s.set(tx, ty, tz); l.set(tx, ty, tz); if (!seen || fresh) this.dist = p.dist; this.ready = true; snapped = fresh || !seen;
     } else {
       const k = p.k, ky = mode === 'foot' ? 16 : 10;
       const e = Math.exp(-k * dt), ey = Math.exp(-ky * dt);
@@ -191,8 +255,8 @@ export class CameraRig {
     const dip = mode === 'foot' ? this.dipAmp * u * Math.exp(1 - u) : 0;
 
     this.kick += ((player.state === 'dash' ? 9 : 0) - this.kick) * damp(player.state === 'dash' ? 20 : 6, dt);
-    const sp = v ? v.speed : player.speed;
-    const wide = v ? clamp(sp * 0.26, 0, 14) : clamp((sp - 8) * 1.1, 0, 9);
+    const sp = v ? v.speed : seen ? g.train.riding.train.v : player.speed;
+    const wide = v ? clamp(sp * 0.26, 0, 14) : seen ? clamp(sp * 0.5, 0, 12) : clamp((sp - 8) * 1.1, 0, 9);
     this.speedFov += (wide - this.speedFov) * damp(4, dt);
 
     const cp = Math.cos(this.pitch), sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
@@ -230,6 +294,7 @@ export class CameraRig {
           if (len < 0.1 || col.ray(tx, headY, tz, dx / len, 0, dz / len, len) >= len) over = back;
         }
         if (over < up && over > 1) drop = up - over;
+        if (seen) drop = Math.min(drop, Math.max(0, -fy * p.dist)); // not down into the roof
       }
     }
     this.drop += (drop - this.drop) * (snapped ? 1 : damp(drop > this.drop ? 7 : 3, dt));
@@ -258,12 +323,18 @@ export class CameraRig {
     this.dist = allow < this.dist ? allow : this.dist + (allow - this.dist) * damp(4.5, dt);
 
     let px = ax - fx * this.dist, py = ay - (fy + low) * this.dist, pz = az - fz * this.dist;
+    // on a grade the cars behind stand higher than the one looked at
+    if (seen) {
+      const c = this.car3, along = (px - c.x) * c.hx + (pz - c.z) * c.hz;
+      py = Math.max(py, c.y + c.g * along + 3.1);
+    }
     if (roofY < Infinity) py = Math.min(py, roofY - 0.3);
     if (py < WATER_Y + 0.35 && !g.train?.under && !(col && col.floor(px, pz, py) > -Infinity)) py = WATER_Y + 0.35;
 
     // over cars and under leaves: quickly in, slowly back
     this.eye.set(px, py, pz);
-    const lift = mode === 'interior' || g.train?.under ? 0 : this._clear(g, player);
+    let lift = mode === 'interior' || g.train?.under ? 0 : this._clear(g, player);
+    if (seen) lift = Math.max(0, lift); // ducking under leaves would mean into the train
     this.lift += (lift - this.lift) * (snapped ? 1 : damp(Math.abs(lift) > Math.abs(this.lift) ? 25 : 4, dt));
     py += this.lift;
 
@@ -314,6 +385,16 @@ export class CameraRig {
         px = ax + (px - ax) * keep; py = ay + (py - ay) * keep; pz = az + (pz - az) * keep;
         near = CLOSE;
       }
+    }
+    // underground: behind the last car, under the ceiling, where the tunnel is
+    if (this.tunnelView) {
+      const t = g.train.riding.train, q = pointAt(t.line, t.s - LEN - 8, this.q);
+      px = q.x; py = q.y + 3.2; pz = q.z;
+      const to = pointAt(t.line, t.s - LEN + 4, this.q);
+      this.yaw = Math.atan2(px - to.x, pz - to.z);
+      this.pitch = Math.atan2(to.y + 2.4 - py, Math.hypot(to.x - px, to.z - pz));
+      near = CLOSE;
+      if (cam.near !== near) { cam.near = near; cam.updateProjectionMatrix(); }
     }
     cam.position.set(px, py, pz);
     // a small shake: a knock, rough ground and great speed; turning the view only, so nothing is clipped by it

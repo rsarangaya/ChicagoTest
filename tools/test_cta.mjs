@@ -404,5 +404,151 @@ if (part !== 'sim') {
     `${looks} looks, ${islands} platforms differ from side to side${bad.length ? '; ' + bad.slice(0, 3).join('; ') : ''}`);
 }
 
+// ---------------------------------------------------------------- the train seen from outside (V): camera.js
+if (part !== 'sim') {
+  const { CameraRig } = await import('../src/camera.js');
+  // trains of its own, fresh: the rides above leave theirs where they stopped
+  let game, tr;
+  const fresh = () => { game = makeGame(); tr = game.train = new Train(game); };
+  fresh();
+  // a rig of its own on a game of its own: the keys and the mouse here, and whatever collision it is given
+  const rig = (col_) => {
+    const held = new Set(), hits = new Set();
+    const g = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), col: col_, city: {}, vehicles: { list: [] }, train: tr,
+      input: { moveX: 0, moveY: 0, mx: 0, my: 0, down: (k) => held.has(k), hit: (k) => hits.has(k), held, hits } };
+    g.player = new Player(g);
+    const cam = g.cam = new CameraRig(g);
+    const player = game.player;
+    game.player = g.player; tr.game.player = g.player; tr.riding = null;
+    return { g, cam, done: () => { game.player = player; tr.riding = null; } };
+  };
+  const step = (r, dt) => { r.g.player.update(dt); tr.update(dt); r.cam.update(dt); r.g.input.hits.clear(); };
+  // puts the rider in the second car of a train of line li at distance s
+  const seat = (r, li, s) => {
+    const t = tr.trains.find((t) => t.li === li);
+    for (let n = 0; n < 2400; n++) {
+      tr._releaseTo(t, t.res * 3); tr._unslot(t); t.active = false;
+      if (tr._place(t, li, s)) break;
+      t.line = null; tr._simulate(0.5); t.line = tr.lines[li];
+    }
+    tr._pose(t); tr._pose(t);
+    const P = r.g.player;
+    tr.local(t.cars[1], 0, 0, FLOOR, v);
+    P.teleport(v.x, v.z, v.y); P.riding = true; P.state = 'ground'; P.grounded = true;
+    tr.update(0.4); P.riding = true;
+    step(r, 0.05);
+    return t;
+  };
+  const ownCar = (t, p) => {
+    for (const c of t.cars) {
+      const u = -(p.x - c.x) * c.hz + (p.z - c.z) * c.hx, along = (p.x - c.x) * c.hx + (p.z - c.z) * c.hz;
+      if (Math.abs(u) < HALF_W + 0.15 && Math.abs(along) < HALF_L + 0.15 && p.y - c.y - c.g * along > -0.3 && p.y - c.y - c.g * along < 2.75) return true;
+    }
+    return false;
+  };
+  const li0 = tr.lines.findIndex((L) => L.name === 'Brown');
+
+  // on and off
+  {
+    const r = rig(col), t = seat(r, li0, tr.lines[li0].stops[3].head), { g, cam } = r, I = g.input;
+    const press = (k) => { I.hits.add(k); step(r, 1 / 60); step(r, 1 / 60); };
+    cam.yaw = 1; cam.pitch = -0.1;
+    const inside = () => cam.mode === 'interior' && !cam.trainView;
+    const out = [inside()];
+    press('KeyV'); out.push(cam.mode === 'train' && g.camera.position.distanceTo(g.player.pos) > 8);
+    press('KeyV'); out.push(inside() && Math.abs(cam.yaw - 1) < 0.05 && Math.abs(cam.pitch + 0.1) < 1e-6);
+    press('KeyV'); I.moveY = 1; step(r, 1 / 60); I.moveY = 0; out.push(inside());
+    press('KeyV'); press('KeyE'); out.push(!cam.trainView);
+    if (g.player.sitting) { g.player.getUp(); step(r, 1 / 60); }
+    press('KeyV'); g.player.teleport(120, 60); step(r, 0.5); step(r, 0.05); out.push(!cam.trainView && cam.mode === 'foot');
+    press('KeyV'); out.push(!cam.trainView);
+    check(out.every(Boolean), 'train view: V on and off with the look kept, ended by walking, E and leaving, and only aboard', out.map(Number).join(''));
+    r.done();
+  }
+
+  // no jitter: the camera stands the same against the car from one frame to the next, curves and all
+  for (const hz of [60, 144]) {
+    const r = rig(col), t = seat(r, li0, tr.lines[li0].stops.find((x) => x.name === 'Armitage')?.head ?? tr.lines[li0].stops[5].head), { g, cam } = r;
+    g.input.hits.add('KeyV'); step(r, 1 / hz);
+    let last = null, jump = 0, moved = 0, frames = 0;
+    for (let n = 0; n < 90 * hz; n++) {
+      step(r, 1 / hz);
+      if (cam.mode !== 'train' || n < 2 * hz) { last = null; continue; }
+      const d = g.camera.position.distanceTo(cam.carAt);
+      if (last !== null) { jump = Math.max(jump, Math.abs(d - last)); frames++; }
+      last = d; moved = Math.max(moved, t.v);
+    }
+    check(jump < 4 / hz && frames > 20 * hz && moved > 10, `train view at ${hz} Hz: the distance to the car changes smoothly`, `${(jump * 1000).toFixed(1)} mm a frame at most, up to ${moved.toFixed(0)} m/s`);
+    r.done();
+  }
+
+  // a full ride on three lines among the real walls, decks and roofs
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (!String(url).startsWith('file:')) return realFetch(url);
+    const path = fileURLToPath(url);
+    return fs.existsSync(path) ? new Response(fs.readFileSync(path)) : new Response('', { status: 404 });
+  };
+  const source = await openSource(pathToFileURL(new URL('../public/', import.meta.url).pathname).href);
+  const regions = new Map();
+  for (const name_ of (process.env.LINES ?? 'Red,Brown,Green').split(',')) {
+    fresh();
+    const li = tr.lines.findIndex((L) => L.name === name_), L = tr.lines[li];
+    const map = new Collision(), tiles = new Map();
+    for (let k = 0; k < L.m; k += 40) {
+      for (const dx of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
+        const tx = Math.floor(L.x[k] / TILE) + dx, tz = Math.floor(L.z[k] / TILE) + dz;
+        for (const [rx, rz] of regionsFor(tx, tz)) if (source.has(rx, rz) && !regions.has(`${rx}_${rz}`)) regions.set(`${rx}_${rz}`, await source.get(rx, rz));
+      }
+    }
+    // the tiles round a spot, built as the game would have them
+    const around = (x, z) => {
+      for (const dx of [-160, 0, 160]) for (const dz of [-160, 0, 160]) {
+        const tx = Math.floor((x + dx) / TILE), tz = Math.floor((z + dz) / TILE), key = `${tx}_${tz}`;
+        if (tiles.has(key) || !source.has(tx >> 2, tz >> 2)) continue;
+        const near = new Map();
+        for (const [rx, rz] of regionsFor(tx, tz)) if (regions.has(`${rx}_${rz}`)) near.set(`${rx}_${rz}`, regions.get(`${rx}_${rz}`));
+        const tile = tileJob(near, tx, tz, 0).col;
+        tiles.set(key, tile); map.addTile(tile);
+        if (tiles.size > 12) { const [first, old] = tiles.entries().next().value; tiles.delete(first); map.removeTile(old); }
+      }
+    };
+    const r = rig(col), { g, cam } = r, t = seat(r, li, L.stops[0].head);
+    r.g.col = col;
+    g.input.hits.add('KeyV'); step(r, 0.05);
+    const turns = t.turns, q = new THREE.Vector3(), bad = { train: 0, wall: 0, through: 0 };
+    let seen = new Set(), far_ = 0, outside = 0, tunnel = 0, inside = 0, time = 0, where = '', closest = 99, cost = 0, short = 0;
+    const flat = g.col;
+    while (time < 7200 && t.turns === turns && cam.trainView) {
+      game.time += 0.05; time += 0.05; if (t.atStop) seen.add(t.atStop.name); far_ = Math.max(far_, t.s);
+      // the hero walks on the flat street, the camera among the real walls
+      g.col = flat; g.player.update(0.05); tr.update(0.05);
+      around(g.player.pos.x, g.player.pos.z);
+      g.col = map;
+      // the mouse goes round now and then
+      const k = Math.floor(time / 17) % 4;
+      g.input.mx = time % 17 < 3 ? (k < 2 ? 18 : -22) : 0; g.input.my = time % 17 < 3 ? (k % 2 ? 6 : -6) : 0;
+      const t0 = performance.now();
+      cam.update(0.05);
+      cost += performance.now() - t0; g.input.hits.clear();
+      if (cam.mode !== 'train') { inside++; continue; }
+      if (cam.tunnelView) { tunnel++; continue; }
+      outside++;
+      const e = g.camera.position, px = cam.pivot.x, py = cam.pivot.y, pz = cam.pivot.z, d = Math.hypot(e.x - px, e.y - py, e.z - pz);
+      closest = Math.min(closest, d); if (d < 8) short++;
+      const note = (kind) => { bad[kind]++; where ||= `${kind} near ${t.line.stops[t.next]?.name} at ${e.x.toFixed(0)},${e.y.toFixed(1)},${e.z.toFixed(0)}`; };
+      if (ownCar(t, e)) note('train');
+      q.copy(e);
+      if (map.push(q, 0.12, e.y - 0.1, e.y + 0.1)) note('wall');
+      // nothing solid between the car and the camera
+      if (d > 1 && map.ray(px, py, pz, (e.x - px) / d, (e.y - py) / d, (e.z - pz) / d, d - 0.05) < d - 0.05) note('through');
+    }
+    check(!bad.train && !bad.wall && bad.through <= outside * 0.002 && outside > 1000, `train view along the ${name_} Line: never in a wall, a deck or the train`,
+      `${seen.size}/${L.stops.length} stops, ${(far_ / 1000).toFixed(1)}/${(L.len / 1000).toFixed(1)} km, ${outside} frames outside, ${tunnel} in tunnel, ${inside} inside, pulled within 8 m in ${(short / outside * 100).toFixed(1)}%; train ${bad.train}, wall ${bad.wall}, through ${bad.through}; ${(cost / (time * 20)).toFixed(3)} ms a frame ${where}`);
+    r.done();
+  }
+  globalThis.fetch = realFetch;
+}
+
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exitCode = failed ? 1 : 0;

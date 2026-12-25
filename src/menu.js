@@ -6,11 +6,12 @@ import { Store, SLOTS, capture, restore, newRun } from './save.js';
 const CONTROLS = [
   ['On foot', 'WASD move, mouse look, Space jump / double jump / wall jump, Shift dash, C slide'],
   ['Actions', 'F enter, leave, board, talk; 1-3 reply'],
+  ['On a train', 'E sit, V train view'],
   ['Driving', 'W gas, S brake and reverse, A / D steer, C cruise control, Space handbrake, H horn, R reset vehicle'],
   ['Helicopter', 'Space up, C down, Q / E strafe'],
   ['Map and missions', 'M city map, Enter retry, Backspace quit mission'],
   ['Game', 'Esc pause (hold Esc to leave fullscreen), F3 statistics'],
-  ['Gamepad', 'Left stick move, right stick look, triggers throttle, A jump, B slide / cruise, X dash, Y enter, Start pause'],
+  ['Gamepad', 'Left stick move, right stick look, triggers throttle, A jump, B slide / cruise, X dash, Y enter, right stick press train view, Start pause'],
 ];
 const AUTOSAVE = 60; // seconds of play
 // the City of Chicago's terms ask for exactly this text
