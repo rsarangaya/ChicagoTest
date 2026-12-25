@@ -358,7 +358,17 @@ def solve(D, city, root):
     reqs_by = {r[3]: r[0] for r in reqs}
 
     water = [p for r in rows(table(f"{D}/d_water.parquet", columns=["class", "names", "geometry", "bbox"])) if is_water(r) for p in polys(r["g"])]
-    wtree = STRtree(water)
+    pieces = []   # in squares: a test against all of Lake Michigan's outline is slow
+    todo = list(water)
+    while todo:   # halved until small: each cut then works on a small outline
+        w = todo.pop()
+        x0, z0, x1, z1 = w.bounds
+        if max(x1 - x0, z1 - z0) <= 512: pieces.append(w); continue
+        xm, zm = (x0 + x1) / 2, (z0 + z1) / 2
+        halves = [(x0, z0, xm, z1), (xm, z0, x1, z1)] if x1 - x0 > z1 - z0 else [(x0, z0, x1, zm), (x0, zm, x1, z1)]
+        for h in halves:
+            todo.extend(q for q in polys(shapely.clip_by_rect(w, *h)))
+    wtree = STRtree(pieces)
     def over_water(e):
         """Which samples of e are over water."""
         k = np.searchsorted(e.cum, e.s, "right").clip(1, len(e.pts) - 1) - 1
@@ -517,15 +527,19 @@ def section(edges, y):
 
 def under_decks(edges, y):
     """Where the ground must lose its asphalt: under raised carriageway with no road on the ground."""
-    up, ground = [], []
+    up, ground = [], []   # (line, width); a road wholly on the ground stays one piece
     for e in edges:
-        v = np.array([y.get(k, 0.0) for k in e.idx])
+        v = [y.get(k, 0.0) for k in e.idx]
+        if max(v) <= 0.15: ground.append((LineString(e.pts), e.w)); continue
+        line = LineString(e.pts)
         for i in range(len(v) - 1):
-            a, b = e.s[i], e.s[i + 1]
-            seg = ops.substring(LineString(e.pts), a, b)
-            (up if max(v[i], v[i + 1]) > 0.15 else ground).append((seg, e.w))
-    strips = lambda ss, grow, cap: union([s.buffer(w / 2 + grow, cap_style=cap, quad_segs=1) for s, w in ss])
-    return diff(strips(up, 0.35, "round"), strips(ground, 0.05, "round")) if up else Polygon()
+            (up if max(v[i], v[i + 1]) > 0.15 else ground).append((ops.substring(line, e.s[i], e.s[i + 1]), e.w))
+    if not up: return Polygon()
+    strips = lambda ss, grow: union([s.buffer(w / 2 + grow, cap_style="round", quad_segs=1) for s, w in ss])
+    top = strips(up, 0.35)
+    if not ground: return top
+    near = STRtree([s for s, _ in ground]).query(top, predicate="dwithin", distance=max(w for _, w in ground))
+    return diff(top, strips([ground[i] for i in near.tolist()], 0.05)) if len(near) else top
 
 # ---------------------------------------------------------------- what may not stand in a deck
 PARAPET, HEADROOM = 0.85, 4.5   # above the deck: the wall at its edge, and room for a truck
