@@ -270,6 +270,22 @@ export function meshDecks(m, col, t, city, simple) {
     }
     if (!simple) piers(m, col, D, t, city, e, own, ballast);
   }
+  // where a deck simply ends in the air (nothing goes on there), a barrier closes it
+  if (!simple) for (const [node, arms] of D.ends) {
+    const y = city.graph.ny[node], x = city.graph.nx[node], z = city.graph.nz[node];
+    if (arms.length !== 1 || !(y > 0.6) || !own(x, z) || !arms[0].e.lv) continue;
+    const e = arms[0].e, [dx, dz] = away(e, arms[0].end), hw = e.w / 2 + SHOULDER;
+    // another carriageway takes over a step further on: it is no end
+    if ([-0.6, 0, 0.6].some((k) => D.covered(e, x - dx * 1.5 - dz * k * e.w / 2, z - dz * 1.5 + dx * k * e.w / 2, y, 0.3))) continue;
+    const a = [x - dz * hw, z + dx * hw], b = [x + dz * hw, z - dx * hw];
+    for (const [nx, nz, o] of [[dx, dz, 0], [-dx, -dz, 0.25]]) {
+      const P = [a[0] + dx * o, a[1] + dz * o], Q = [b[0] + dx * o, b[1] + dz * o];
+      quad(m, [P[0], y - THICK, P[1]], [Q[0], y - THICK, Q[1]], [Q[0], y + PARAPET, Q[1]], [P[0], y + PARAPET, P[1]], nx, 0, nz, CONCRETE, S.plain);
+    }
+    quad(m, [a[0], y + PARAPET, a[1]], [b[0], y + PARAPET, b[1]], [b[0] + dx * 0.25, y + PARAPET, b[1] + dz * 0.25], [a[0] + dx * 0.25, y + PARAPET, a[1] + dz * 0.25], 0, 1, 0, CONCRETE, S.plain);
+    col.wall(a[0], a[1], b[0], b[1], y - THICK, y + PARAPET);
+    AUDIT.ends?.push(x, z, y);
+  }
   // fanned from the node over the corners of every road's end, in order round it
   for (const [node, [x, z]] of nodes) {
     const y = city.graph.ny[node] + LIFT - 0.001, corners = [];
