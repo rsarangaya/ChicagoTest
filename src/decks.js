@@ -368,9 +368,11 @@ function quad(m, a, b, c, d, nx, ny, nz, col, st) {
 }
 
 /** The decks of tile t into mesh m and collision col. simple: a distant tile, a plain ribbon with sides. */
-export function meshDecks(m, col, t, city, simple) {
-  const D = deckModel(city);
-  if (!D) return;
+// bare: the first frame's tiles, without the drape; each is built again in full a moment later
+export function meshDecks(m, col, t, city, simple, bare = false) {
+  const model = deckModel(city);
+  if (!model) return;
+  const D = bare ? { ...model, surface: (e, s) => heightAt(e, s), look: () => null } : model;
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const ballast = t.layers[4];
   const nodes = new Map(); // raised nodes where a road turns off or ends: -> [half width]

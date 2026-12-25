@@ -1228,7 +1228,7 @@ function lining(m, col, b) {
   }
 }
 
-export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = null } = {}) {
+export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = null, bare = false } = {}) {
   const m = new Mesh(), col = simple ? NO_COL : new ColBuilder();
   const poles = [];
   setRoofs(t.buildings);
@@ -1301,7 +1301,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
       col.wall(ax, az, bx, bz, UNDER_Y, 1.12);
     });
   }
-  meshDecks(m, col, t, city, simple);
+  meshDecks(m, col, t, city, simple, bare);
   if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }

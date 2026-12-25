@@ -287,7 +287,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     const boxes = list.boxes;
     for (let o = 0; o < boxes.length; o += 8) if (boxes[o + 5] > 2 && boxes[o + 4] < 0.2) col.post(boxes[o], boxes[o + 2], 0.05, boxes[o + 1] + boxes[o + 5] / 2, boxes[o + 1] - boxes[o + 5] / 2);
   };
-  const { mesh, col } = meshTile(t, city, { ox, oz, furnish });
+  const { mesh, col } = meshTile(t, city, { ox, oz, furnish, bare });
   msg.mesh = mesh;
   msg.col = col;
   msg.marks = meshMarks(city, roads, 4, ox, oz);

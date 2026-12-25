@@ -541,6 +541,10 @@ function bridge(m, b, name) {
 }
 
 export function addStations(scene, camera) {
+  for (const _ of stationSteps(scene, camera));
+}
+/** The same, one area at a time, for a caller with other things to do in between. */
+export function* stationSteps(scene, camera) {
   const AREAS = [['Sedgwick', 'Chicago', 'Merchandise Mart'], ['Clinton', 'Washington/Wells', 'Quincy', 'LaSalle/Van Buren'],
     ['Clark/Lake', 'State/Lake', 'Washington/Wabash', 'Adams/Wabash'], ['Harold Washington Library', 'Roosevelt']];
   const material = new THREE.MeshLambertNodeMaterial({ vertexColors: true });
@@ -560,6 +564,7 @@ export function addStations(scene, camera) {
     const mesh = new THREE.Mesh(m.geometry(), material);
     mesh.castShadow = mesh.receiveShadow = true;
     scene.add(mesh);
+    yield;
   }
   addOutlying(scene, material, camera);
 }

@@ -29,14 +29,23 @@ const start = view ? { x: view[0] || 0, z: view[2] || 0 } : SPAWN;
 
 // optional modules of the other owners; view mode works without them
 const modules = import.meta.glob(['./input.js', './camera.js', './player.js', './vehicles.js', './traffic.js', './people.js',
-  './train.js', './missions.js', './hud.js', './audio.js', './landmarks.js']);
+  './train.js', './missions.js', './hud.js', './audio.js', './landmarks.js', './body.js']);
 const load = (name) => {
   const f = modules[`./${name}.js`];
   if (!f) { console.warn(`module ${name}.js is missing`); return Promise.resolve({}); }
   return f().catch((err) => { console.error(`module ${name}.js failed to load`, err); return {}; });
 };
 
+const SYSTEMS = [['input', 'input', 'Input'], ['player', 'player', 'Player'], ['vehicles', 'vehicles', 'Vehicles'],
+  ['traffic', 'traffic', 'Traffic'], ['people', 'people', 'People'], ['train', 'train', 'Train'],
+  ['missions', 'missions', 'Missions'], ['cam', 'camera', 'CameraRig'], ['hud', 'hud', 'Hud'], ['audio', 'audio', 'Audio']];
+
+// a turn for the worker's messages and the streamer's timer
+const breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 async function main() {
+  // every module is asked for at once, so that none waits for the network after the ground
+  const loading = Object.fromEntries((view ? ['landmarks'] : ['landmarks', 'body', ...SYSTEMS.map((s) => s[1])]).map((name) => [name, load(name)]));
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 14000);
   camera.position.set(start.x, 8, start.z + 20);
@@ -86,33 +95,42 @@ async function main() {
   water.position.y = -5;
   scene.add(water);
 
-  await ground;
-  clearInterval(pump);
-  timings.nearTiles = performance.now() - t0;
-
-  const landmarks = await load('landmarks');
-  if (landmarks.addLandmarks) {
-    const before = new Set(scene.children);
+  // the landmarks need no ground: they are built while it is waited for, in pieces, so that tiles keep coming
+  const landmarks = await loading.landmarks;
+  if (landmarks.landmarkSteps) {
     try {
-      landmarks.addLandmarks(scene, camera);
-      for (const child of scene.children) {
-        if (before.has(child)) continue;
-        child.updateMatrixWorld(true);
-        child.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && o.castShadow) farShadow.addCaster(o.geometry, o.matrixWorld); });
+      const steps = landmarks.landmarkSteps(scene, camera);
+      for (let done = false; !done;) {
+        const before = new Set(scene.children); // tiles arrive between the pieces: only this one's children are meant
+        done = steps.next().done;
+        for (const child of scene.children) {
+          if (before.has(child)) continue;
+          child.updateMatrixWorld(true);
+          child.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && o.castShadow) farShadow.addCaster(o.geometry, o.matrixWorld); });
+        }
+        await breathe();
       }
     } catch (err) { console.error('addLandmarks failed', err); }
   }
+  // the fleet's shapes are kept once made (src/body.js): made now, the traffic finds them
+  const body = await loading.body;
+  try {
+    body?.fleetGeometry?.().dispose();
+    await breathe();
+    body?.fleetGeometry?.({ low: true }).dispose();
+  } catch (err) { console.error('the fleet could not be prepared', err); }
+
+  await ground;
+  clearInterval(pump);
+  timings.nearTiles = performance.now() - t0;
 
   // ---------- game systems or free camera ----------
   const systems = [];
   let freeCamera = null;
   if (view) freeCamera = makeFreeCamera(camera, canvas, view);
   else {
-    const list = [['input', 'input', 'Input'], ['player', 'player', 'Player'], ['vehicles', 'vehicles', 'Vehicles'],
-      ['traffic', 'traffic', 'Traffic'], ['people', 'people', 'People'], ['train', 'train', 'Train'],
-      ['missions', 'missions', 'Missions'], ['cam', 'camera', 'CameraRig'], ['hud', 'hud', 'Hud'], ['audio', 'audio', 'Audio']];
-    const loaded = await Promise.all(list.map(([, file]) => load(file)));
-    list.forEach(([key, file, name], i) => {
+    const loaded = await Promise.all(SYSTEMS.map(([, file]) => loading[file]));
+    SYSTEMS.forEach(([key, file, name], i) => {
       const Ctor = loaded[i][name];
       if (!Ctor) return;
       try {

@@ -5,7 +5,7 @@ import * as THREE from 'three/webgpu';
 import { attribute, cameraPosition, color, float, floor, hash, atan, mix, normalWorld, positionLocal, positionWorld,
   reflect, smoothstep, step, time, vec3 } from 'three/tsl';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { Soup, addStations } from './stations.js';
+import { Soup, stationSteps } from './stations.js';
 
 const TAU = Math.PI * 2;
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
@@ -237,6 +237,11 @@ function cloudGate() {
 }
 
 export function addLandmarks(scene, camera) {
+  for (const _ of landmarkSteps(scene, camera));
+  return { update() {} };   // the wheel turns on the GPU clock
+}
+/** The same in a few pieces; nothing is missing once the last one has run. */
+export function* landmarkSteps(scene, camera) {
   const m = new Shapes();
   hancock(m);
   marina(m, -260.2, 115.8);
@@ -256,6 +261,6 @@ export function addLandmarks(scene, camera) {
   const bean = cloudGate();
   bean.castShadow = true;
   scene.add(still, bean, wheel());
-  addStations(scene, camera);
-  return { update() {} };   // the wheel turns on the GPU clock
+  yield;
+  yield* stationSteps(scene, camera);
 }
