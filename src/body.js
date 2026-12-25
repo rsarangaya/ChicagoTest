@@ -198,6 +198,14 @@ const DARK = rgb(0x1b1e24), GLASS = rgb(0x2b4a63), TRIM = rgb(0x3a3f47), CHROME 
 const HEAD = rgb(0xfff3c4), TAIL = rgb(0xd8262b), WOOD = rgb(0xa9713f), CREAM = rgb(0xece6d6);
 
 export const CAR = { wheelR: 0.34, trackHalf: 0.81, frontZ: -1.4, rearZ: 1.4, length: 4.5, width: 1.86 };
+// The five cars of the streets; a car's kind is its number here. Sizes in metres, height to the top of the roof or sign.
+export const CAR_KINDS = [
+  { name: 'sedan', length: 4.5, width: 1.86, height: 1.45 },
+  { name: 'suv', length: 4.8, width: 1.98, height: 1.85 },
+  { name: 'compact', length: 3.9, width: 1.8, height: 1.62 },
+  { name: 'sports', length: 4.4, width: 1.96, height: 1.2 },
+  { name: 'taxi', length: 4.5, width: 1.86, height: 1.7 },
+];
 
 function addWheel(f, x, y, z, part) {
   const R = CAR.wheelR, W = 0.13, N = 10, c = [x, y, z];
