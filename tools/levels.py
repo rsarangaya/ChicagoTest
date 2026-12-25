@@ -548,17 +548,19 @@ def clear_buildings(records, quads, tree, ox, oz, stat):
     """The tile's buildings with nothing reaching into a deck or the room above it. A building that clears the underside
     stays. One mostly under a high deck is lowered; else the strip is cut out of its outline, or it goes."""
     W = Writer(10, ox, oz); count = 0
-    gone = []      # footbridges taken down: their landings go with them
+    moved = []     # mapped roofs across a deck (toll canopies, station roofs on a bridge): (outline, new lowest y)
     canopy = lambda head: not head[4] & 255 and ((int(head[3]) & 0xFFFF) << 8 | (int(head[4]) & 0xFFFF) >> 8) == 0x8A8C8E
-    spans = []
     for head, q in records:
-        # a footbridge or covered way (a mapped roof) across a deck: taken down whole, a gap in it would look worse
-        if canopy(head) and len(q) >= 3:
-            g = shapely.make_valid(Polygon(q / 10.0 + (ox, oz)))
-            inside = sum(g.intersection(quads[j][0]).area for j in tree.query(g, predicate="intersects").tolist()
-                         if head[0] / 10 < quads[j][2] + HEADROOM and head[1] / 10 > quads[j][1] - DECK - 0.2)
-            if 20 < g.area < 600 and inside > 0.3 * g.area: spans.append(g)
-    spans = shapely.union_all(spans).buffer(1) if spans else None
+        if not canopy(head) or len(q) < 3: continue
+        g = shapely.make_valid(Polygon(q / 10.0 + (ox, oz)))
+        lo, hi = head[0] / 10, head[1] / 10
+        hit = [quads[j] for j in tree.query(g, predicate="intersects").tolist()]
+        inside = sum(g.intersection(h[0]).area for h in hit if lo < h[2] + HEADROOM and hi > h[1] - DECK - 0.2)
+        if not (20 < g.area < 600 and inside > 0.3 * g.area): continue
+        under, over = min(h[1] for h in hit) - DECK, max(h[2] for h in hit)
+        # a deep one that fits underneath belongs there (the Riverwalk's arcade below Lake Shore Drive); else it goes on top
+        low = hi - lo >= 2 and under - 0.3 - (hi - lo) >= 2.2
+        moved.append((g, under - 0.3 - (hi - lo) if low else over + HEADROOM))
     for head, q in records:
         def keep(h, ring):
             W.put(*(int(v) for v in h)); W.path([(int(a), int(b)) for a, b in ring])
@@ -566,8 +568,12 @@ def clear_buildings(records, quads, tree, ox, oz, stat):
         pts = q / 10.0 + (ox, oz)
         g = shapely.make_valid(Polygon(pts)) if len(pts) >= 3 else None
         hit = []
-        if spans is not None and canopy(head) and g is not None and g.area < 600 and g.intersects(spans):
-            stat["footbridge pieces removed for a deck"] += 1; continue
+        if canopy(head) and g is not None and g.area < 600:
+            near = [y1 for o, y1 in moved if g.intersects(o.buffer(1))]   # its landings move with it
+            if near:
+                h = head.copy(); h[0] = round(min(near) * 10); h[1] = h[0] + head[1] - head[0]
+                keep(h, q); count += 1; stat["mapped roofs moved clear of a deck"] += 1
+                continue
         # other structure (style 0: the L's deck, rail bridges, stations) is what the heights were solved against
         for j in (tree.query(g, predicate="intersects").tolist() if g is not None and (head[4] & 255 or canopy(head) and g.area >= 600) else []):
             strip, y0, y1 = quads[j]
