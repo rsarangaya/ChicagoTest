@@ -65,7 +65,9 @@ export function decodeShops(file, t, lod) {
   // blue H road signs: where the post stands and the way its drivers travel
   const hsigns = [], h = tile.h ?? [];
   for (let i = 0; i < h.length; i += 3) hsigns.push({ x: x0 + h[i] * CM, z: z0 + h[i + 1] * CM, tx: Math.cos(h[i + 2] * A), tz: Math.sin(h[i + 2] * A) });
-  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns };
+  // green exit signs (tools/exits_place.mjs): where the post stands, the way its drivers travel, the road's height
+  const exits = (tile.x ?? []).map(([x, z, a, y, side, ...lines]) => ({ side, x: x0 + x * CM, z: z0 + z * CM, tx: Math.cos(a * A), tz: Math.sin(a * A), y: y * CM, lines }));
+  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns, exits };
 }
 
 function shapes(q, x0, z0, colour) {

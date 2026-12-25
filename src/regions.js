@@ -189,6 +189,25 @@ export function context(regions, tx, tz) {
   };
 }
 
+// One exit sign into the street signs' own boxes (no draw call of its own): a post on the shoulder, green boards one
+// above the other reaching away from the road, facing the drivers.
+function exitBoards(list, col, standing, s) {
+  // the boards reach away from the road: to the right of travel, or to the left (side -1)
+  const yaw = Math.atan2(-s.tx, -s.tz), k = s.side, mid = 1.7, W = 3.6, H = 0.9, low = s.y + 3.4;
+  const top = low + H * s.lines.length;
+  const boxes = new Float32Array(list.boxes.length + (s.lines.length + 1) * 8);
+  boxes.set(list.boxes);
+  let o = list.boxes.length;
+  boxes.set([s.x, (s.y + top) / 2, s.z, yaw, 0.16, top - s.y, 0.12, 0], o);
+  s.lines.forEach((text, i) => {
+    const label = list.labels.push({ text, bg: '#00694e', fg: '#ffffff', border: '#e8f2ee', size: 0.8, w: 352, h: 80 }) - 1;
+    boxes.set([s.x - s.tz * k * mid, top - H * (i + 0.5), s.z + s.tx * k * mid, yaw, W, H, 0.14, label], o += 8);
+  });
+  list.boxes = boxes;
+  col.post(s.x, s.z, 0.08, top, s.y);
+  if (s.y < 0.3) standing.push(s.x, s.z);
+}
+
 /** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz).
  * spots: flat x, z of station stairs and subway entrances (they get a trash can).
  * bare: without road signs, cans and benches, for the tiles the first frame waits for; asked for again later.
@@ -244,6 +263,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
       }
       list.boxes = boxes;
     }
+    for (const s of shops?.exits ?? []) if (!bare) exitBoards(list, col, standing, s);
     const at = [];
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
     const { trees, lamps, cans, benches } = placeProps(t, city, roads, at, bare ? null : spots);

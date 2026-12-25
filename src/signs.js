@@ -261,7 +261,7 @@ export class StreetSigns {
           if (!near(boxes, o, mx, mz)) continue;
           const l = labels[boxes[o + 7]];
           const slot = !l.text ? this.blank
-            : this._slot(l.w > 100 ? this.names : this.numbers, `${l.w > 100 ? 'n' : 'b'}${l.text}`, l);
+            : this._slot(l.w > 100 ? this.names : this.numbers, `${l.w > 100 ? 'n' : 'b'}${l.border ? 'x' : ''}${l.text}`, l);
           this.boxes.add(boxes, o, slot.rect);
         }
       }

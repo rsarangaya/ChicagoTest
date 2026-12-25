@@ -11,6 +11,7 @@ import { context, regionFromData, regionsFor, regionKey } from '../src/regions.j
 import { unpackCity, prepareRoads } from '../src/city.worker.js';
 import { BOX, QUAD, LOT, DROP, FRONT, WARD, WARD_STYLE } from '../src/shopsite.js';
 import { placeShops, TALLY, isCanopy, onCta, hospitalBuildings } from './shops_place.mjs';
+import { exitSigns } from './exits_place.mjs';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { inRing } from '../src/city.worker.js';
 
@@ -304,6 +305,19 @@ if (!isMainThread) {
       const f = file(key);
       Object.assign(f.T[at] ??= {}, encode(made, x0, z0, colourIn(f)));
       tiles++;
+    }
+  }
+  // green exit signs: x, z, way of travel, height (cm), then the words of its boards
+  const exits = JSON.parse(readFileSync(join(root, 'tools/exits.json')));
+  for (const exit of exits.sort((a, b) => a.x - b.x || a.z - b.z)) {
+    const near = new Map(), tx = Math.floor(exit.x / 512), tz = Math.floor(exit.z / 512);
+    for (const [a, b] of regionsFor(tx, tz)) { const r = await region(a, b); if (r) near.set(regionKey(a, b), r); }
+    const signs = near.size ? exitSigns(context(near, tx, tz).city, exit) : [];
+    count(`exit: ${signs.length} of 2 signs`);
+    for (const s of signs) {
+      const i = Math.floor(s.x / 512), j = Math.floor(s.z / 512), f = file(regionKey(i >> 2, j >> 2));
+      const tile = (f.T[`${i & 3},${j & 3}`] ??= {});
+      (tile.x ??= []).push([cm(s.x - i * 512), cm(s.z - j * 512), angle(s.tx, s.tz), cm(s.y), s.side, ...s.lines]);
     }
   }
   for (const old of readdirSync(city)) if (/^p_-?\d+_-?\d+\.json$/.test(old)) unlinkSync(join(city, old));
