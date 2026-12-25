@@ -275,7 +275,7 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
 }
 // ---------------------------------------------------------------- which graphics card
 {
-  const { isWeakGpu, cleanGpu } = await import('../src/gpu.js');
+  const { isWeakGpu, cleanGpu, launchCommand } = await import('../src/gpu.js');
   const angle = (v, r) => `ANGLE (${v}, ${r} Direct3D11 vs_5_0 ps_5_0, D3D11)`;
   const weak = [angle('Intel', 'Intel(R) UHD Graphics (0x00009A60)'), angle('Intel', 'Intel(R) Iris(R) Xe Graphics (0x000046A6)'),
     angle('AMD', 'AMD Radeon(TM) Graphics (0x00001638)'), 'intel gen-12lp', 'intel xe-lpg'];
@@ -284,6 +284,9 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   check('cards and Arc are not', strong.every((n) => !isWeakGpu(n)));
   check('names are cleaned', cleanGpu(strong[0]) === 'NVIDIA RTX A3000' && cleanGpu(weak[0]) === 'Intel UHD Graphics'
     && cleanGpu(weak[1]) === 'Intel Iris Xe Graphics' && cleanGpu('nvidia ampere') === 'NVIDIA ampere');
+  const win = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0 Safari/537.36';
+  check('the start command, for Chrome and Edge on Windows only', launchCommand(win, 'https://a.example', '/g/') === 'chrome --force_high_performance_gpu --user-data-dir=%LOCALAPPDATA%\\ChicagoGame --app=https://a.example/g/'
+    && launchCommand(`${win} Edg/140.0`, 'https://a.example', '/g/').startsWith('msedge ') && launchCommand('Mozilla/5.0 (Macintosh) Chrome/140.0', 'https://a.example', '/') === null);
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

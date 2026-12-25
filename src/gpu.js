@@ -91,6 +91,14 @@ export async function createRenderer(canvas) {
   return result || webgl(canvas);
 }
 
+// The Windows setting does not always move the browser; its own switch does. A profile folder of its own makes the
+// switch take effect while another window of the browser is open. Only for Chrome and Edge on Windows.
+export function launchCommand(userAgent, origin, pathname) {
+  if (!/Windows/.test(userAgent) || !/Chrome\//.test(userAgent)) return null;
+  const browser = /Edg\//.test(userAgent) ? 'msedge' : 'chrome';
+  return `${browser} --force_high_performance_gpu --user-data-dir=%LOCALAPPDATA%\\ChicagoGame --app=${origin}${pathname}`;
+}
+
 // On the start and pause menus: which card draws the game, and, where it is a weak one, what to do about it.
 export function gpuNote(name, backend, parent) {
   const card = cleanGpu(name), line = document.createElement('div');
@@ -105,6 +113,17 @@ export function gpuNote(name, backend, parent) {
     + '2. Add or pick your browser (Chrome or Edge)\n'
     + '3. Options > High performance > Save\n'
     + '4. Close the browser completely, then open it again\n';
+  const command = launchCommand(navigator.userAgent, location.origin, location.pathname);
+  if (command) {
+    const code = document.createElement('code'), copy = document.createElement('button');
+    code.textContent = command;
+    copy.textContent = 'Copy';
+    copy.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigator.clipboard?.writeText(command).then(() => { copy.textContent = 'Copied'; }, () => {});
+    });
+    el.append('Still slow? Press Windows + R and paste this:\n', code, copy, '\nThat window has saves of its own.\n');
+  }
   const close = document.createElement('button');
   close.textContent = 'Dismiss';
   close.addEventListener('click', (e) => {
