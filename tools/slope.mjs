@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { heightAt, regionFromData } from '../src/regions.js';
 import { unpackCity } from '../src/city.worker.js';
+import { LINES } from '../src/cta.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const at = process.argv.indexOf('--public');
@@ -15,6 +16,8 @@ const city = join(resolve(at < 0 ? join(root, 'public') : process.argv[at + 1]),
 const GRADE = 0.08; // rise per metre of the ease
 const APART = 2; // m: roads differing by more than this are on two levels, and stay so
 const MOST = 1.5; // m: no road is lifted further than this, so that no chain of overlaps lifts a whole interchange
+const DECK_UNDER = 1.0; // m: the L's deck reaches this far under its rails (src/city.worker.js)
+const HEAD = 4.0; // m: no road under the L is lifted closer to its deck than this
 const STEP = 2, CELL = 32;
 
 const regions = [], edges = [], nodes = new Map();
@@ -83,6 +86,35 @@ for (const t of stations) {
   }
 }
 
+// Ceilings under the L: a road that runs below a raised track is not lifted into its deck, and the roads that lead to it
+// or lie over it keep low enough to come down to it at GRADE. A ceiling is never under the height the road came with.
+const first = Float32Array.from(stations, (t) => t.h), cap = new Float32Array(stations.length).fill(Infinity);
+for (const L of LINES) {
+  for (let i = 0; i + 3 < L.pts.length; i += 2) {
+    const [ax, az, bx, bz] = L.pts.slice(i, i + 4), dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz), k = i / 2;
+    if (!l) continue;
+    for (let s = 0; s <= l; s += STEP) {
+      const x = ax + dx * s / l, z = az + dz * s / l, y = L.y ? L.y[k] + (L.y[k + 1] - L.y[k]) * s / l : 6.6;
+      if (y < 2) continue;
+      for (const a of [-CELL, 0, CELL]) for (const b of [-CELL, 0, CELL]) for (const t of grid.get(cell(x + a, z + b)) ?? []) {
+        if (first[t.id] >= y - DECK_UNDER || Math.hypot(t.x - x, t.z - z) > 2 + t.e.w / 2) continue;
+        cap[t.id] = Math.min(cap[t.id], Math.max(first[t.id], y - DECK_UNDER - HEAD));
+      }
+    }
+  }
+}
+{
+  const queue = stations.filter((t) => cap[t.id] < Infinity);
+  for (let i = 0; i < queue.length; i++) {
+    const t = queue[i];
+    for (const [o, d, over] of t.next) {
+      if (over && Math.abs(first[t.id] - first[o.id]) >= APART) continue;
+      const v = Math.max(first[o.id], cap[t.id] + d * GRADE);
+      if (v < cap[o.id] - 0.01 && v < 12) { cap[o.id] = v; queue.push(o); }
+    }
+  }
+}
+
 // highest first: along a road and over its nodes a height falls off at GRADE, or as steeply as the data's own ramp does
 // there; across an overlap the other road comes up to it. No value ever exceeds the one it came from.
 const heap = [];
@@ -106,7 +138,6 @@ const pop = () => {
   }
   return top;
 };
-const first = Float32Array.from(stations, (t) => t.h);
 // twice: what the first pass lifts meets roads it did not reach before
 for (let pass = 0; pass < 2; pass++) {
   const was = Float32Array.from(stations, (t) => t.h);
@@ -116,7 +147,7 @@ for (let pass = 0; pass < 2; pass++) {
     if (h < t.h) continue;
     for (const [o, d, over] of t.next) {
       if (over && Math.abs(was[t.id] - was[o.id]) >= APART) continue; // only roads that were on one level
-      const v = Math.min(was[o.id] + MOST, over ? h : h - Math.max(d * GRADE, Math.abs(was[t.id] - was[o.id])));
+      const v = Math.min(was[o.id] + MOST, cap[o.id], over ? h : h - Math.max(d * GRADE, Math.abs(was[t.id] - was[o.id])));
       if (v > o.h + 0.01) { o.h = v; push(v, o); }
     }
   }
