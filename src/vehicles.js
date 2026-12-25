@@ -437,6 +437,7 @@ export class Vehicles {
       this._prompt(null);
       if (input?.hit('KeyF')) this.exit();
       else if (input?.hit('KeyR')) this.reset(this.current);
+      else if (input?.hit('KeyH') && this.current.type === 'car') g.audio?.honk?.(this.current.pos.x, this.current.pos.z);
       return;
     }
     if (player.mode !== 'foot') return;

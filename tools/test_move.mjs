@@ -138,6 +138,17 @@ compare('car turn + handbrake', 5, (t, g) => {
   if (t > 2.499 && t < 2.999) g.input.held.add('Space'); else g.input.held.delete('Space');
 }, car, carPos);
 
+/* ---- horn and analogue controls */
+{
+  const g = world([]); let horns = 0;
+  g.audio = { honk: () => horns++ };
+  car(g); run(g, 60, 0.3, (t, g2, i) => { if (at(i, 60, 0.1)) g.input.press('KeyH'); });
+  check('H sounds the horn in a car', horns === 1, `${horns}`);
+  const half = (x) => { const w = world([]), v = car(w); run(w, 60, 2, () => { w.input.moveY = x; }); return v.vel.length(); };
+  const a = half(0.4), b = half(1);
+  check('a half pulled trigger gives less than a full one', a < b * 0.6 && a > 2, `${a.toFixed(1)} and ${b.toFixed(1)} m/s`);
+}
+
 /* ---- crashes between cars: both give way by weight, and nobody is stuck */
 {
   const hit = (mine, other) => {

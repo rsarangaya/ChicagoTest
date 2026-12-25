@@ -6,7 +6,7 @@ import { Store, SLOTS, capture, restore, newRun } from './save.js';
 const CONTROLS = [
   ['On foot', 'WASD move, mouse look, Space jump / double jump / wall jump, Shift dash, C slide'],
   ['Actions', 'F enter, leave, board, talk; 1-3 reply'],
-  ['Driving', 'Space handbrake, R reset vehicle'],
+  ['Driving', 'W gas, S brake and reverse, A / D steer, Space handbrake, H horn, R reset vehicle'],
   ['Helicopter', 'Space up, C down, Q / E strafe'],
   ['Map and missions', 'M city map, Enter retry, Backspace quit mission'],
   ['Game', 'Esc pause (hold Esc to leave fullscreen), F3 statistics'],
