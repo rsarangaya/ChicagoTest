@@ -289,9 +289,12 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   const hung = new Map(), doors = new Set(); // plain fronts that have their glass
   let lots = null; // parking lots of this tile and its neighbours
   const onWall = (b, p, key, text) => {
+    // a plain front is its own store's; others hang there only from inside it, as small signs
+    const own = !!b.front && b.front.brand === key;
+    if (b.front && !own && !inRing(b.ring, p.x, p.z)) return null;
     const info = BRAND.get(key), front = b.front;
     // big boxes and supermarkets; a drugstore only when it is a building of its own
-    const store = front ? front.big : b.hi - b.lo >= 3.6 && (BIG_BOX.has(key) || SUPERMARKET.has(key) || ((key === 'walgreens' || key === 'cvs') && alone(b)));
+    const store = front ? own && front.big : b.hi - b.lo >= 3.6 && (BIG_BOX.has(key) || SUPERMARKET.has(key) || ((key === 'walgreens' || key === 'cvs') && alone(b)));
     const r = b.ring, n = r.length / 2;
     const near = streets(p.x, p.z, 60, 4);
     const toStreet = (x, z) => {
@@ -337,10 +340,10 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
         // over the shop windows where the wall has them (materials.js), else at head height
         // a big store's name stands high, over its entrance
         // on a plain front (building(), city.worker.js) the name stands on the brand's band under the parapet
-        const y = wall.big ? Math.max(Math.min(b.hi - h / 2 - 0.3, 6.5), Math.min(3.5 + h / 2, b.hi - h / 2 - 0.05)) : front ? b.hi - 0.55 : Math.min(b.lo + 0.825 * storey, b.hi - h / 2 - 0.1);
+        const y = wall.big ? Math.max(Math.min(b.hi - h / 2 - 0.3, 6.5), Math.min(3.5 + h / 2, b.hi - h / 2 - 0.05)) : front ? (own ? b.hi - 0.55 : Math.min(3.4, b.hi - 0.55)) : Math.min(b.lo + 0.825 * storey, b.hi - h / 2 - 0.1);
         sign(x, y, z, Math.atan2(wall.ox, wall.oz), w, h, 0.1, label(key, text));
         if (info && !added.includes(b)) opts.hung?.push({ b, key });
-        if (info && (wall.big || front) && b.lo < 0.5) {
+        if (info && (front ? own : wall.big) && b.lo < 0.5) {
           // the glass of a plain front is all it has, so it is as wide as the wall allows
           const half = wall.big ? 1.9 : Math.max(1.2, Math.min(3, wall.l / 2 - 0.9));
           const mid = wall.big ? (x - wall.ox * 0.09 - wall.ax) * wall.ux + (z - wall.oz * 0.09 - wall.az) * wall.uz
@@ -360,7 +363,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
       x: x + wall.ox * out + wall.ux * along, z: z + wall.oz * out + wall.uz * along, y0, y1, hx, hz, ux: wall.ux, uz: wall.uz, c, st: S.plain, solid, bottom });
     if (top < 2.6 || [-half - 0.7, 0, half + 0.7].some((a) => [0.2, 1.1].some((out) => {
       const qx = x + wall.ox * out + wall.ux * a, qz = z + wall.oz * out + wall.uz * a;
-      return around.road(qx, qz) || around.filled(qx, qz, 2, null);
+      return around.road(qx, qz) || around.filled(qx, qz, 2, null) || onCta(qx, qz);
     }))) return false;
     part(0.04, 0, DECK - 0.02, top - 0.35, half, 0.03, [40, 52, 64], false, true); // solid: its wall may be in the next tile
     for (let i = 0, n = Math.max(2, Math.round(half * 2 / 0.95)); i <= n; i++) part(0.07, half * (2 * i / n - 1), DECK - 0.02, top - 0.35, 0.05, 0.04, [198, 198, 192]);

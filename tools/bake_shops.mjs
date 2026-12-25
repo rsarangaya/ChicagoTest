@@ -1,9 +1,11 @@
 // Places the businesses of tools/places.json on the map and writes what the game loads: public/city/p_<rx>_<rz>.json.
 // Run it after every build of the city (outlines, roads, ground and stations all matter):
-//   node tools/bake_shops.mjs
+//   node tools/bake_shops.mjs        (JOBS=n sets the number of threads)
 import { readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMainThread, workerData } from 'node:worker_threads';
+import { pool, serve } from './pool.mjs';
 import { gzipSync } from 'node:zlib';
 import { context, regionFromData, regionsFor, regionKey } from '../src/regions.js';
 import { unpackCity, prepareRoads } from '../src/city.worker.js';
@@ -142,7 +144,7 @@ function rectOf(r) {
 }
 
 // ---- which mapped buildings change: "x,z" of the first corner -> {b, what, ...}
-const edits = new Map(), canopies = new Map();
+let edits = new Map(), canopies = new Map();
 const id = (b) => `${b.ring[0].toFixed(2)},${b.ring[1].toFixed(2)}`;
 const where = (p) => `${p.x},${p.z}`;
 
@@ -157,107 +159,147 @@ async function* grids(key, list) {
   }
 }
 
-// pass 1: the gas stations' mapped canopies
-const stats = {};
-const count = (k) => { stats[k] = (stats[k] ?? 0) + 1; };
-for (const [key, list] of Object.entries(places)) {
-  for await (const { i, j, rx, rz, grid } of grids(key, list)) {
-    for (const [brand, x, z] of list.b) {
-      if (!isGas(brand) || x >> 9 !== i || z >> 9 !== j) continue;
-      const wx = rx * 2048 + x, wz = rz * 2048 + z;
-      const found = grid.tiles.flatMap((t) => t.buildings).filter((b) => isCanopy(b) && !edits.has(id(b)) && area(b.ring) >= 40 && toRing(b.ring, wx, wz) < 30 && !onCta(b.ring[0], b.ring[1])); // not a station's
-      count('gas stations');
-      if (!found.length) continue;
-      count('gas stations with a mapped canopy');
-      for (const b of found) edits.set(id(b), { b, what: DROP });
-      canopies.set(`${wx},${wz}`, rectOf(found.reduce((a, b) => (area(b.ring) > area(a.ring) ? b : a)).ring));
-    }
-  }
-}
-
+// The work of one region, pass by pass; what a pass needs to know of the ones before comes with the job.
 function change(grid) {
   for (const t of grid.tiles) {
     t.buildings = t.buildings.filter((b) => edits.get(id(b))?.what !== DROP);
     for (const b of t.buildings) {
       const e = edits.get(id(b));
-      if (e) { b.hi = e.hi; b.apex = 0; b.front = e.front; }
+      if (e) { b.hi = e.hi; b.apex = 0; b.front = Object.assign([...e.colour], { big: e.big, brand: e.brand }); }
     }
   }
 }
 
-// pass 2: which buildings the brands' signs went on, and which of those are stores by themselves
-for (const [key, list] of Object.entries(places)) {
-  for await (const { grid } of grids(key, list)) {
-    change(grid);
-    const hung = [], t = grid.tiles[4], [rx, rz] = key.split('_').map(Number);
-    placeShops(t, grid, prepareRoads(grid), list, rx * 2048, rz * 2048, { hung, canopy: (p) => canopies.get(where(p)) });
-    for (const { b, key: brand } of hung) {
-      const k = KIND.get(brand), h = b.hi - b.lo, a = area(b.ring);
-      if (edits.has(id(b)) || !k || k.kind === 'gas' || k.kind === 'mail' || b.lo > 0.5 || b.style === 6) continue;
-      const big = BIG.has(brand) && a >= 700;
-      // a taller mixed building keeps its front: the brand is only its ground floor
-      if (h > (big ? 13 : 9.5)) { count(`front: ${brand} left, taller building`); continue; }
-      if (tenants(b.ring, brand) > (big ? 2 : 0)) { count('front: left, other tenants'); continue; }
-      if (!big && !(a >= 60 && a <= 2500 && alone(b, grid) && hasLot(b, grid))) { count('front: left, not alone on a lot'); continue; }
-      const rgb = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
-      let c = rgb(k.bg);
-      if (c[0] + c[1] + c[2] > 600) c = rgb(k.fg);
-      c.big = big;
-      edits.set(id(b), { b, what: FRONT, hi: big ? Math.max(6.5, Math.min(9, h)) : Math.max(4.4, Math.min(4.8, h)), front: c, big, brand });
-      count(big ? 'front: big store' : 'front: freestanding');
-    }
-  }
-}
-const fronts = [...edits.values()].filter((e) => e.what === FRONT);
-
-// pass 3: place everything on the changed map
-TALLY.on = {};
-const out = new Map(); // region key -> {colours, ids, T}
-const file = (key) => {
-  let f = out.get(key);
-  if (!f) out.set(key, f = { colours: [], ids: new Map(), T: {} });
-  return f;
-};
-const colourIn = (f) => (c) => {
-  const k = c.join();
-  if (!f.ids.has(k)) { f.ids.set(k, f.colours.length); f.colours.push([...c]); }
-  return f.ids.get(k);
-};
-const owned = new Set();
-let bytes = 0, gzipped = 0, files = 0, tiles = 0;
-const t0 = Date.now();
-for (const old of readdirSync(city)) if (/^p_-?\d+_-?\d+\.json$/.test(old)) unlinkSync(join(city, old));
-for (const [key, list] of Object.entries(places)) {
-  const [rx, rz] = key.split('_').map(Number);
-  for await (const { at, grid } of grids(key, list)) {
-    // which tile owns each changed building, before the dropped ones are taken out
-    for (const o of grid.tiles) {
-      for (const b of o.buildings) {
-        const k = id(b), e = edits.get(k);
-        if (!e || owned.has(k)) continue;
-        owned.add(k);
-        const tx = Math.floor(o.x0 / 512), tz = Math.floor(o.z0 / 512), f = file(regionKey(tx >> 2, tz >> 2));
-        const tile = (f.T[`${tx & 3},${tz & 3}`] ??= {});
-        (tile.f ??= []).push(cm(b.ring[0] - o.x0), cm(b.ring[1] - o.z0), e.what, e.what === FRONT ? colourIn(f)(e.front) : 0, e.what === FRONT ? cm(e.hi) : 0);
+const PASS = {
+  // the gas stations' mapped canopies
+  async canopies(key) {
+    const found = [];
+    for await (const { i, j, rx, rz, grid } of grids(key, places[key])) {
+      for (const [brand, x, z] of places[key].b) {
+        if (!isGas(brand) || x >> 9 !== i || z >> 9 !== j) continue;
+        const wx = rx * 2048 + x, wz = rz * 2048 + z;
+        const slabs = grid.tiles.flatMap((t) => t.buildings).filter((b) => isCanopy(b) && area(b.ring) >= 40 && toRing(b.ring, wx, wz) < 30 && !onCta(b.ring[0], b.ring[1])); // not a station's
+        found.push({ at: `${wx},${wz}`, slabs: slabs.map((b) => ({ id: id(b), area: area(b.ring), rect: rectOf(b.ring) })) });
       }
     }
-    change(grid);
-    const t = grid.tiles[4];
-    const made = placeShops(t, grid, prepareRoads(grid), list, rx * 2048, rz * 2048, { canopy: (p) => canopies.get(where(p)) });
-    if (!made) continue;
-    const f = file(key);
-    Object.assign(f.T[at] ??= {}, encode(made, t.x0, t.z0, colourIn(f)));
-    tiles++;
+    return found;
+  },
+  // which buildings the brands' signs go on, and which of those are stores by themselves
+  async fronts(key) {
+    const out = [], [rx, rz] = key.split('_').map(Number);
+    for await (const { grid } of grids(key, places[key])) {
+      change(grid);
+      const hung = [], t = grid.tiles[4];
+      placeShops(t, grid, prepareRoads(grid), places[key], rx * 2048, rz * 2048, { hung, canopy: (p) => canopies.get(where(p)) });
+      for (const { b, key: brand } of hung) {
+        const k = KIND.get(brand), h = b.hi - b.lo, a = area(b.ring);
+        if (!k || k.kind === 'gas' || k.kind === 'mail' || b.lo > 0.5 || b.style === 6) continue;
+        const big = BIG.has(brand) && a >= 700, left = (why) => out.push({ id: id(b), left: why });
+        // a taller mixed building keeps its front: the brand is only its ground floor
+        if (h > (big ? 13 : 9.5)) { left(`front: ${brand} left, taller building`); continue; }
+        if (tenants(b.ring, brand) > (big ? 2 : 0)) { left('front: left, other tenants'); continue; }
+        if (!big && !(a >= 60 && a <= 2500 && alone(b, grid) && hasLot(b, grid))) { left('front: left, not alone on a lot'); continue; }
+        const rgb = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
+        let colour = rgb(k.bg);
+        if (colour[0] + colour[1] + colour[2] > 600) colour = rgb(k.fg);
+        out.push({ id: id(b), what: FRONT, hi: big ? Math.max(6.5, Math.min(9, h)) : Math.max(4.4, Math.min(4.8, h)), colour, big, brand, x: b.ring[0], z: b.ring[1], area: Math.round(a) });
+      }
+    }
+    return out;
+  },
+  // everything placed on the changed map; with each tile, the changed buildings of the grid round it and who owns them
+  async place(key) {
+    TALLY.on = {};
+    const out = [], [rx, rz] = key.split('_').map(Number);
+    for await (const { at, grid } of grids(key, places[key])) {
+      const changed = [];
+      for (const o of grid.tiles) {
+        for (const b of o.buildings) if (edits.has(id(b))) changed.push({ id: id(b), x0: o.x0, z0: o.z0, x: b.ring[0], z: b.ring[1] });
+      }
+      change(grid);
+      const t = grid.tiles[4];
+      const made = placeShops(t, grid, prepareRoads(grid), places[key], rx * 2048, rz * 2048, { canopy: (p) => canopies.get(where(p)) });
+      out.push({ at, x0: t.x0, z0: t.z0, changed, made });
+    }
+    return { tiles: out, tally: TALLY.on };
+  },
+};
+
+if (!isMainThread) {
+  serve(({ pass, key, know }) => {
+    if (know) { edits = new Map(know.edits); canopies = new Map(know.canopies); }
+    return PASS[pass](key);
+  });
+} else {
+  const t0 = Date.now(), keys = Object.keys(places), threads = pool(new URL(import.meta.url), {});
+  // every job carries what is known so far: cheap, a few hundred entries
+  const run = (pass) => threads.map(keys.map((key) => ({ pass, key, know: { edits: [...edits], canopies: [...canopies] } })));
+  const stats = {};
+  const count = (k) => { stats[k] = (stats[k] ?? 0) + 1; };
+
+  for (const found of await run('canopies')) {
+    for (const { at, slabs } of found) {
+      count('gas stations');
+      const free = slabs.filter((s) => !edits.has(s.id)); // the first station to claim a slab has it
+      if (!free.length) continue;
+      count('gas stations with a mapped canopy');
+      for (const s of free) edits.set(s.id, { what: DROP });
+      canopies.set(at, free.reduce((a, b) => (b.area > a.area ? b : a)).rect);
+    }
   }
+  for (const list of await run('fronts')) {
+    for (const e of list) {
+      if (edits.has(e.id)) continue;
+      if (e.left) { count(e.left); continue; }
+      edits.set(e.id, e);
+      count(e.big ? 'front: big store' : 'front: freestanding');
+    }
+  }
+  const fronts = [...edits.values()].filter((e) => e.what === FRONT);
+  const placed = await run('place');
+  await threads.close();
+
+  const out = new Map(); // region key -> {colours, ids, T}
+  const file = (key) => {
+    let f = out.get(key);
+    if (!f) out.set(key, f = { colours: [], ids: new Map(), T: {} });
+    return f;
+  };
+  const colourIn = (f) => (c) => {
+    const k = c.join();
+    if (!f.ids.has(k)) { f.ids.set(k, f.colours.length); f.colours.push([...c]); }
+    return f.ids.get(k);
+  };
+  const owned = new Set();
+  let bytes = 0, gzipped = 0, files = 0, tiles = 0;
+  for (const [n, { tiles: list, tally }] of placed.entries()) {
+    const key = keys[n];
+    for (const [k, v] of Object.entries(tally)) stats[k] = (stats[k] ?? 0) + v;
+    for (const { at, x0, z0, changed, made } of list) {
+      // which tile owns each changed building
+      for (const c of changed) {
+        if (owned.has(c.id)) continue;
+        owned.add(c.id);
+        const e = edits.get(c.id), tx = Math.floor(c.x0 / 512), tz = Math.floor(c.z0 / 512), f = file(regionKey(tx >> 2, tz >> 2));
+        const tile = (f.T[`${tx & 3},${tz & 3}`] ??= {});
+        (tile.f ??= []).push(cm(c.x - c.x0), cm(c.z - c.z0), e.what, e.what === FRONT ? colourIn(f)(e.colour) : 0, e.what === FRONT ? cm(e.hi) : 0);
+      }
+      if (!made) continue;
+      const f = file(key);
+      Object.assign(f.T[at] ??= {}, encode(made, x0, z0, colourIn(f)));
+      tiles++;
+    }
+  }
+  for (const old of readdirSync(city)) if (/^p_-?\d+_-?\d+\.json$/.test(old)) unlinkSync(join(city, old));
+  for (const [key, f] of out) {
+    if (!Object.keys(f.T).length) continue;
+    const text = JSON.stringify({ c: f.colours, T: f.T });
+    writeFileSync(join(city, `p_${key}.json`), text);
+    files++;
+    bytes += text.length;
+    gzipped += gzipSync(text, { level: 9 }).length;
+  }
+  console.log(JSON.stringify(stats));
+  console.log(`${files} regions, ${tiles} tiles, ${(bytes / 1e6).toFixed(2)} MB (${(gzipped / 1e6).toFixed(2)} MB gzipped), ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  if (process.argv.includes('--list')) writeFileSync(arg('list'), JSON.stringify(fronts.map(({ brand, big, hi, x, z, area }) => ({ brand, big, hi, x, z, area }))));
 }
-for (const [key, f] of out) {
-  if (!Object.keys(f.T).length) continue;
-  const text = JSON.stringify({ c: f.colours, T: f.T });
-  writeFileSync(join(city, `p_${key}.json`), text);
-  files++;
-  bytes += text.length;
-  gzipped += gzipSync(text, { level: 9 }).length;
-}
-console.log(JSON.stringify({ ...stats, ...TALLY.on }));
-console.log(`${files} regions, ${tiles} tiles, ${(bytes / 1e6).toFixed(2)} MB (${(gzipped / 1e6).toFixed(2)} MB gzipped), ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-if (process.argv.includes('--list')) writeFileSync(arg('list'), JSON.stringify(fronts.map((e) => ({ brand: e.brand, big: e.big, hi: e.hi, x: e.b.ring[0], z: e.b.ring[1], area: Math.round(area(e.b.ring)) }))));
