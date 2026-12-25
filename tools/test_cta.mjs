@@ -6,6 +6,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as THREE from 'three/webgpu';
 import { openSource, tileJob, regionsFor, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
+import { stationRails } from '../src/city.js';
 import { Player } from '../src/player.js';
 import { STATIONS } from '../src/cta.js';
 import { addStations } from '../src/stations.js';
@@ -54,6 +55,8 @@ if (part !== 'rides') {
       near.set(k, regions.get(k));
     }
     map.addTile(tileJob(near, tx, tz, 0).col);
+    const rails = stationRails(tx * TILE, tz * TILE, (tx + 1) * TILE, (tz + 1) * TILE);
+    if (rails) map.addTile(rails);
   };
   const probe = tr._train(); tr.trains.pop();
   const bad = [];
@@ -111,6 +114,22 @@ if (part !== 'rides') {
     }
     platforms += st.platforms.length;
     for (let n = 0; n < st.platforms.length; n++) if (!reached.has(n)) lost.push(`${st.name} (${st.lines}) platform ${n + 1} of ${st.platforms.length} (${st.type}, ${st.stairs.length} stairs) not reachable`);
+  }
+  // no walking off the side of a flight through its handrail: from the middle of every one, out to both sides
+  {
+    const through = [];
+    let flights = 0;
+    for (const st of STATIONS) for (const pl of st.platforms) for (const [fx, fz, tx, tz, w, y0, y1] of pl.flights ?? []) {
+      const l = Math.hypot(tx - fx, tz - fz), nx = -(tz - fz) / l, nz = (tx - fx) / l, mx = (fx + tx) / 2, mz = (fz + tz) / 2, y = (y0 + y1) / 2;
+      await load(mx, mz);
+      flights++;
+      for (const k of [-1, 1]) {
+        const q = { x: mx, z: mz };
+        for (let d = 0.1; d <= w / 2 + 0.4; d += 0.1) { q.x += nx * k * 0.1; q.z += nz * k * 0.1; map.push(q, 0.35, y + 0.45, y + 1.7); }
+        if (Math.abs((q.x - mx) * nx + (q.z - mz) * nz) > w / 2 - 0.3) through.push(`${st.name} at ${mx.toFixed(0)},${mz.toFixed(0)}`);
+      }
+    }
+    check(!through.length, 'stair handrails hold', `${flights} flights, ${through.length} sides open ${through.slice(0, 5).join('; ')}`);
   }
   check(lost.length === 0, 'every platform reachable on foot from the street', `${stations} stations, ${platforms} platforms, ${lost.length} problems`);
   for (const b of lost.slice(0, 60)) console.log('     ', b);

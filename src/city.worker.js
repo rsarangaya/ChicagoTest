@@ -848,6 +848,7 @@ function house(m, col, b, rnd, simple, city, poles, t) {
       AUDIT.list?.push({ type: 'back porch', own: b, x: cx, z: cz, hx: w, hz: 0.8, ux: px, uz: pz, y0: y, y1: y + 0.14 });
       m.box(cx, cz, y, y + 0.14, w, 0.8, px, pz, 122, 100, 76, S.wood, col, true);
       m.box(cx - nx * 0.75, cz - nz * 0.75, y + 0.9, y + 1.0, w, 0.05, px, pz, 122, 100, 76, S.wood, null, false);
+      col.wall(cx - nx * 0.75 - px * w, cz - nz * 0.75 - pz * w, cx - nx * 0.75 + px * w, cz - nz * 0.75 + pz * w, y + 0.14, y + 1.0);
     }
     for (const k of [-1, 1]) m.box(f.cx - nx * (back + 1.5) + px * k * w, f.cz - nz * (back + 1.5) + pz * k * w, 0, b.hi - 1, 0.09, 0.09, px, pz, 110, 90, 68, S.wood, col, false);
   }
@@ -1298,7 +1299,8 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
       }
       for (; acc < l; acc += 2.4) m.box(ax + ux * acc, az + uz * acc, 0.42, 1.0, 0.07, 0.07, ux, uz, 96, 62, 52, S.metal, null, false);
       acc -= l;
-      col.wall(ax, az, bx, bz, UNDER_Y, 1.12);
+      // as thick as the top rail and posts are drawn
+      for (const k of [-0.09, 0.09]) col.wall(ax + uz * k, az - ux * k, bx + uz * k, bz - ux * k, UNDER_Y, 1.12);
     });
   }
   meshDecks(m, col, t, city, simple, bare);

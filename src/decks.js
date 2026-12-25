@@ -4,7 +4,7 @@
 import { S, inRing, AUDIT } from './city.worker.js';
 import { heightAt } from './regions.js';
 
-const THICK = 0.9, PARAPET = 0.85, CAP = 0.25; // deck, parapet, its width
+const INSET = 0.14, THICK = 0.9, PARAPET = 0.85, CAP = 0.25; // deck, parapet, its width
 const SHOULDER = 0.35; // past the carriageway, as much as the map takes away from the ground under a deck
 const LIFT = 0.008; // the deck's asphalt over ground asphalt at a ramp's foot
 const SAME = 2.2; // heights closer than this are one level: the roads join
@@ -434,7 +434,11 @@ export function meshDecks(m, col, t, city, simple, bare = false) {
           const n = Math.max(1, Math.ceil(Math.abs(q[1] - p[1]) / 0.3));
           for (let j = 0; j < n; j++) {
             const u = j / n, v = (j + 1) / n, y = mix(p[1], q[1], u), z = mix(p[1], q[1], v);
-            col.wall(mix(p[0], q[0], u), mix(p[2], q[2], u), mix(p[0], q[0], v), mix(p[2], q[2], v), wall ? 0 : Math.min(y, z) - THICK, Math.max(mix(p1, q1, u), mix(p1, q1, v)));
+            // a parapet's inner face slopes in by CAP at its foot: the wall stands half way up that slope
+            const iu = rail ? mix(a.rx, b.rx, mix(t0, t1, u)) * INSET * side : 0, ju = rail ? mix(a.rz, b.rz, mix(t0, t1, u)) * INSET * side : 0;
+            const iv = rail ? mix(a.rx, b.rx, mix(t0, t1, v)) * INSET * side : 0, jv = rail ? mix(a.rz, b.rz, mix(t0, t1, v)) * INSET * side : 0;
+            if (rail) col.wall(mix(p[0], q[0], u), mix(p[2], q[2], u), mix(p[0], q[0], v), mix(p[2], q[2], v), Math.min(y, z) - THICK, Math.max(mix(p1, q1, u), mix(p1, q1, v))); // the outer face
+            col.wall(mix(p[0], q[0], u) - iu, mix(p[2], q[2], u) - ju, mix(p[0], q[0], v) - iv, mix(p[2], q[2], v) - jv, wall ? 0 : Math.min(y, z) - THICK, Math.max(mix(p1, q1, u), mix(p1, q1, v)));
           }
         }
       }

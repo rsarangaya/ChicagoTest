@@ -93,12 +93,17 @@ export function limitToWorld(game, pos, vel, rate = 1.5) {
   return why;
 }
 
-// bone and how far the drawn part reaches past it: feet, hands, head
 // places to get up to, tried in turn: [ahead of the seat, to its right]
 const STAND_AT = [[0.65, 0], [0.65, 0.5], [0.65, -0.5], [0.95, 0], [0, 0.95], [0, -0.95], [0.95, 0.8], [0.95, -0.8], [-0.8, 0]];
 const SIT = 'E  Sit';
 
-const LIMBS = [[P.footL, 0.24], [P.footR, 0.24], [P.foreArmL, 0.36], [P.foreArmR, 0.36], [P.head, 0.18], [P.shinL, 0.12], [P.shinR, 0.12]];
+// points of the drawn body that reach out: [bone, x, y, z from its joint, how thick the body is round it]
+const LIMBS = [
+  [P.foreArmL, 0, -0.4, 0, 0.11], [P.foreArmL, 0, 0, 0, 0.09], [P.foreArmR, 0, -0.4, 0, 0.11], [P.foreArmR, 0, 0, 0, 0.09],
+  [P.upperArmL, 0, 0, 0, 0.11], [P.upperArmR, 0, 0, 0, 0.11], [P.head, 0, 0.14, 0, 0.16],
+  [P.footL, 0, -0.05, -0.2, 0.1], [P.footL, 0, -0.05, 0.08, 0.1], [P.footR, 0, -0.05, -0.2, 0.1], [P.footR, 0, -0.05, 0.08, 0.1],
+  [P.shinL, 0, 0, 0, 0.11], [P.shinR, 0, 0, 0, 0.11],
+];
 
 export class Player {
   constructor(game) {
@@ -1036,16 +1041,33 @@ export class Player {
   _keepLimbsOut(dt) {
     const col = this.game.col, o = this.limbOff ??= new THREE.Vector2(), q = this.limbTmp ??= new THREE.Vector3();
     let x = 0, z = 0;
+    const at = this.limbAt ??= new THREE.Vector3();
     for (let i = 0; col && i < LIMBS.length; i++) {
-      const l = LIMBS[i];
-      q.setFromMatrixPosition(this.bones[l[0]].matrixWorld).multiply(this.mesh.scale).applyQuaternion(this.root.quaternion);
-      const d = Math.hypot(q.x, q.z), reach = d + l[1];
-      if (d < 0.05 || reach <= R) continue;
-      const hit = col.ray(this.pos.x, this.root.position.y + Math.max(0.06, q.y), this.pos.z, q.x / d, 0, q.z / d, reach);
-      if (hit >= reach) continue;
-      const push = Math.min(0.65, reach - hit);
-      if (Math.abs(q.x / d * push) > Math.abs(x)) x = -q.x / d * push;
-      if (Math.abs(q.z / d * push) > Math.abs(z)) z = -q.z / d * push;
+      const l = LIMBS[i], m = l[4];
+      q.set(l[1], l[2], l[3]).applyMatrix4(this.bones[l[0]].matrixWorld).multiply(this.mesh.scale).applyQuaternion(this.root.quaternion);
+      const d = Math.hypot(q.x, q.z);
+      if (d < 0.05 || d + m <= R - 0.1) continue; // well inside the circle that walls are kept out of
+      const y = this.root.position.y + Math.max(0.06, q.y), dx = q.x / d, dz = q.z / d;
+      // thin walls too: railings
+      const hit = col.ray(this.pos.x, y, this.pos.z, dx, 0, dz, d + m, 0);
+      let cx = 0, cz = 0;
+      if (hit < d + m) {
+        // out along the face of what is in the way, so that nothing slides the body along it or into another
+        at.set(this.pos.x + dx * (hit - 0.005), y, this.pos.z + dz * (hit - 0.005));
+        if (col.push(at, 0.02, y - 0.04, y + 0.04)) {
+          const push = Math.min(0.75, (this.pos.x + dx * hit - this.pos.x - q.x) * col.nx + (this.pos.z + dz * hit - this.pos.z - q.z) * col.nz + m);
+          if (push > 0) { cx = col.nx * push; cz = col.nz * push; }
+        } else { // a slope or a ceiling: straight back
+          const push = Math.min(0.75, d + m - hit);
+          cx = -dx * push; cz = -dz * push;
+        }
+      } else { // nothing between: but the limb may run alongside one
+        const ax = this.pos.x + q.x, az = this.pos.z + q.z;
+        at.set(ax, y, az);
+        if (col.push(at, m, y - 0.04, y + 0.04)) { cx = at.x - ax; cz = at.z - az; }
+      }
+      if (Math.abs(cx) > Math.abs(x)) x = cx;
+      if (Math.abs(cz) > Math.abs(z)) z = cz;
     }
     const k = Math.exp(-12 * dt);
     // at once when a wall asks for more or from the other side, gently back
@@ -1054,8 +1076,8 @@ export class Player {
     // never so far that the body backs into what is behind it
     const len = o.length();
     if (col && len > 0.02) {
-      const hit = col.ray(this.pos.x, this.pos.y + 1, this.pos.z, o.x / len, 0, o.y / len, len + 0.2);
-      if (hit < len + 0.2) o.multiplyScalar(Math.max(0, hit - 0.2) / len);
+      const hit = col.ray(this.pos.x, this.pos.y + 1, this.pos.z, o.x / len, 0, o.y / len, len + 0.33, 0);
+      if (hit < len + 0.33) o.multiplyScalar(Math.max(0, hit - 0.33) / len);
     }
     this.root.position.x += o.x; this.root.position.z += o.y;
   }

@@ -214,6 +214,51 @@ class Props {
   }
 }
 
+// The railings of the stations (stair handrails, platform railings), which stations.js draws from the floor up but
+// the map's station boxes have only as a top bar or not at all. One collision tile for those whose middle lies in the
+// square, or null. Pieces stay shorter than Collision.ray looks at, so the camera does not catch on them.
+const PLATFORM_Y = 7.6, PLATFORM_IN = 1.6, RAIL_PIECE = 0.38; // as stations.js
+export function stationRails(x0, z0, x1, z1) {
+  const b = new ColBuilder();
+  let any = false;
+  const run = (ax, az, bx, bz, ya, yb, high) => {
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / RAIL_PIECE));
+    for (let i = 0; i < n; i++) {
+      const u = i / n, v = (i + 1) / n, px = ax + (bx - ax) * u, pz = az + (bz - az) * u, qx = ax + (bx - ax) * v, qz = az + (bz - az) * v;
+      const mx = (px + qx) / 2, mz = (pz + qz) / 2;
+      if (mx < x0 || mx >= x1 || mz < z0 || mz >= z1) continue;
+      const lo = ya + (yb - ya) * u, hi = ya + (yb - ya) * v;
+      b.wall(px, pz, qx, qz, Math.min(lo, hi), Math.max(lo, hi) + high);
+      any = true;
+    }
+  };
+  for (const st of STATIONS) {
+    if (st.x < x0 - 250 || st.x > x1 + 250 || st.z < z0 - 250 || st.z > z1 + 250) continue;
+    for (const pl of st.platforms) {
+      for (const [fx, fz, tx, tz, w, ya, yb] of pl.flights ?? []) {
+        const l = Math.hypot(tx - fx, tz - fz);
+        if (l < 0.1) continue;
+        const nx = -(tz - fz) / l * (w / 2 - 0.04), nz = (tx - fx) / l * (w / 2 - 0.04);
+        for (const k of [-1, 1]) run(fx + nx * k, fz + nz * k, tx + nx * k, tz + nz * k, ya, yb, 1.12);
+      }
+      const floor = pl.floor ?? PLATFORM_Y, o = PLATFORM_IN + pl.w - 0.07, half = pl.len / 2;
+      // a metres along the platform from its middle, o from the track towards it: as stations.js frameOf
+      const at = (a) => {
+        const t = Math.max(0, Math.min(19.999, (a + half) / pl.len * 20)), i = Math.floor(t), f = t - i, q = pl.axis;
+        const dx = q[i * 2 + 2] - q[i * 2], dz = q[i * 2 + 3] - q[i * 2 + 1], l = Math.hypot(dx, dz);
+        return [q[i * 2] + dx * f - dz / l * o * pl.side, q[i * 2 + 1] + dz * f + dx / l * o * pl.side];
+      };
+      for (const [a0, a1] of pl.rails ?? []) {
+        for (let a = a0; a < a1 - 0.01; a += 3) {
+          const [ax, az] = at(a), [bx, bz] = at(Math.min(a1, a + 3));
+          run(ax, az, bx, bz, floor, floor, 1.15);
+        }
+      }
+    }
+  }
+  return any ? b.build() : null;
+}
+
 // which segments of a region's street index belong to a raised edge, and how far along it they start
 export function raisedSegments(streets, ids, edges) {
   const byStart = new Map(); // x of a segment's first point -> [az, bx, bz, hit, ..]; numbers only, no strings to build
@@ -480,6 +525,8 @@ export class City {
     if (data.marks.index.length) tile.marks = this._mesh(data.marks, this.materials.marks, ox, oz, false);
     tile.col = data.col;
     this.game.col.addTile(data.col);
+    tile.rails = stationRails(tile.x0, tile.z0, tile.x1, tile.z1);
+    if (tile.rails) this.game.col.addTile(tile.rails);
     const t = data.trees, l = data.lamps, p = data.posts;
     const colors = new Float32Array(t.length / 4 * 3);
     for (let i = 0; i < t.length / 4; i++) {
@@ -540,6 +587,7 @@ export class City {
     }
     if (tile.caster) this.farShadow.removeCaster(tile.caster);
     if (tile.col) this.game.col.removeTile(tile.col);
+    if (tile.rails) this.game.col.removeTile(tile.rails);
     if (tile.lod === 0) { this.signs.remove(tile.key); this.roadSigns.remove(tile.key); this.shops.remove(tile.key); this._propsDirty = true; }
     if (!replaced) {
       this.tiles.delete(tile.key);

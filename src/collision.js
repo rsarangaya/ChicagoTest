@@ -96,7 +96,8 @@ export class Collision {
   }
 
   // distance to the first wall / floor / roof along a unit direction, or max
-  ray(ox, oy, oz, dx, dy, dz, max) {
+  // least: walls shorter than this (squared) are passed by; 0 for a ray that must see trunks, posts and railings
+  ray(ox, oy, oz, dx, dy, dz, max, least = 0.15) {
     let best = max;
     const tiles = this.tiles;
     for (let k = 0; k < tiles.length; k++) {
@@ -133,7 +134,7 @@ export class Collision {
       let nextZ = dz !== 0 ? (t.z0 + (cz + (dz > 0 ? 1 : 0)) * cell - oz) / dz : Infinity;
       let enter = a;
       while (enter <= b && enter < best) {
-        best = this._cell(t, cz * t.nx + cx, ox, oy, oz, dx, dy, dz, best);
+        best = this._cell(t, cz * t.nx + cx, ox, oy, oz, dx, dy, dz, best, least);
         if (nextX < nextZ) { enter = nextX; nextX += stepX; cx += sx; if (cx < 0 || cx >= t.nx) break; }
         else { enter = nextZ; nextZ += stepZ; cz += sz; if (cz < 0 || cz >= t.nz) break; }
         if (enter === Infinity) break;
@@ -142,12 +143,12 @@ export class Collision {
     return best;
   }
 
-  _cell(t, c, ox, oy, oz, dx, dy, dz, best) {
+  _cell(t, c, ox, oy, oz, dx, dy, dz, best, least) {
     const W = t.walls, T = t.tris;
     for (let i = t.wStart[c], end = t.wStart[c + 1]; i < end; i++) {
       const o = t.wItems[i] * 6;
       const ax = W[o], az = W[o + 1], ex = W[o + 2] - ax, ez = W[o + 3] - az;
-      if (ex * ex + ez * ez < 0.15) continue; // trunks and posts never stop the camera
+      if (ex * ex + ez * ez < least) continue; // trunks and posts never stop the camera
       const det = dx * ez - dz * ex;
       if (det > -1e-9 && det < 1e-9) continue;
       const d = ((ax - ox) * ez - (az - oz) * ex) / det;
