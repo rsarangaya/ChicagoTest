@@ -3,6 +3,7 @@
 import * as THREE from 'three/webgpu';
 import { makeSignMaterial } from './signs.js';
 import BRANDS from './brands.json' with { type: 'json' };
+import { TWO_LINES } from './shopsite.js';
 
 const BRAND = new Map(BRANDS.map(([key, name, sub, bg, fg]) => [key, { name, sub, bg, fg }]));
 const GAS = { name: 'GAS', sub: 'food mart', bg: '#2f5d50', fg: '#ffffff' };
@@ -59,6 +60,12 @@ function draw(ctx, kind, key, text, x, y, w, h) {
   } else if (kind === 2) {
     line(ctx, b.name, cx, y + h * (b.sub ? 0.42 : 0.52), h * 0.46, room);
     if (b.sub) line(ctx, b.sub, cx, y + h * 0.79, h * 0.2, room);
+  } else if (key === 'hosp' && text.length > TWO_LINES) {
+    // broken at the space nearest the middle
+    const spaces = [...text.matchAll(/ /g)].map((m) => m.index), mid = text.length / 2;
+    const cut = spaces.sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid))[0] ?? text.length;
+    line(ctx, text.slice(0, cut), cx, y + h * 0.3, h * 0.52, room);
+    line(ctx, text.slice(cut + 1), cx, y + h * 0.76, h * 0.52, room);
   } else line(ctx, b ? b.name : text, cx, y + h * 0.54, h * (b ? 0.82 : 0.7), room - (kind === 4 ? 30 : 0));
 }
 

@@ -5,6 +5,7 @@
 import { S, inRing, insideOf, parkland, surroundings } from '../src/city.worker.js';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { STATIONS, LINES } from '../src/cta.js';
+import { TWO_LINES } from '../src/shopsite.js';
 
 const BRAND = new Map(BRANDS.map(([key, name, sub, bg, fg, , kind]) => [key, { name, sub, bg, fg, kind }]));
 const HOUSE = 6, WALK_Y = 0.12, DECK = WALK_Y + 0.02;
@@ -114,8 +115,8 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   for (const [key, x, z] of places.b) if (own(x + rox, z + roz)) brands.push({ key, x: x + rox, z: z + roz });
   for (const [x, z, name] of places.s) if (own(x + rox, z + roz)) shops.push({ key: '', name, x: x + rox, z: z + roz });
   const hospitals = [];
-  for (const [x, z, name, ex, ez, signed] of places.h ?? []) {
-    if (own(x + rox, z + roz)) hospitals.push({ name, x: x + rox, z: z + roz, er: ex === null ? null : [ex + rox, ez + roz], signed });
+  for (const [x, z, name, ex, ez, signed, emergency] of places.h ?? []) {
+    if (own(x + rox, z + roz)) hospitals.push({ name, x: x + rox, z: z + roz, er: ex === null ? null : [ex + rox, ez + roz], signed, emergency });
   }
   if (!brands.length && !shops.length && !hospitals.length) return null;
   const count = (k) => { if (TALLY.on) TALLY.on[k] = (TALLY.on[k] || 0) + 1; };
@@ -472,22 +473,27 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     const found = hospitalBuildings(city, h.x, h.z);
     if (!found) { count('hospital: no building'); continue; }
     const { main, parts } = found, near = streets(h.x, h.z, 150, 24);
-    // the name, on the longest front toward a street, as high as the wall is bare
+    // the name, on the longest front toward a street: its size goes with the height it hangs at and the wall's
+    // width, up to 22 x 2.8 m, a long name on two lines; no higher than 22 m, so that it reads from across the street
     let named = false;
     const fronts = [main, ...parts].filter((b) => b.lo <= 0.5 || b.hi > main.hi).flatMap(sides).filter((w) => w.l >= 7)
-      .map((w) => ({ ...w, score: roadOff(near, w.mx + w.ox * 6, w.mz + w.oz * 6) - Math.min(w.l, 70) * 0.5 - Math.min(w.b.hi, 50) * 0.3 }))
+      .map((w) => ({ ...w, score: roadOff(near, w.mx + w.ox * 6, w.mz + w.oz * 6) - Math.min(w.l, 70) * 0.5 - Math.min(w.b.hi, 22) * 2 + (w.b.lo > 17 ? 200 : 0) }))
       .sort((a, b) => a.score - b.score);
+    const two = h.name.length > TWO_LINES, shape = two ? 6.2 : 7.9, tallest = two ? 3 : 2.8;
     for (const wall of fronts) {
-      const b = wall.b, big = b.hi >= 40 ? 22 : b.hi >= 30 ? 16 : b.hi >= 14 ? 11 : 8;
-      const w = Math.min(big, wall.l - 0.4), height = Math.max(0.95, w / 6);
-      if (w < 6 || b.hi - b.lo < 3.6) continue;
-      for (const y of [Math.min(b.hi - height / 2 - 0.4, 45), Math.min(b.hi - height / 2 - 0.3, 24), b.hi - height / 2 - 0.15]) {
+      const b = wall.b;
+      if (wall.l - 0.4 < 6 || b.hi - b.lo < 3.6) continue;
+      for (const top of [22, 14, b.hi]) {
+        const under = Math.min(b.hi - 0.25, top);
+        const height = Math.max(0.95, Math.min(tallest, under * 0.17, (wall.l - 0.4) / shape)), y = under - height / 2 - 0.1;
+        const w = Math.max(6, Math.min(22, height * shape, wall.l - 0.4));
+        if (y < 3 || b.lo > y - height / 2) continue;
         const at = [0.5, 0.35, 0.65, 0.2, 0.8].map((k) => Math.max(w / 2 + 0.1, Math.min(wall.l - w / 2 - 0.1, wall.l * k)))
-          .find((a) => [-0.45, 0, 0.45].every((k) => [0.5, 5].every((out) => unshut(b, wall.ax + wall.ux * (a + w * k) + wall.ox * out, wall.az + wall.uz * (a + w * k) + wall.oz * out, y))));
-        if (at === undefined || y < 3) continue;
+          .find((a) => [-0.48, -0.25, 0, 0.25, 0.48].every((k) => [0.5, 5].every((out) => unshut(b, wall.ax + wall.ux * (a + w * k) + wall.ox * out, wall.az + wall.uz * (a + w * k) + wall.oz * out, y - height / 2))));
+        if (at === undefined) continue;
         const x = wall.ax + wall.ux * at + wall.ox * 0.09, z = wall.az + wall.uz * at + wall.oz * 0.09;
         sign(x, y, z, Math.atan2(wall.ox, wall.oz), w, height, 0.1, label('hosp', h.name));
-        named = { x, y, z };
+        named = { x, y, z, w, h: height };
         break;
       }
       if (named) break;
@@ -504,7 +510,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
       }
     }
     spots.sort((a, b) => a.score - b.score);
-    const door = spots.find((s) => entrance(s.x, s.z, s.wall, { bg: '#b3202a', fg: '#ffffff' }, 3.3, 1.9));
+    const door = h.emergency && spots.find((s) => entrance(s.x, s.z, s.wall, { bg: '#b3202a', fg: '#ffffff' }, 3.3, 1.9));
     if (door) {
       const x = door.x + door.wall.ox * 0.09, z = door.z + door.wall.oz * 0.09;
       sign(x, 3.75, z, Math.atan2(door.wall.ox, door.wall.oz), 4.2, 0.75, 0.1, label('er', ''));
@@ -539,7 +545,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
         posts++;
       }
     }
-    count(`hospital: ${named ? 'named' : 'NOT named'}, ${door ? 'entrance' : 'NO entrance'}`);
+    count(`hospital: ${named ? 'named' : 'NOT named'}, ${door ? 'entrance' : h.emergency ? 'NO entrance' : 'no emergency department'}`);
     (TALLY.hospitals ??= []).push({ name: h.name, building: [Math.round(main.ring[0]), Math.round(main.ring[1])], hi: main.hi, style: main.style, sign: named, door: door && { x: door.x, z: door.z, ox: door.wall.ox, oz: door.wall.oz, mapped: !!h.er }, posts: hsigns.slice(hsigns.length - posts) });
   }
 

@@ -78,6 +78,11 @@ HOSPITALS = [
     ("Roseland Community Hospital", (39, 21848), None, True),
 ]
 
+# no emergency department: the name only, no EMERGENCY entrance and no H road signs
+NO_EMERGENCY = {"Shirley Ryan AbilityLab", "Schwab Rehabilitation Hospital", "Kindred Hospital North", "Kindred Hospital Central",
+                "RML Specialty Hospital", "Chicago-Read Mental Health Center", "Hartgrove Behavioral Health",
+                "Garfield Park Behavioral Hospital", "Shriners Children's Chicago", "La Rabida Children's Hospital"}
+
 
 def main(data):
     brands = [(b[0], re.compile(b[5], re.I), CATEGORIES[b[6]]) for b in json.load(open(os.path.join(ROOT, "src/brands.json")))]
@@ -114,7 +119,7 @@ def main(data):
             print("hospital off the map:", name)
             continue
         ox, oz = r[0] * REGION, r[1] * REGION
-        out[r].setdefault("h", []).append([x - ox, z - oz, name, er[0] - ox if er else None, er[1] - oz if er else None, int(signed)])
+        out[r].setdefault("h", []).append([x - ox, z - oz, name, er[0] - ox if er else None, er[1] - oz if er else None, int(signed and name not in NO_EMERGENCY), int(name not in NO_EMERGENCY)])
     counts = collections.Counter()
     gas_keys = {b[0] for b in json.load(open(os.path.join(ROOT, "src/brands.json"))) if b[6] == "gas"} | {"gas"}
     for _, key, name, x, z in found:

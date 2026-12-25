@@ -19,6 +19,7 @@ export function editBuildings(buildings, edits) {
   return out;
 }
 const CM = 0.01, A = 1e-6;
+export const TWO_LINES = 22; // a hospital's name longer than this (characters) is written on two lines
 export const WARD_STYLE = (style) => (style === 1 || style === 6 || style === 7 ? 4 : style);
 
 /**
