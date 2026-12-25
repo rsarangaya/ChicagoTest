@@ -52,10 +52,10 @@ def walk(s):
         layers = []
         for _ in range(6):
             a = i; ps = [poly() for _ in range(n())]; layers.append((a, i, ps))
-        for _ in range(n()): ring()
-        for _ in range(n()): ring()
+        for _ in range(n()): ring()   # shore
+        a = i; rails = [ring() for _ in range(n())]; drawn = ((a, i), rails)
         a = i; c = n(); trees = s[i:i + 2 * c].reshape(c, 2).astype(np.int64); i += 2 * c
-        tiles.append(dict(buildings=(where, blds), layers=layers, trees=((a, i), trees)))
+        tiles.append(dict(buildings=(where, blds), layers=layers, rails=drawn, trees=((a, i), trees)))
     nn = n()
     nodes = s[i:i + 3 * nn].reshape(nn, 3).astype(np.int64); i += 3 * nn
     edges = []
@@ -372,6 +372,17 @@ def solve(D, city, root):
         stat["road over road"] += 1
         if f.level <= 0 and e.level > f.level or f.level < 0 or (e.level == f.level): (ramps if f.cls in MOTOR and e.cls in MOTOR else pinned).append((n, low))
         reqs.append((top, low, OVER_ROAD, n, "road", x, z))
+    up = lines_of_the_L(root)
+    if up:   # rail the data has at grade but the game's train runs above is not at grade: the L rules cover it
+        ups = STRtree(up)
+        gone = set(ups.query(np.array(rail, dtype=object), predicate="dwithin", distance=6.0)[0].tolist())
+        split = []
+        for i, line in enumerate(rail):
+            if i not in gone: split.append(line); continue
+            near = shapely.union_all([up[j].buffer(6.0) for j in ups.query(line, predicate="dwithin", distance=6.0).tolist()])
+            rest = line.difference(near)
+            split.extend(g for g in getattr(rest, "geoms", [rest]) if g.geom_type == "LineString" and g.length > 1)
+        rail = split
     for i, x, z, s, sine in strip_crossings(edges, rail):
         e = edges[i]
         if e.level < 1: stat["rail crossings at grade (left)" if e.level == 0 else "road under rail"] += 1; continue
@@ -642,7 +653,28 @@ def decks(edges, y, near):
             out.append((seg.buffer(e.w / 2 + SIDE, cap_style="round", quad_segs=1), min(v[i], v[i + 1]), max(v[i], v[i + 1])))
     return out
 
-def clear_buildings(records, quads, tree, ox, oz, stat):
+def posts(g, lo, roads):
+    """Where a raised roof can stand: up to four places round its edge clear of every carriageway, or none if they would
+    not carry it (all on one side, or nowhere)."""
+    lines, halves, tree = roads
+    ring = g.buffer(-0.35).exterior if g.buffer(-0.35).geom_type == "Polygon" and not g.buffer(-0.35).is_empty else None
+    if ring is None: return []
+    free = [p for p in (ring.interpolate(d) for d in np.arange(0, ring.length, 1.0))
+            if all(lines[j].distance(p) > halves[j] + 0.6 for j in tree.query(p, predicate="dwithin", distance=20))]
+    if not free: return []
+    span = math.hypot(g.bounds[2] - g.bounds[0], g.bounds[3] - g.bounds[1])
+    chosen = [max(free, key=lambda p: p.distance(g.centroid))]
+    while len(chosen) < 4:
+        p = max(free, key=lambda p: min(p.distance(c) for c in chosen))
+        if min(p.distance(c) for c in chosen) < 2: break
+        chosen.append(p)
+    # they must stand on both sides of the middle
+    mid = g.centroid
+    sides = [(p.x - mid.x, p.y - mid.y) for p in chosen]
+    if not any(a[0] * b[0] + a[1] * b[1] < 0 for a in sides for b in sides): return []
+    return chosen
+
+def clear_buildings(records, quads, tree, ox, oz, stat, roads):
     """The tile's buildings with nothing reaching into a deck or the room above it. A building that clears the underside
     stays. One mostly under a high deck is lowered; else the strip is cut out of its outline, or it goes."""
     W = Writer(10, ox, oz); count = 0
@@ -658,7 +690,9 @@ def clear_buildings(records, quads, tree, ox, oz, stat):
         under, over = min(h[1] for h in hit) - DECK, max(h[2] for h in hit)
         # a deep one that fits underneath belongs there (the Riverwalk's arcade below Lake Shore Drive); else it goes on top
         low = hi - lo >= 2 and under - 0.3 - (hi - lo) >= 2.2
-        moved.append((g, under - 0.3 - (hi - lo) if low else over + HEADROOM))
+        new = under - 0.3 - (hi - lo) if low else over + HEADROOM
+        stand = posts(g, new, roads)
+        moved.append((g, new if stand else None, stand, head))
     for head, q in records:
         def keep(h, ring):
             W.put(*(int(v) for v in h)); W.path([(int(a), int(b)) for a, b in ring])
@@ -667,8 +701,16 @@ def clear_buildings(records, quads, tree, ox, oz, stat):
         g = shapely.make_valid(Polygon(pts)) if len(pts) >= 3 else None
         hit = []
         if canopy(head) and g is not None and g.area < 600:
-            near = [y1 for o, y1 in moved if g.intersects(o.buffer(1))]   # its landings move with it
-            if near:
+            mine = [m for m in moved if g.intersects(m[0].buffer(1))]   # its landings move with it
+            if any(m[1] is None for m in mine): stat["mapped roofs dropped: nothing could carry them"] += 1; continue
+            if mine:
+                for o, y1, stand, roof in mine:
+                    if roof is head:
+                        for p in stand:
+                            h = head.copy(); h[0] = 0; h[1] = round(y1 * 10); h[2] = 0
+                            keep(h, [W.q(c) for c in ((p.x - .15, p.y - .15), (p.x + .15, p.y - .15), (p.x + .15, p.y + .15), (p.x - .15, p.y + .15))])
+                            count += 1; stat["posts"] += 1
+                near = [m[1] for m in mine]
                 h = head.copy(); h[0] = round(min(near) * 10); h[1] = h[0] + head[1] - head[0]
                 keep(h, q); count += 1; stat["mapped roofs moved clear of a deck"] += 1
                 continue
@@ -720,12 +762,29 @@ def write(res, city, which):
         quads = decks(res["edges"], y, near)
         qtree = STRtree([q[0] for q in quads]) if quads else None
         swaps = []   # (start, stop, the words that replace them)
+        low = [q[0] for q in quads if 0.6 < (q[1] + q[2]) / 2 < DECK + 4.5]   # a train would not fit under these
+        low_decks = shapely.union_all(low) if low else None
+        if low_decks is not None: shapely.prepare(low_decks)
+        close_by = [res["edges"][i] for i in near]
+        nl = [LineString(e.pts) for e in close_by]
+        carriage = (nl, [e.w / 2 for e in close_by], STRtree(nl))
         if quads:
             for t, tile in enumerate(tiles):
                 cell = box(ox + t % 4 * TILE, oz + t // 4 * TILE, ox + (t % 4 + 1) * TILE, oz + (t // 4 + 1) * TILE)
                 if not len(qtree.query(cell.buffer(60))): continue
                 (a, b), records = tile["buildings"]
-                swaps.append((a, b, clear_buildings(records, quads, qtree, ox, oz, stat)))
+                swaps.append((a, b, clear_buildings(records, quads, qtree, ox, oz, stat, carriage)))
+                (a, b), rails = tile["rails"]
+                if rails and low_decks is not None:
+                    W = Writer(10, ox, oz); count = 0; changed = False
+                    for q in rails:
+                        line = LineString(q / 10.0 + (ox, oz))
+                        if not line.intersects(low_decks): W.path([(int(u_), int(v_)) for u_, v_ in q]); count += 1; continue
+                        changed = True
+                        rest = line.difference(low_decks)
+                        for part in getattr(rest, "geoms", [rest]):
+                            if part.geom_type == "LineString" and part.length > 0.5: W.path([W.q(c) for c in part.coords]); count += 1
+                    if changed: swaps.append((a, b, [count] + W.out)); stat["tiles with track taken out under a low deck"] += 1
                 (a, b), trees = tile["trees"]
                 if len(trees):
                     p = shapely.points(trees / 10.0 + (ox, oz))

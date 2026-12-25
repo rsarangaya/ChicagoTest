@@ -99,6 +99,33 @@ def network(segs):
     return E
 
 
+# Places where a street, which tools/levels.py cannot raise there, meets the track: the track goes over it (x, z, rail
+# height at least), or under it (at most). Stations stay as they are; elsewhere the track eases back at its grade.
+OVER = [(-453, 3470, 6.0), (-394, 4225, 6.0), (-421, 4617, 6.0), (-409, 4537, 6.0), (-439, 4943, 6.0),
+         (-20223, -10474, 6.0), (-19497, -10492, 6.0), (-20002, -10478, 6.0), (-21525, -9899, 6.0), (-8655, -7178, 6.0),
+         (-8431, -7008, 6.0), (-3903, -1992, 6.0), (-9307, -7667, 6.0), (-8830, -7313, 6.0), (-15682, 1650, 7.9),
+         (-15568, 1702, 6.0), (-11472, 2099, 6.0), (-19988, -10551, 6.0), (-20179, -10516, 6.0), (-1486, 4501, 6.0),
+         (-1042, 4105, 6.0), (-1226, 4352, 6.0), (-9283, 10655, 6.0), (-8593, 3908, 6.0), (-1500, 4495, 6.0)]
+UNDER = [(-2197, -2750, -4.7)]
+
+
+def clear_streets(E, adj, y, fixed):
+    segs = list(E)
+    tree = STRtree([LineString(k) for k in segs])
+    for points, sign in ((OVER, 1), (UNDER, -1)):
+        q, best = [], {}
+        for x, z, h in points:
+            for j in tree.query(Point(x, z), predicate="dwithin", distance=14):
+                for n in segs[j]: q.append((-sign * h, n))
+        heapq.heapify(q)
+        while q:
+            v, n = heapq.heappop(q); v = -v * sign
+            if n in fixed or (v - y[n]) * sign <= 0 or (n in best and (v - best[n]) * sign <= 0): continue
+            best[n] = y[n] = v
+            for m, d in adj[n]: heapq.heappush(q, (-sign * (v - sign * GRADE * d), m))
+    return y
+
+
 def heights(E, stations):
     adj = collections.defaultdict(list)
     for (u, v) in E: d = math.dist(u, v); adj[u].append((v, d)); adj[v].append((u, d))
@@ -169,7 +196,7 @@ def heights(E, stations):
                 w = v - sign * GRADE * d
                 if (m not in seen or (w - seen[m]) * sign > 0) and (w - y[m]) * sign > 0:
                     seen[m] = w; y[m] = w; heapq.heappush(q, (-sign * w, m))
-    return y
+    return clear_streets(E, adj, y, fixed)
 
 
 class Router(Tracks):
