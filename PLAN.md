@@ -217,6 +217,16 @@ Today: one kind of car, one top speed (53 m/s) and one grip for all, no gears, n
 - **Checks:** 0-100 km/h, braking distance from 100, top speed and corner speed per type printed by `test_move`; same result at 30, 60 and 144 Hz; every level case of phase 5 still passes; a drift can be held 5 s and ended straight by the test driver;
   no more than +2 draw calls, no allocation per frame, physics step cost at most +30 %.
 
+## Cinematic train view (owner's request, 2026-12-25; MOVE)
+While riding a CTA train (standing or seated), **V** switches to a film-like view of the ride and back. A hint shows once on boarding ("V  cinematic view"); the help page and gamepad (a free button) list it.
+- **Shots**, each 5-9 s, hard cuts, never the same twice running: (1) beside the train, moving with it, a little ahead, slow drift; (2) behind and above, looking along the line at the skyline; (3) a fixed spot beside the line ahead,
+  low, panning as the train passes; (4) high and wide, slow orbit; (5) from the front car along the track; (6) out of a window from the seat side. Standing at a station: a slow shot along the platform. Long lens for (3) and (4), wide for (5).
+- **Choice:** each shot is tried before the cut: camera point free (no wall, deck, roof or tree within 1 m, over the ground and water), clear line to the train at the start and at two later moments along the line's own points; else the next one.
+  During a shot a blocked view for over 0.4 s cuts early. Underground: only (5) and (6). Spread the tests over frames; no allocation per frame; look only within the loaded near tiles, so nothing is seen half built.
+- **Screen:** two thin black bars, HUD hidden except next stop and line; view eased, no shake. The hero stays where they are in the car. A mission's own text stays visible.
+- **Ends** on V, on any walking key, F or E, on leaving the train, in menus and the big map; the old camera comes back at once with its old yaw and pitch. The mouse does nothing in it. It stays on through stops.
+- **Cost:** no new draw call beyond what is in view, streaming still follows the player, frame time of the choice under 0.3 ms.
+
 ## Later: Godot version (owner's request, once the browser game is done)
 - Reused as is: `tools/*.py`, the region files and their format, CTA lines and stations data, station notes, tuning numbers, budgets, missions and dialogue text.
 - Rewritten: everything in `src/` (rendering, shaders, streaming, movement, traffic, HUD, audio).
