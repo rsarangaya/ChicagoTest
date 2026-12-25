@@ -561,7 +561,8 @@ def solve(D, city, root):
         reqs[:] = [r for r in reqs if r[3] not in made]
         for (i, m), (j, s) in clash:
             for q in around(edges[j], s):
-                if q != edges[i].idx[m]: tie(edges[i].idx[m], q)
+                k = edges[i].idx[m]
+                if q != k: adj[k].append((q, 0.0)); adj[q].append((k, 0.0))
         say("made level", len(made), "overlaps pulled together", len(clash))
 
     # what a player sees where two roads, or a road and a track, cross without a junction
