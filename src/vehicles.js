@@ -2,9 +2,10 @@
 import * as THREE from 'three/webgpu';
 import { heightAt } from './regions.js';
 import {
-  CAR, carGeometry, wheelGeometry, boatGeometry, BOAT_SEAT, heliGeometry, rotorGeometry, tailRotorGeometry, HELI, paintMaterial,
+  CAR, CAR_KINDS, CAR_SHAPES, carGeometry, wheelGeometry, boatGeometry, BOAT_SEAT, heliGeometry, rotorGeometry, tailRotorGeometry, HELI, paintMaterial,
 } from './body.js';
 import { WATER_Y, groundReady, limitToWorld, playable } from './player.js';
+import { kindOf } from './traffic.js';
 
 const H = 1 / 120;
 // where boats are moored and helicopters wait, as [longitude, latitude]
@@ -35,12 +36,12 @@ export const CAR_TYPES = {
   taxi: { mass: 1700, accel: 8.6, top: 49, brake: 13, grip: 20.4, front: 1.45, rear: 1.45, inertia: 2.5, loose: 0.48, soft: 1.2, note: 0.93 },
   sports: { mass: 1350, accel: 10.9, top: 64, brake: 15.5, grip: 25.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.55, soft: 0.6, note: 1.28 },
 };
-/** The type of a car nobody has named one for: paint is all that a car in traffic keeps. Yellow cabs are taxis. */
-export function carKind(color) {
-  if (color === 0xf2c230) return 'taxi';
-  const n = Math.imul(color | 0, 0x9e3779b1) >>> 28; // 0..15
-  return n < 4 ? 'compact' : n < 9 ? 'sedan' : n < 13 ? 'suv' : 'sports';
+/** A car's number in CAR_KINDS, from a number or a name; with neither, yellow is a taxi and the rest are sedans. */
+export function kindNumber(kind, color) {
+  const k = typeof kind === 'string' ? CAR_KINDS.findIndex((c) => c.name === kind) : kind;
+  return CAR_KINDS[k] ? k : color === 0xf2c230 ? 4 : 0;
 }
+const typeOf = (v) => CAR_TYPES[CAR_KINDS[v.kind]?.name] ?? CAR_TYPES.sedan;
 // what the ground does to a car, by the surface number of collision.js: share of the grip, and drag in m/s2
 const SURF_GRIP = [1, 1, 0.6, 0.48, 0.7], SURF_DRAG = [0, 0, 2.2, 3.8, 1.5];
 // the automatic box, as shares of the top speed where each gear ends and of the first gear's pull
@@ -61,6 +62,12 @@ const HULL = {
   boat: { c: [[2.65, 0, 0.6], [1.9, 0, 0.95], [0.95, 0, 1.2], [0.1, 0, 1.2], [-0.75, 0, 1.2], [-1.55, 0, 1.2], [-2.15, 0, 1.12]], y0: 0, y1: 2 },
   heli: { c: [[0.4, 0, 1.7], [-3.4, 0, 1.7]], y0: 0.25, y1: 2.9 },
 };
+// the car's circles stretched to each shape
+const CAR_HULLS = CAR_KINDS.map((k) => HULL.car.c.map(([o, side, r]) => {
+  const w = k.width / CAR.width;
+  return [o * k.length / CAR.length, side * w, r * w];
+}));
+const hullOf = (v) => (v.type === 'car' ? CAR_HULLS[v.kind] : HULL[v.type].c);
 const ROTOR = 4.72; // blades, clear of walls while they turn
 
 // The drawn helicopter as line segments in its own frame (x right, y up, nose toward -z): [from, to] tested against
@@ -137,7 +144,7 @@ class Vehicle {
     this.prev = this.pos.clone();
     this.pyaw = yaw; this.prevYaw = yaw;
     this.yawRate = 0; this.steer = 0; this.throttle = 0; this.drift = false;
-    this.kind = type === 'car' ? carKind(color) : '';
+    this.kind = 0; // cars: the number in CAR_KINDS
     this.driftK = 0; this.driftDir = 0; this.calm = 0; this.lastIn = 0; this.flickT = 0; // drifting: how far, which way
     this.ax = 0; this.ay = 0; this.pitchV = 0; this.rollV = 0; // filtered accelerations (forward, right), the body's springs
     this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
@@ -174,10 +181,26 @@ export class Vehicles {
 
   _geometry() {
     this.geo ??= {
-      carFull: carGeometry(), car: carGeometry({ wheels: false }), wheel: wheelGeometry(), boat: boatGeometry(),
-      heli: heliGeometry(), rotor: rotorGeometry(), tail: tailRotorGeometry(), lit: [],
+      cars: [], wheel: wheelGeometry(), boat: boatGeometry(),
+      heli: heliGeometry(), rotor: rotorGeometry(), tail: tailRotorGeometry(),
     };
     return this.geo;
+  }
+
+  // the meshes of one car shape, made when first wanted
+  _carShape(kind) {
+    return this._geometry().cars[kind] ??= { full: carGeometry({ kind }), body: carGeometry({ kind, wheels: false }), lit: [] };
+  }
+
+  // gives a car the shape of its kind: body, lamps and wheels
+  _shape(v) {
+    const g = this._carShape(v.kind), S = CAR_SHAPES[v.kind], k = S.R / CAR.wheelR;
+    v.merged.geometry = g.full; v.body.children[0].geometry = g.body; v.lamps = 0;
+    for (let i = 0; i < 4; i++) {
+      const w = v.wheels[i];
+      w.position.set(CAR.trackHalf * CAR_KINDS[v.kind].width / CAR.width * (i & 1 ? 1 : -1), S.R, S.axles[i >> 1]);
+      w.scale.set(1, k, k);
+    }
   }
 
   _material(color) {
@@ -208,7 +231,7 @@ export class Vehicles {
       v = new Vehicle(type, x, y, z, yaw, color);
       this._build(v);
     }
-    if (kind && CAR_TYPES[kind]) v.kind = kind;
+    if (type === 'car') { v.kind = kindNumber(kind, color); this._shape(v); }
     this.list.push(v);
     return v;
   }
@@ -254,13 +277,13 @@ export class Vehicles {
       return m;
     };
     if (v.type === 'car') {
-      v.merged = mesh(g.carFull, group); // parked: a single draw
-      mesh(g.car, body);
+      const shape = this._carShape(0); // _shape() then gives it its own
+      v.merged = mesh(shape.full, group); // parked: a single draw
+      mesh(shape.body, body);
       body.visible = false;
       v.wheels = [];
-      for (const z of [CAR.frontZ, CAR.rearZ]) for (const s of [-1, 1]) {
+      for (let i = 0; i < 4; i++) {
         const w = mesh(g.wheel, group);
-        w.position.set(CAR.trackHalf * s, CAR.wheelR, z);
         w.rotation.order = 'YXZ';
         w.visible = false;
         v.wheels.push(w);
@@ -353,7 +376,7 @@ export class Vehicles {
         swim = !spot;
       } else if (v.type === 'heli' && !v.grounded) inPlace = true;
       else {
-        const side = v.type === 'heli' ? 1.9 : 1.55;
+        const side = v.type === 'heli' ? 1.9 : CAR_KINDS[v.kind].width / 2 + 0.62; // by the door
         spot = this._exitSpot(v, -side, -0.2) ?? this._exitSpot(v, side, -0.2) ?? this._exitSpot(v, 0, 3.2) ?? this._exitSpot(v, 0, -3.2);
         for (let r = 2.4; r <= 9 && !spot; r += 0.8) {
           for (let i = 0; i < 16 && !spot; i++) {
@@ -632,7 +655,9 @@ export class Vehicles {
     const y = col.floor(x, z, 1);
     if (!(y > -0.5) || y > 0.05) return false;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-    for (const [o, side, r] of HULL.car.c) {
+    // the same mix as the cars in traffic, and the same car at a place every time
+    const kind = kindOf(((Math.imul(Math.round(x), 73856093) ^ Math.imul(Math.round(z), 19349663)) >>> 8 & 1023) / 1024, x, z);
+    for (const [o, side, r] of CAR_HULLS[kind]) {
       this.tmp.set(x + fx * o - fz * side, y, z + fz * o + fx * side);
       if (col.push(this.tmp, r + 0.05, y + 0.5, y + 1.3)) return false;
     }
@@ -649,7 +674,8 @@ export class Vehicles {
       if (Math.abs(dx * this.parkFx + dz * this.parkFz) < 2.35 + r && Math.abs(dz * this.parkFx - dx * this.parkFz) < 1.05 + r) this.parkHit = true;
     });
     if (this.parkHit) return false;
-    const v = this.spawn('car', x, z, yaw, COLORS[(Math.abs(Math.round(x + z))) % COLORS.length]);
+    const color = kind === 4 ? 0xf2c230 : COLORS[(Math.abs(Math.round(x + z))) % COLORS.length];
+    const v = this.spawn('car', x, z, yaw, color, kind);
     v.parked = v.transient = true;
     return true;
   }
@@ -736,7 +762,7 @@ export class Vehicles {
       if (v.occupied || v.awake) {
         v.body.rotation.set(v.leanP, 0, -v.leanR);
         this._lamps(v, v.occupied ? (v.braking || (this.game.input?.down('Space') && v.speed > 0.5) ? 1 : 0) | (v.reversing ? 2 : 0) : 0);
-        v.spin -= vf * dt / CAR.wheelR;
+        v.spin -= vf * dt / CAR_SHAPES[v.kind].R;
         for (let i = 0; i < 4; i++) {
           const w = v.wheels[i];
           w.rotation.set(v.spin % (Math.PI * 2), i < 2 ? -v.steer * 0.5 / (1 + Math.abs(vf) * 0.04) : 0, 0);
@@ -786,14 +812,14 @@ export class Vehicles {
 
   // Multi circle hull against walls, trunks and posts. Removes velocity into the wall with a little bounce.
   _hull(v, bounce, y0, y1) {
-    const col = this.game.col, h = HULL[v.type], q = this.tmp;
+    const col = this.game.col, h = hullOf(v), q = this.tmp;
     for (let it = 0; it < 3; it++) {
       let any = false;
-      for (let i = 0; i < h.c.length; i++) {
-        const o = h.c[i][0], side = h.c[i][1], fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
+      for (let i = 0; i < h.length; i++) {
+        const o = h[i][0], side = h[i][1], fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw);
         const rx = fx * o - fz * side, rz = fz * o + fx * side, cx = v.p.x + rx, cz = v.p.z + rz;
         q.set(cx, v.p.y, cz);
-        const hit = col ? col.push(q, h.c[i][2], y0, y1) : false;
+        const hit = col ? col.push(q, h[i][2], y0, y1) : false;
         if (!hit) continue;
         const dx = q.x - cx, dz = q.z - cz, l = Math.hypot(dx, dz);
         if (l < 1e-5) continue;
@@ -829,7 +855,7 @@ export class Vehicles {
       const b = this.list[i];
       if (b === v || Math.abs(b.p.y - v.p.y) > 2) continue;
       if (Math.abs(b.p.x - v.p.x) > 8 || Math.abs(b.p.z - v.p.z) > 8) continue;
-      const bx = -Math.sin(b.pyaw), bz = -Math.cos(b.pyaw), bh = HULL[b.type].c;
+      const bx = -Math.sin(b.pyaw), bz = -Math.cos(b.pyaw), bh = hullOf(b);
       for (let j = 0; j < bh.length; j++) {
         this._circle(v, b.p.x + bx * bh[j][0] - bz * bh[j][1], b.p.z + bz * bh[j][0] + bx * bh[j][1], bh[j][2]);
       }
@@ -838,7 +864,7 @@ export class Vehicles {
 
   // one round obstacle against every circle of the hull
   _circle(v, ox, oz, or, bounce = 0.25) {
-    const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw), h = HULL[v.type].c;
+    const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw), h = hullOf(v);
     for (let i = 0; i < h.length; i++) {
       const rx = fx * h[i][0] - fz * h[i][1], rz = fz * h[i][0] + fx * h[i][1];
       const dx = v.p.x + rx - ox, dz = v.p.z + rz - oz, d = Math.hypot(dx, dz), m = h[i][2] + or;
@@ -931,7 +957,7 @@ export class Vehicles {
   // Two axles with their own slip angles (a bicycle model), stepped in world axes. The turn rate r and everything
   // sideways count positive to the right.
   _drive(v, h, input) {
-    const T = CAR_TYPES[v.kind] ?? CAR_TYPES.sedan, vel = v.vel;
+    const T = typeOf(v), vel = v.vel;
     const throttle = input ? input.moveY : 0, steerIn = input ? input.moveX : 0;
     const hand = input ? input.down('Space') : false;
     v.throttle = throttle;
@@ -1063,8 +1089,8 @@ export class Vehicles {
   _lamps(v, mask) {
     if (mask === v.lamps) return;
     v.lamps = mask;
-    const g = this._geometry();
-    v.body.children[0].geometry = mask ? (g.lit[mask] ??= carGeometry({ wheels: false, brake: !!(mask & 1), reverse: !!(mask & 2) })) : g.car;
+    const g = this._carShape(v.kind);
+    v.body.children[0].geometry = mask ? (g.lit[mask] ??= carGeometry({ kind: v.kind, wheels: false, brake: !!(mask & 1), reverse: !!(mask & 2) })) : g.body;
   }
 
   // the body pitches and rolls on a damped spring

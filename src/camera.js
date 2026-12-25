@@ -2,6 +2,7 @@
 import * as THREE from 'three/webgpu';
 import { WATER_Y } from './player.js';
 import { forProps } from './vehicles.js';
+import { CAR_KINDS } from './body.js';
 
 // dist behind, pivot height above the focus, shoulder offset to the right, fov, pivot follow rate
 const PROFILES = {
@@ -45,6 +46,7 @@ export class CameraRig {
     this.sensitivity = BASE_SENSITIVITY * this.sensScale;
     this.invertY = false;
     this.p = { ...PROFILES.foot };
+    this.car = { ...PROFILES.car }; // the car profile, fitted to the car being driven
     this.pivot = new THREE.Vector3();
     this.last = new THREE.Vector3();
     this.tmp = new THREE.Vector3();
@@ -87,7 +89,7 @@ export class CameraRig {
     const T = g.traffic, parked = T?.parked;
     for (let i = 0; parked && i < parked.n; i++) {
       const x = parked.pos[i * 4], z = parked.pos[i * 4 + 1];
-      if (Math.abs(x - p.x) < 4 && Math.abs(z - p.z) < 4) this._overCar(x, z, parked.pos[i * 4 + 2], parked.pos[i * 4 + 3], 2.25, (parked.y?.[i] ?? 0) + 1.35);
+      if (Math.abs(x - p.x) < 4 && Math.abs(z - p.z) < 4) this._overCar(x, z, parked.pos[i * 4 + 2], parked.pos[i * 4 + 3], CAR_KINDS[parked.kind?.[i] ?? 0].length / 2, (parked.y?.[i] ?? 0) + CAR_KINDS[parked.kind?.[i] ?? 0].height - 0.1);
     }
     for (let i = 0; T?.cars && i < T.total; i++) {
       const c = T.cars[i];
@@ -137,7 +139,15 @@ export class CameraRig {
       }
     }
     this.mode = mode;
-    const want = PROFILES[mode] ?? PROFILES.foot, p = this.p;
+    let want = PROFILES[mode] ?? PROFILES.foot;
+    const p = this.p;
+    if (mode === 'car' && player.vehicle) {
+      // further back and higher for a long or tall car, closer and lower for a low one
+      const k = CAR_KINDS[player.vehicle.kind] ?? CAR_KINDS[0];
+      want = this.car;
+      want.dist = PROFILES.car.dist + (k.length - 4.5) * 0.9;
+      want.height = PROFILES.car.height + (k.height - 1.45) * 0.8;
+    }
     const a = this.ready ? damp(mode === 'interior' ? 9 : 5, dt) : 1;
     for (let i = 0; i < KEYS.length; i++) { const key = KEYS[i]; p[key] += (want[key] - p[key]) * a; }
 

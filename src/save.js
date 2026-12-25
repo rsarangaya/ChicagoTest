@@ -20,7 +20,8 @@ export function validate(raw, inCity = () => true) {
   const here = spot(raw);
   const v = raw.vehicle;
   const vehicle = v && TYPES.includes(v.type) && spot(v)
-    ? { type: v.type, x: v.x, y: height(v.y), z: v.z, yaw: yaw(v.yaw), color: num(v.color, 0, 0xffffff) ? v.color : undefined } : null;
+    ? { type: v.type, x: v.x, y: height(v.y), z: v.z, yaw: yaw(v.yaw), color: num(v.color, 0, 0xffffff) ? v.color : undefined,
+      kind: v.kind === 1 || v.kind === 2 || v.kind === 3 || v.kind === 4 ? v.kind : 0 } : null; // saves from before kinds: a sedan
   const best = {};
   if (raw.best && typeof raw.best === 'object') {
     for (const [id, t] of Object.entries(raw.best)) if (/^\w{1,20}$/.test(id) && num(t, 0.01, 1e6)) best[id] = t;
@@ -92,7 +93,7 @@ export class Store {
 }
 
 // ---------------------------------------------------------------- the running game
-const spotOf = (v) => ({ type: v.type, x: v.pos.x, y: v.pos.y, z: v.pos.z, yaw: v.yaw, color: typeof v.color === 'number' ? v.color : undefined });
+const spotOf = (v) => ({ type: v.type, x: v.pos.x, y: v.pos.y, z: v.pos.z, yaw: v.yaw, color: typeof v.color === 'number' ? v.color : undefined, kind: v.kind });
 
 // open pavement near (x, z); over water or with nothing loaded, the last safe ground
 function pavement(game, x, z, y, riding) {
@@ -169,7 +170,7 @@ export async function restore(game, data) {
   game.missions?.reset?.(P.pos);
   const s = data.vehicle;
   if (veh && s && Math.hypot(s.x - x, s.z - z) < 2400) {
-    const v = veh.spawn(s.type, s.x, s.z, s.yaw, s.color);
+    const v = veh.spawn(s.type, s.x, s.z, s.yaw, s.color, s.kind);
     if (v) {
       v.parked = true;
       // spawn() puts it on the street: a helicopter left on a roof goes back up there

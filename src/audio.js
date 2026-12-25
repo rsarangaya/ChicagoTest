@@ -1,5 +1,6 @@
 // All sound is synthesised with WebAudio. Nothing is created until the first click or key press.
 import { CAR_TYPES } from './vehicles.js';
+import { CAR_KINDS } from './body.js';
 
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 
@@ -137,7 +138,7 @@ export class Audio {
     if (mode === 'car' && v) {
       // the note follows the revs: it climbs through a gear and falls on the change
       const rpm = v.rpm ?? 0.2, gas = Math.min(1, Math.abs(v.throttle ?? 0));
-      const f = (26 + rpm * 122) * (CAR_TYPES[v.kind]?.note ?? 1);
+      const f = (26 + rpm * 122) * (CAR_TYPES[CAR_KINDS[v.kind]?.name]?.note ?? 1);
       this._set(this.eng1.frequency, f, 0.04); this._set(this.eng2.frequency, f * 0.502, 0.04);
       this._set(this.engF.frequency, 220 + gas * 650 + rpm * 900);
       eng = (0.035 + rpm * 0.025 + gas * 0.045) * (v.shiftT > 0 ? 0.55 : 1);

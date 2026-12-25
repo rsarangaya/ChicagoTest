@@ -1,9 +1,10 @@
 // Movement tests against a tiny mock world: node tools/test_move.mjs
 import * as THREE from 'three/webgpu';
 import { Player, RUN, SPRINT, WATER_Y } from '../src/player.js';
-import { Vehicles, CAR_TYPES, carKind } from '../src/vehicles.js';
+import { Vehicles, CAR_TYPES } from '../src/vehicles.js';
+import { CAR_KINDS, carGeometry, fleetGeometry } from '../src/body.js';
 import { CameraRig } from '../src/camera.js';
-import { capture, restore } from '../src/save.js';
+import { capture, restore, validate } from '../src/save.js';
 import { City, raisedSegments } from '../src/city.js';
 import { Hud } from '../src/hud.js';
 import { Missions } from '../src/missions.js';
@@ -183,8 +184,13 @@ compare('car turn + handbrake', 5, (t, g) => {
   check('car top speed', all.every((o) => o.top > 155 && o.top < 235) && n.sports.top > n.sedan.top && n.sedan.top > n.compact.top);
   check('car corner speed', all.every((o) => o.corner > 80) && n.sports.corner > n.sedan.corner && n.sedan.corner > n.suv.corner);
   check('every car type holds a drift and ends it straight', all.every((o) => o.drift));
-  const kinds = new Set([0xc8382f, 0xe8e4da, 0x2b2e33, 0x3763a6, 0xb9bec4, 0x2f7a5a, 0xd9a32b, 0x7a2d3a, 0x59626e, 0xeae7df, 0x1d1f23].map(carKind));
-  check('paint gives every type, yellow a taxi', kinds.size === 4 && carKind(0xf2c230) === 'taxi', [...kinds].join(' '));
+  const shapes = CAR_KINDS.map((k, kind) => { const geo = carGeometry({ kind }); geo.computeBoundingBox(); return { geo, box: geo.boundingBox }; });
+  const count = shapes[0].geo.attributes.position.count;
+  check('the five shapes match vertex for vertex and differ in size', shapes.every((o) => o.geo.attributes.position.count === count) && CAR_KINDS.every((k, i) => {
+    const b2 = shapes[i].box;
+    return Math.abs(b2.max.z - b2.min.z - k.length) < 0.25 && Math.abs(b2.max.y - k.height) < 0.08 && b2.min.y > -0.01;
+  }), shapes.map((o) => `${(o.box.max.z - o.box.min.z).toFixed(2)}x${o.box.max.y.toFixed(2)}`).join(' '));
+  check('the fleet draws from one geometry', fleetGeometry().attributes.position.count === count && !fleetGeometry().attributes.part);
 }
 {
   // grass and sand: slower away, longer to stop, wider round a bend
@@ -206,10 +212,13 @@ compare('car turn + handbrake', 5, (t, g) => {
 {
   // a car taken from traffic keeps its type
   const g = world([]);
-  g.traffic = { takeNearest: () => ({ x: 2, z: 0, yaw: 0, color: 0xf2c230 }) };
+  g.traffic = { takeNearest: () => ({ x: 2, z: 0, yaw: 0, color: 0xf2c230, kind: 4 }) };
   g.player.teleport(0, 0);
   run(g, 60, 0.1, (t, g2, i) => { if (i === 0) g.input.press('KeyF'); });
-  check('a taken cab drives as a taxi', g.vehicles.current?.kind === 'taxi');
+  const taken = g.vehicles.current;
+  check('a taken cab drives as a taxi', taken?.kind === 4 && taken.merged.geometry === g.vehicles._carShape(4).full);
+  const saved = capture(g);
+  check('a save keeps the kind, and one from before kinds loads a sedan', saved.vehicle?.kind === 4 && validate(saved).vehicle.kind === 4 && validate({ ...saved, vehicle: { ...saved.vehicle, kind: undefined } }).vehicle.kind === 0);
 }
 {
   // six gears, the revs falling on each change, and the lamps
