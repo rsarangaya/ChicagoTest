@@ -166,7 +166,6 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   const { city, names, edgeName } = context(regions, tx, tz);
   const t = city.tiles[4];
   const ox = t.x0, oz = t.z0;
-  const roads = prepareRoads(city);
   const shops = decodeShops(places, t, lod); // baked by tools/bake_shops.mjs
   if (shops) {
     if (shops.edits.length) t.buildings = editBuildings(t.buildings, shops.edits);
@@ -174,6 +173,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     t.site = shops.site;
   }
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
+  const roads = prepareRoads(city, t); // only for full detail: a distant tile draws no markings, signals or signs
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const msg = { tx, tz, lod, ox, oz, bare, shops: shops && { items: shops.items, labels: shops.labels } };
   const posts = [];

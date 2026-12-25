@@ -1220,8 +1220,32 @@ function segmentIndex(edges) {
   return (x, z) => grid.get(Math.floor(x / HASH) * 4096 + Math.floor(z / HASH)) || [];
 }
 
+// The buildings of a list by 16 m cell, built once: with 0.25 m to spare, for a point and the little ring round it
+const byCell = new WeakMap();
+function cellsOf(buildings, keep) {
+  let cells = byCell.get(keep ?? buildings);
+  if (cells) return cells;
+  byCell.set(keep ?? buildings, cells = new Map());
+  for (const b of buildings) {
+    let ax = Infinity, az = Infinity, bx = -Infinity, bz = -Infinity;
+    for (let i = 0; i < b.ring.length; i += 2) {
+      ax = Math.min(ax, b.ring[i]); bx = Math.max(bx, b.ring[i]); az = Math.min(az, b.ring[i + 1]); bz = Math.max(bz, b.ring[i + 1]);
+    }
+    for (let cz = Math.floor((az - 0.25) / 16); cz <= Math.floor((bz + 0.25) / 16); cz++) {
+      for (let cx = Math.floor((ax - 0.25) / 16); cx <= Math.floor((bx + 0.25) / 16); cx++) {
+        const k = cx * 65536 + cz;
+        let list = cells.get(k);
+        if (!list) cells.set(k, list = []);
+        list.push(b);
+      }
+    }
+  }
+  return cells;
+}
+const cellKey = (x, z) => Math.floor(x / 16) * 65536 + Math.floor(z / 16);
+
 // Group signal nodes into real intersections and lay out crosswalks, stop lines and poles once per approach.
-function intersections(city, at, tileOf) {
+function intersections(city, at, tileOf, home) {
   const { nx, nz, sig, edges } = city.graph;
   const ids = [];
   for (let i = 0; i < nx.length; i++) if (sig[i]) ids.push(i);
@@ -1258,9 +1282,19 @@ function intersections(city, at, tileOf) {
       const px = x + dx, pz = z + dz;
       if (inPolys(t.layers[0], px, pz) || !(inPolys(t.layers[1], px, pz) || inPolys(t.layers[2], px, pz))) return false;
     }
-    // a large building can belong to the next tile over, so those round about are asked too
-    const near = new Set([[0, 0], [70, 0], [-70, 0], [0, 70], [0, -70]].map(([dx, dz]) => tile(x + dx, z + dz)));
-    return ![...near].some((o) => o.buildings.some((b) => b.lo < 3 && [[0, 0], [0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]].some(([dx, dz]) => inRing(b.ring, x + dx, z + dz))));
+    // clear of walls: only asked for the tile being built and a margin round it, as nothing further out is drawn
+    if (home && (x < home.x0 - MARGIN || x > home.x1 + MARGIN || z < home.z0 - MARGIN || z > home.z1 + MARGIN)) return true;
+    // a large building can belong to the next tile over, so all of them round the home tile are in the index
+    walls ??= cellsOf(city.tiles.flatMap((o) => o.buildings.filter((b) => b.lo < 3 && touches(b.ring))), {});
+    return !FOOT.some(([dx, dz]) => walls.get(cellKey(x + dx, z + dz))?.some((b) => inRing(b.ring, x + dx, z + dz)));
+  };
+  const MARGIN = 40, FOOT = [[0, 0], [0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]];
+  let walls;
+  const touches = (r) => {
+    if (!home) return true;
+    let ax = Infinity, az = Infinity, bx = -Infinity, bz = -Infinity;
+    for (let i = 0; i < r.length; i += 2) { ax = Math.min(ax, r[i]); bx = Math.max(bx, r[i]); az = Math.min(az, r[i + 1]); bz = Math.max(bz, r[i + 1]); }
+    return ax <= home.x1 + MARGIN + 1 && bx >= home.x0 - MARGIN - 1 && az <= home.z1 + MARGIN + 1 && bz >= home.z0 - MARGIN - 1;
   };
 
   clusters.forEach((c, k) => {
@@ -1334,7 +1368,7 @@ function intersections(city, at, tileOf) {
   return { owner, offsets, trims, crossings, posts: new Float32Array(posts), onRoad, onWalk, clusters, mounts, at };
 }
 
-export function prepareRoads(city) {
+export function prepareRoads(city, home) {
   const { graph, NX, NZ, TILE, X0, Z0 } = city;
   const { nx, edges, sig } = graph;
   const deg = new Uint8Array(nx.length), halfW = new Float32Array(nx.length);
@@ -1356,7 +1390,7 @@ export function prepareRoads(city) {
   });
   const lTiles = Array.from({ length: NX * NZ }, () => []);
   for (const line of city.lLines) pieces(line, 24, (ax, az, bx, bz) => lTiles[tileOf((ax + bx) / 2, (az + bz) / 2)].push(ax, az, bx, bz));
-  const cross = intersections(city, at, tileOf);
+  const cross = intersections(city, at, tileOf, home);
   // widest road crossing this edge's direction at a node: how far the markings must stop short
   const trim = (e, end, i) => {
     const t = cross.trims.get(i * 2 + end);
@@ -1570,7 +1604,7 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
   const origin = gridOrigin(city, names, ids);
   const short = names.map(shortName);
   const boxes = [], report = [];
-  const inBuilding = (x, z, y) => city.tiles[roads.tileOf(x, z)].buildings.some((b) => b.lo < y && b.hi > y && inRing(b.ring, x, z));
+  const inBuilding = (x, z, y) => cellsOf(city.tiles[roads.tileOf(x, z)].buildings).get(cellKey(x, z))?.some((b) => b.lo < y && b.hi > y && inRing(b.ring, x, z)) ?? false;
   const push = (x, y, z, yaw, w, h, d, l) => boxes.push(x, y, z, yaw, w, h, d, l);
 
   // a street-name blade of height h centred on (x, y, z), running along (ux, uz)
@@ -1690,7 +1724,10 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
   const FIVE = [[0, 0], [0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]];
   const onRoad = (x, z) => FIVE.some(([a, b]) => around.road(x + a, z + b));
   // at the post's foot and up where the card hangs (a stair can rise over an open foot)
-  const walled = (x, z) => FIVE.some(([a, b]) => [1, 2.2, 2.7].some((y) => around.filled(x + a * 0.5, z + b * 0.5, y, null)));
+  const walled = (x, z) => FIVE.some(([a, b]) => {
+    const px = x + a * 0.5, pz = z + b * 0.5;
+    return around.at(px, pz).some((o) => ((o.lo < 1 && o.hi > 1) || (o.lo < 2.2 && o.hi > 2.2) || (o.lo < 2.7 && o.hi > 2.7)) && inRing(o.ring, px, pz));
+  });
   const onWalk = (x, z) => FIVE.every(([a, b]) => !around.road(x + a, z + b) && pavement(x + a, z + b));
   const crossing = (x, z) => roads.crossings.some((c) => {
     const d = (x - c.cx) * c.dx + (z - c.cz) * c.dz, lat = (z - c.cz) * c.dx - (x - c.cx) * c.dz;
