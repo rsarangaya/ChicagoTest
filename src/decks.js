@@ -225,21 +225,27 @@ export function meshDecks(m, col, t, city, simple) {
         }
       }
     }
-    // at a raised fork or sharp turn a round fill closes the gap, as wide as the second widest road there
+    // at a raised fork or sharp turn the square ends leave wedges open
     for (const [node, end] of [[e.a, 0], [e.b, 1]]) {
-      if (city.graph.ny[node] > 0.15 && D.ends.get(node).length > 1 && !partner(D, e, end) && !nodes.has(node)) {
+      if (city.graph.ny[node] > 0.15 && D.ends.get(node).length > 1 && !partner(D, e, end)) {
         const q = end ? e.pts.length - 2 : 0;
-        const widths = D.ends.get(node).map((o) => o.e.w / 2).sort((a, b) => b - a);
-        if (own(e.pts[q], e.pts[q + 1])) nodes.set(node, { x: e.pts[q], z: e.pts[q + 1], r: widths[1] + SHOULDER });
+        if (own(e.pts[q], e.pts[q + 1])) nodes.set(node, [e.pts[q], e.pts[q + 1]]);
       }
     }
     if (!simple) piers(m, col, D, t, city, e, own, ballast);
   }
-  for (const [node, { x, z, r }] of nodes) {
-    const y = city.graph.ny[node] + LIFT - 0.001;
-    for (let k = 0; k < 10; k++) {
-      const a = k * Math.PI / 5, b = (k + 1) * Math.PI / 5;
-      const u = [x + Math.cos(a) * r, y, z + Math.sin(a) * r], v = [x + Math.cos(b) * r, y, z + Math.sin(b) * r];
+  // fanned from the node over the corners of every road's end, in order round it
+  for (const [node, [x, z]] of nodes) {
+    const y = city.graph.ny[node] + LIFT - 0.001, corners = [];
+    for (const o of D.ends.get(node)) {
+      const [dx, dz] = away(o.e, o.end), r = o.e.w / 2 + SHOULDER;
+      for (const k of [-r, r]) corners.push([x - dz * k, y, z + dx * k]);
+    }
+    corners.sort((a, b) => Math.atan2(a[2] - z, a[0] - x) - Math.atan2(b[2] - z, b[0] - x));
+    for (let k = 0; k < corners.length; k++) {
+      const u = corners[k], v = corners[(k + 1) % corners.length];
+      // nothing across an open side: only corners less than half a turn apart
+      if ((u[0] - x) * (v[2] - z) - (u[2] - z) * (v[0] - x) <= 0.01) continue;
       m.tri([x, y, z], u, v, ...ASPHALT, S.asphalt);
       col.tri(x, y, z, ...v, ...u);
     }
