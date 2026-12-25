@@ -3,7 +3,7 @@
 // Interfaces: PLAN.md "Phase 4 interfaces".
 import * as THREE from 'three/webgpu';
 import { StreetSigns, stationSigns, RoadSigns } from './signs.js';
-import { STATIONS } from './cta.js';
+import { STATIONS, LINES } from './cta.js';
 import { ColBuilder } from './city.worker.js';
 import { ShopSigns } from './shops.js';
 import { FAR_MASK } from './materials.js';
@@ -310,7 +310,9 @@ export class City {
     worker.onmessage = (e) => this._receive(e.data);
     // station stairs and subway entrances get a trash can
     const spots = STATIONS.flatMap((s) => [...s.stairs, ...(s.entrance ? [s.entrance] : [])].flatMap((p) => [p.x, p.z]));
-    worker.postMessage({ type: 'init', base, spots });
+    // the rails are laid along the lines the trains run on (tracks.js)
+    const platforms = STATIONS.flatMap((s) => s.platforms.map(({ x, z, dirx, dirz, len }) => ({ x, z, dirx, dirz, len })));
+    worker.postMessage({ type: 'init', base, spots, tracks: { lines: LINES.map(({ pts, y }) => ({ pts, y })), platforms } });
   }
 
   _receive(msg) {

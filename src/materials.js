@@ -335,6 +335,25 @@ const surface = Fn(() => {
     const V = normalize(cameraPosition.sub(P));
     const fres = pow(float(1).sub(clamp(dot(normalWorld, V), 0, 1)), 5);
     refl.assign(F0.add(float(1).sub(F0).mul(fres).mul(0.7)).mul(win));
+  }).ElseIf(st.greaterThan(19.5), () => { // tracks (tracks.js): q is metres across and along, the tint says which ribbon
+    const u = q.x, v = q.y, wu = max(fq.x, 1e-4), wv = fq.y;
+    // share of a pixel wu wide at d that a band of half width h covers: thin rails fade instead of shimmering
+    const band = (d, h) => clamp(min(d.add(wu.mul(0.5)), float(h)).sub(max(d.sub(wu.mul(0.5)), float(-h))).div(wu), 0, 1);
+    const steel = linear(vec3(0.68, 0.66, 0.63));
+    If(id3.x.greaterThan(1.5), () => { col.assign(steel.mul(0.8)); }).Else(() => {
+      const grain = fnoise(P.xz.mul(0.3), wx.mul(0.3)).mul(0.16).add(fnoise(P.xz.mul(4), wx.mul(4)).mul(0.7));
+      // ballast as the ground's own, or the dark of open steelwork between the ties
+      const bed = id3.x.greaterThan(0.5).select(vec3(0.014, 0.011, 0.01), linear(vec3(0.44, 0.452, 0.463)).mul(grain.add(1)));
+      const wood = linear(vec3(0.34, 0.26, 0.19)).mul(fnoise(vec2(u.mul(1.5), v.mul(14)), max(wu.mul(1.5), wv.mul(14))).mul(0.5).add(1));
+      col.assign(mix(bed, wood, pulse(v.div(0.62), 0, 0.42, wv.div(0.62)).mul(band(u, 1.3))));
+      const side = id3.y.greaterThan(1.5).select(float(-1), float(1));
+      const has = id3.y.greaterThan(0.5).select(float(1), float(0));
+      col.assign(mix(col, vec3(0.012), band(u.sub(side.mul(1.3)), 0.05).mul(has)));       // the third rail's shadow
+      col.assign(mix(col, linear(vec3(0.62, 0.58, 0.47)), band(u.sub(side.mul(1.14)), 0.11).mul(has))); // and its cover board
+      const d = abs(u).sub(0.7175);
+      col.assign(mix(col, linear(vec3(0.25, 0.19, 0.15)), band(d, 0.075)));               // rusty foot
+      col.assign(mix(col, steel, band(d, 0.036)));                                        // bright head
+    });
   }).ElseIf(st.greaterThan(18.5), () => { // parking lot: patched asphalt, stall lines; q runs along and across the rows
     const patch = fnoise(P.xz.mul(0.09), wx.mul(0.09)).mul(0.24).add(fnoise(P.xz.mul(3.1), wx.mul(3.1)).mul(0.18));
     // every 17 m: two rows of 5 m stalls back to back, then the aisle

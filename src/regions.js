@@ -15,7 +15,7 @@ const emptyTile = (tx, tz) => ({
   tx, tz, x0: tx * TILE, z0: tz * TILE, x1: (tx + 1) * TILE, z1: (tz + 1) * TILE,
   buildings: [], layers: [[], [], [], [], [], []], lots: [], shore: [], rails: [], trees: [],
 });
-const newRegion = (rx, rz) => ({ rx, rz, tiles: new Map(), nx: [], nz: [], ny: [], sig: [], edges: [], lLines: [] });
+const newRegion = (rx, rz) => ({ rx, rz, tiles: new Map(), nx: [], nz: [], ny: [], sig: [], edges: [], lLines: [], freight: [], xings: [] });
 function tileAt(region, x, z) {
   const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE), key = tileKey(tx, tz);
   let t = region.tiles.get(key);
@@ -74,6 +74,13 @@ export function regionFromData(buffer, extra, rx, rz) {
   const names = (extra?.names || []).map(shortName);
   out.edges = g.edges.map((e, k) => ({ ...e, pts: moved(e.pts, ox, oz), name: names[extra?.edges?.[k] ?? -1] ?? null }));
   out.lLines = city.lLines.map((r) => moved(r, ox, oz));
+  // freight and Metra lines (tools/tracks.py): x, z of the first point, then steps, in decimetres
+  out.freight = (extra?.rails ?? []).map((r) => {
+    const line = new Float32Array(r.length);
+    for (let i = 0, x = 0, z = 0; i < r.length; i += 2) { x += r[i]; z += r[i + 1]; line[i] = ox + x / 10; line[i + 1] = oz + z / 10; }
+    return line;
+  });
+  out.xings = Array.from(extra?.xings ?? [], (v, i) => (i & 1 ? oz : ox) + v / 10);
   return out;
 }
 
@@ -132,7 +139,7 @@ export function context(regions, tx, tz) {
     tiles.push({ ...(r?.tiles.get(tileKey(gx, gz)) || emptyTile(gx, gz)), tx: x, tz: z });
   }
   const x0 = tx * TILE - MARGIN, x1 = (tx + 1) * TILE + MARGIN, z0 = tz * TILE - MARGIN, z1 = (tz + 1) * TILE + MARGIN;
-  const nx = [], nz = [], ny = [], sig = [], edges = [], out = [], names = [], edgeName = [], lLines = [];
+  const nx = [], nz = [], ny = [], sig = [], edges = [], out = [], names = [], edgeName = [], lLines = [], freight = [], xings = [];
   const ids = new Map(), nameIds = new Map();
   for (const r of regions.values()) {
     const node = (i) => {
@@ -166,10 +173,16 @@ export function context(regions, tx, tz) {
       const mx = (l[0] + l[2]) / 2, mz = (l[1] + l[3]) / 2;
       if (mx >= tx * TILE && mx < (tx + 1) * TILE && mz >= tz * TILE && mz < (tz + 1) * TILE) lLines.push(l);
     }
+    const q = r.xings ?? [];
+    for (let i = 0; i < q.length; i += 2) if (q[i] > x0 && q[i] < x1 && q[i + 1] > z0 && q[i + 1] < z1) xings.push(q[i], q[i + 1]);
+    for (const l of r.freight ?? []) { // cut at tile edges by tools/tracks.py, so the first stretch says whose it is
+      const mx = (l[0] + l[2]) / 2, mz = (l[1] + l[3]) / 2;
+      if (mx >= tx * TILE && mx < (tx + 1) * TILE && mz >= tz * TILE && mz < (tz + 1) * TILE) freight.push(l);
+    }
   }
   return {
     city: {
-      NX: 3, NZ: 3, TILE, X0: (tx - 1) * TILE, Z0: (tz - 1) * TILE, tiles, lLines,
+      NX: 3, NZ: 3, TILE, X0: (tx - 1) * TILE, Z0: (tz - 1) * TILE, tiles, lLines, freight, xings,
       graph: { nx: Float32Array.from(nx), nz: Float32Array.from(nz), ny: Float32Array.from(ny), sig: Uint8Array.from(sig), edges, out },
     },
     names, edgeName,

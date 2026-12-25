@@ -5,11 +5,12 @@ import { ground, grown, parkTrees } from './parks.js';
 import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
 import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey, heightAt } from './regions.js';
 import { meshDecks, deckModel } from './decks.js';
+import { meshTracks, setTracks } from './tracks.js';
 
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
 export const S = {
   plain: 0, roof: 6, asphalt: 7, walk: 8, grass: 9, sand: 10, ballast: 11,
-  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18, lot: 19,
+  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18, lot: 19, track: 20,
 };
 // building style bytes 6 (house) and 7 (industrial) of the map data
 const HOUSE = 6, INDUSTRIAL = 7;
@@ -919,7 +920,7 @@ const LAYER_STYLE = [
   [WALK_Y, S.walk, 184, 178, 168],
   [WALK_Y - 0.003, S.grass, 104, 142, 66],
   [WALK_Y - 0.006, S.sand, 214, 194, 148],
-  [WALK_Y - 0.009, S.ballast, 118, 104, 90],
+  [WALK_Y - 0.009, S.ballast, 112, 115, 118],
   [UNDER_Y, S.under, 74, 66, 60],
 ];
 
@@ -1454,8 +1455,6 @@ export function prepareRoads(city, home) {
     const k = e.pts.length >> 2;
     edgeTiles[tileOf(e.pts[k * 2], e.pts[k * 2 + 1])].push(i);
   });
-  const lTiles = Array.from({ length: NX * NZ }, () => []);
-  for (const line of city.lLines) pieces(line, 24, (ax, az, bx, bz) => lTiles[tileOf((ax + bx) / 2, (az + bz) / 2)].push(ax, az, bx, bz));
   const cross = intersections(city, at, tileOf, home);
   // widest road crossing this edge's direction at a node: how far the markings must stop short
   const trim = (e, end, i) => {
@@ -1474,7 +1473,7 @@ export function prepareRoads(city, home) {
     }
     return w ? w + 0.8 : 1;
   };
-  return { deg, halfW, edgeTiles, lTiles, trim, tileOf, sig, near: segmentIndex(edges), ...cross };
+  return { deg, halfW, edgeTiles, trim, tileOf, sig, near: segmentIndex(edges), ...cross };
 }
 
 const WHITE = [225, 225, 218], YELLOW = [222, 170, 40];
@@ -1615,21 +1614,8 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
       if (c.up > 0.3 || roads.onRoad((x0 + x1) / 2, (z0 + z1) / 2)) lay(x0, z0, x1, z1, 0.22, 0.013);
     }
   }
-  // L rails: two steel strips per track on top of the deck
-  const L = roads.lTiles[ti];
-  for (let i = 0; i < L.length; i += 4) {
-    const ax = L[i], az = L[i + 1], bx = L[i + 2], bz = L[i + 3];
-    const l = Math.hypot(bx - ax, bz - az);
-    if (l < 0.1) continue;
-    const ux = (bx - ax) / l, uz = (bz - az) / l;
-    for (const off of [-0.72, 0.72]) {
-      const px = -uz * off, pz = ux * off;
-      quad(ax, az, bx, bz, off, 0.05, 6.76, [168, 164, 158]);
-      m.wall(ax + px, az + pz, bx + px, bz + pz, 6.6, 6.76, 0, 0, 0, 0, 92, 72, 58, S.metal);
-      m.wall(bx + px, bz + pz, ax + px, az + pz, 6.6, 6.76, 0, 0, 0, 0, 92, 72, 58, S.metal);
-    }
-    for (let s = 0.4; s < l; s += 1.2) quad(ax + ux * s, az + uz * s, ax + ux * (s + 0.3), az + uz * (s + 0.3), 0, 1.1, 6.64, [62, 44, 32]);
-  }
+  // rails, ties and ballast along the tracks (tracks.js)
+  meshTracks(m, city.tiles[ti], city.freight, roads.onRoad, city.xings, S.track);
   return m.arrays(ox, oz);
 }
 
@@ -2137,7 +2123,7 @@ export function meshFar(city, ox = 0, oz = 0) {
     m.flat(coords, holes, LAND + 0.05, 1, 104, 142, 66, S.grass, null);
   }
   // major roads and rail lines as flat strips
-  for (const [list, y, colour, width] of [[city.roads || [], LAND + 0.1, [96, 92, 88], [28, 24, 18, 14]], [city.rails || [], LAND + 0.15, [112, 94, 82], [8, 8]]]) {
+  for (const [list, y, colour, width] of [[city.roads || [], LAND + 0.1, [96, 92, 88], [28, 24, 18, 14]], [city.rails || [], LAND + 0.15, [116, 108, 100], [8, 8]]]) {
     for (const { cls, pts } of list) for (let i = 0; i + 3 < pts.length; i += 2) {
       const ax = pts[i], az = pts[i + 1], bx = pts[i + 2], bz = pts[i + 3], l = Math.hypot(bx - ax, bz - az);
       if (l < 1) continue;
@@ -2209,6 +2195,7 @@ async function handle(msg) {
   const t0 = performance.now();
   if (msg.type === 'init') {
     spots = msg.spots ?? [];
+    setTracks(msg.tracks?.lines, msg.tracks?.platforms);
     source = await openSource(msg.base);
     places = source.places;
     const has = [];

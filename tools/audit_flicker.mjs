@@ -21,7 +21,7 @@ async function render(base, webgpu) {
   const { createRequire } = await import('node:module');
   const { chromium } = createRequire(import.meta.url)('playwright');
   const VIEWS = { aqua: '915,75,-360,0,0', lakeshore: '760,110,-380,315,-10', lake: '750,200,-250,30,-15', heli: '300,400,600,0,-35',
-    street: '676,3,-380,0,20', wrigleyville: '-2560,20,-7300,200,-8', clarkLake: '-405,10.5,356,270,-6', loop: '0,14,300,200,-3' };
+    street: '676,3,-380,0,20', wrigleyville: '-2560,20,-7300,200,-8', clarkLake: '-405,10.5,356,270,-6', loop: '0,14,300,200,-3', platform: '-2268,9.2,-5622,62,-30', yard: '-7385,14,8260,0,-18' };
   const args = webgpu ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-angle=vulkan', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
     : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
   for (const [name, view] of Object.entries(VIEWS)) {
@@ -68,7 +68,7 @@ globalThis.fetch = async (url) => {
 
 const EPS = 0.002; // m between planes
 const STYLE = (m, v) => m.tint[v * 4 + 3];
-const NAMES = ['plain', 'masonry', 'curtain', 'steel', 'concrete', 'piers', 'roof', 'asphalt', 'walk', 'grass', 'sand', 'ballast', 'stone', 'wood', 'metal', 'tank', 'under', 'house', 'industry', 'lot', 'paint'];
+const NAMES = ['plain', 'masonry', 'curtain', 'steel', 'concrete', 'piers', 'roof', 'asphalt', 'walk', 'grass', 'sand', 'ballast', 'stone', 'wood', 'metal', 'tank', 'under', 'house', 'industry', 'lot', 'paint', 'track'];
 const UV_STYLE = (s) => (s >= 1 && s <= 5) || s === 12 || s === 15 || s >= 17 && s <= 19;
 
 const inRing = (r, x, z) => {
