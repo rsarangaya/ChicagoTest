@@ -331,7 +331,7 @@ export class Player {
   }
 
   hitBy(vx, vz) {
-    if (this.mode !== 'foot' || this.state === 'knocked' || this.sitting) return;
+    if (this.mode !== 'foot' || this.state === 'knocked' || this.sitting || this.riding) return; // nor inside a train
     this.state = 'knocked'; this.knockT = 0; this.grounded = false;
     this.v.set(vx * 0.7, Math.min(7, 3 + Math.hypot(vx, vz) * 0.25), vz * 0.7);
   }
@@ -435,7 +435,9 @@ export class Player {
     if (!input) return;
     const moving = input.moveX !== 0 || input.moveY !== 0 || input.down('Space') || input.down('KeyC') || input.down('ShiftLeft');
     if (!moving) this.seatArmed = true; // a key still held from walking up does not get you straight up again
-    if (input.hit('KeyE') || (moving && this.seatArmed)) this.getUp();
+    // in the train view the walking keys leave the seat alone: E gets up
+    const watching = !!this.sitting.car && this.game.cam?.trainView;
+    if (input.hit('KeyE') || (moving && this.seatArmed && !watching)) this.getUp();
   }
 
   /** The "E  Sit" line, added under whatever else is being offered. Called after the other owners have spoken. */

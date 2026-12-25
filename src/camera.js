@@ -17,6 +17,8 @@ const PROFILES = {
 };
 // the train view looks down on the ends, where its own cars are in the way, and may look up a little from the side
 const END_PITCH = -0.23, SIDE_PITCH = 0.1, END_ARC = 20 * Math.PI / 180, SIDE_ARC = 45 * Math.PI / 180;
+// in the train view: walking this long ends it, so does being out of the train this long; clear of a tunnel mouth this long brings it back
+const WALK_END = 0.25, ASHORE = 0.4, CLEAR = 0.3;
 const ROOF = 0.3, CELL = 2, ORIGIN = new THREE.Vector3(); // clear of station roofs, and the grid they are looked up in
 const WALK = ['Space', 'ShiftLeft', 'ShiftRight', 'KeyC'];
 const KEYS = ['dist', 'height', 'shoulder', 'fov', 'k'];
@@ -64,6 +66,7 @@ export class CameraRig {
     this.mode = 'foot';
     // the train view: on or not, the car it looks at, and the look to come back to
     this.trainView = false; this.trainSeen = false; this.tunnelView = false; this.armed = false; this.off = 9;
+    this.held = 0; this.walled = false; this.soft = false; this.clear = 0; this.train3 = null; this.turned = 0;
     this.car3 = null; this.carAt = new THREE.Vector3(); this.backYaw = 0; this.backPitch = 0;
     this.q = { x: 0, y: 0, z: 0 };
     this.duck = 0; this.top = { hard: 0, ease: 0 }; this.roofs = new Map(); this.tri = new THREE.Triangle(); this.at = new THREE.Vector3(); this.nearest = new THREE.Vector3();
@@ -119,32 +122,41 @@ export class CameraRig {
     try { globalThis.localStorage?.setItem('chicago.sensitivity', String(this.sensScale)); } catch { /* storage blocked */ }
   }
 
-  // V while riding: the train from outside, or the hero inside. Walking, sitting down, getting off and V end it.
+  // V while riding: the train from outside, or the hero inside. Once on it stays on until V, getting off, or
+  // walking on purpose: a brief touch, E, F or a moment out of the car (doors, gangway, turn-back) do not end it.
   _trainKeys(dt) {
-    const g = this.game, P = g.player, input = g.input;
-    const aboard = P.mode === 'foot' && P.state !== 'knocked' && (!P.sitting || !!P.sitting.car) && !!g.train?.riding?.train;
+    const g = this.game, P = g.player, input = g.input, ride = g.train?.riding?.train;
+    const aboard = P.mode === 'foot' && P.state !== 'knocked' && (!P.sitting || !!P.sitting.car) && !!ride;
     if (aboard && this.off > 5) g.hud?.toast?.('V  train view');
     this.off = aboard ? 0 : this.off + dt;
-    let walking = !!input && (input.moveX !== 0 || input.moveY !== 0);
-    for (let i = 0; i < WALK.length; i++) walking ||= !!input?.down?.(WALK[i]);
+    // walking: not from a seat, where the keys do nothing, nor a stick leaning a little
+    let walking = !!input && !P.sitting && Math.hypot(input.moveX, input.moveY) > 0.5;
+    for (let i = 0; !P.sitting && i < WALK.length; i++) walking ||= !!input?.down?.(WALK[i]);
     if (aboard && (this.trainView || input?.hit?.('KeyV'))) {
       // the car the hero is in
-      const cars = g.train.riding.train.cars;
-      let car = cars[0], best = Infinity;
-      for (let i = 0; i < cars.length; i++) { const d = (cars[i].x - P.pos.x) ** 2 + (cars[i].z - P.pos.z) ** 2; if (d < best) { best = d; car = cars[i]; } }
-      this.car3 = car;
+      const cars = ride.cars;
+      let car = P.sitting?.car, best = Infinity;
+      for (let i = 0; !P.sitting && i < cars.length; i++) { const d = (cars[i].x - P.pos.x) ** 2 + (cars[i].z - P.pos.z) ** 2; if (d < best) { best = d; car = cars[i]; } }
+      // turned back at the end of the line: the car now heads the other way, the look inside stays where it was
+      if (this.trainView && car === this.car3 && car.turned !== this.turned) this.backYaw = wrap(this.backYaw + Math.PI);
+      this.car3 = car; this.turned = car.turned; this.train3 = ride;
     }
     if (!this.trainView) {
       if (aboard && input?.hit?.('KeyV') && !g.hud?.full) {
-        this.trainView = true; this.armed = false; this.idle = 0;
+        this.trainView = true; this.armed = false; this.held = 0; this.idle = 0; this.walled = this.soft = false;
         this.backYaw = wrap(this.yaw - this._behind()); this.backPitch = this.pitch; // the look inside, against the car
         this.yaw = this._behind(); this.pitch = -0.25;
       }
-    } else if (!aboard || input?.hit?.('KeyV') || input?.hit?.('KeyE') || input?.hit?.('KeyF') || (walking && this.armed)) {
-      this.trainView = false; this.ready = false;
-      this.yaw = wrap(this._behind() + this.backYaw); this.pitch = this.backPitch;
+    } else {
+      this.held = walking && this.armed ? this.held + dt : 0;
+      const c = this.car3;
+      const left = !aboard && (this.off > ASHORE || P.mode !== 'foot' || !this.train3.active || Math.hypot(c.x - P.pos.x, c.z - P.pos.z) > 40);
+      if (left || input?.hit?.('KeyV') || this.held >= WALK_END) {
+        this.trainView = false; this.ready = false;
+        this.yaw = wrap(this._behind() + this.backYaw); this.pitch = this.backPitch;
+      }
     }
-    if (!walking) this.armed = true; // a key still held from getting here does not end it at once
+    if (!walking) this.armed = true; // a key still held from getting here does not end it
   }
 
   // the yaw that looks the way the car is heading
@@ -253,19 +265,24 @@ export class CameraRig {
         if (top > f.y + 1.8) { mode = 'interior'; roofY = top; }
       }
     }
-    // from outside the train: unless it is passing into or out of a tunnel, where there is no room for that
+    // from outside the train: unless it is passing into or out of a tunnel, where there is no room for that. The view
+    // stays on meanwhile, inside, and draws out again by itself once it has been clear for a moment.
     let tunnel = false;
     if (this.trainView) {
-      const t = g.train.riding.train, at = t.s - HALF_L;
+      const t = this.train3, at = t.s - HALF_L;
       tunnel = !!g.train.under;
-      if (tunnel || (pointAt(t.line, at, this.q).y >= 0 && pointAt(t.line, t.s - LEN - 15, this.q).y >= 0)) {
+      if (!tunnel && !(pointAt(t.line, at, this.q).y >= 0 && pointAt(t.line, t.s - LEN - 15, this.q).y >= 0)) { this.walled = this.soft = true; this.clear = 0; }
+      else if (this.walled && (tunnel || (this.clear += dt) > CLEAR)) this.walled = false;
+      if (!this.walled) {
         mode = 'train'; roofY = Infinity;
         const c = this.car3;
         f = this.carAt.set(c.x, c.y, c.z);
       }
     }
     const seen = mode === 'train';
-    if (seen !== this.trainSeen) { this.ready = false; this.trainSeen = seen; } // a cut, not a glide through the walls
+    // a cut, not a glide through the walls: but coming back by itself it draws out from close, softly
+    if (seen !== this.trainSeen) { if (!(seen && this.soft)) this.ready = false; this.trainSeen = seen; }
+    if (seen && this.tunnelView && !tunnel) this.dist = PROFILES.foot.dist; // out of the tunnel: the same
     this.tunnelView = seen && tunnel;
     this.mode = mode;
     let want = PROFILES[mode] ?? PROFILES.foot;
@@ -290,7 +307,7 @@ export class CameraRig {
     this.idle = mx || my ? 0 : this.idle + dt;
     if (seen) {
       this.pitch = clamp(this.pitch, -1.2, SIDE_PITCH);
-      const t = g.train.riding.train, c = this.car3;
+      const t = this.train3;
       if (this.idle > 1.5 && t.v > 2) {
         const r = clamp((this.idle - 1.5) * 2, 0, 1) * 2.4;
         this.yaw = wrap(this.yaw + wrap(this._behind() - this.yaw) * damp(r, dt));
@@ -330,7 +347,7 @@ export class CameraRig {
     const dip = mode === 'foot' ? this.dipAmp * u * Math.exp(1 - u) : 0;
 
     this.kick += ((player.state === 'dash' ? 9 : 0) - this.kick) * damp(player.state === 'dash' ? 20 : 6, dt);
-    const sp = v ? v.speed : seen ? g.train.riding.train.v : player.speed;
+    const sp = v ? v.speed : seen ? this.train3.v : player.speed;
     const wide = v ? clamp(sp * 0.26, 0, 14) : seen ? clamp(sp * 0.5, 0, 12) : clamp((sp - 8) * 1.1, 0, 9);
     this.speedFov += (wide - this.speedFov) * damp(4, dt);
 
@@ -495,7 +512,7 @@ export class CameraRig {
     } else this.duck = 0;
     // underground: behind the last car, under the ceiling, where the tunnel is
     if (this.tunnelView) {
-      const t = g.train.riding.train, q = pointAt(t.line, t.s - LEN - 8, this.q);
+      const t = this.train3, q = pointAt(t.line, t.s - LEN - 8, this.q);
       px = q.x; py = q.y + 3.2; pz = q.z;
       const to = pointAt(t.line, t.s - LEN + 4, this.q);
       this.yaw = Math.atan2(px - to.x, pz - to.z);

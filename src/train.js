@@ -705,7 +705,7 @@ export class Train {
     // a rider stays where they stand in their car
     const P = this.game.player;
     let car = null, u = 0, v = 0;
-    if (this.riding?.train === t && P?.carry && this._find(P.pos.x, P.pos.z, HALF_W + 0.3, HALF_L + 0.3, false, P.pos.y) && this._t === t) { car = this._c; u = this._u; v = this._vl; }
+    if (this.riding?.train === t && P?.carry && this._find(P.pos.x, P.pos.z, HALF_W + 0.3, HALF_L + GAP, false, P.pos.y) && this._t === t) { car = this._c; u = this._u; v = this._vl; }
     t.cars.reverse();
     for (const c of t.cars) c.turned++;   // its own forward and right are now the other way round
     this.game.people?.turned?.(t.cars);
@@ -719,8 +719,8 @@ export class Train {
       const d = this.local(car, -u, -v, FLOOR, this._v);   // the car itself has not turned, only its heading
       P.carry(d.x - P.pos.x, d.z - P.pos.z);
       P.pos.y = d.y;
-      this.game.hud?.toast?.(['End of the line. This train now runs to ', chip(M.color, t.dest)]);
     }
+    if (car || (sc && t.cars.includes(sc))) this.game.hud?.toast?.(['End of the line. This train now runs to ', chip(M.color, t.dest)]);
   }
 
   // ---------- pose and rendering ----------
@@ -1104,9 +1104,14 @@ export class Train {
 
   _passenger(dt, P) {
     const pos = P.pos, hud = this.game.hud, audio = this.game.audio;
-    const aboard = P.mode === 'foot' && this._find(pos.x, pos.z, HALF_W, HALF_L + 0.3, false, pos.y) && pos.y > this._c.y - 0.7;
-    if (aboard) {
-      const t = this._t;
+    let t = P.mode === 'foot' && this._find(pos.x, pos.z, HALF_W, HALF_L + 0.3, false, pos.y) && pos.y > this._c.y - 0.7 ? this._t : null;
+    // still aboard in a seat, though the train has just turned back under it, and in the way between two cars
+    if (!t && P.mode === 'foot') {
+      const car = P.sitting?.car;
+      if (car) { for (const s of this.slots) if (s?.cars.includes(car)) t = s; }
+      else if (this.riding && this._gang(pos.x, pos.z, 0.4) < 0.65 && Math.abs(pos.y - this._gy) < 1.6) t = this.riding.train;
+    }
+    if (t) {
       if (!this.riding || this.riding.train !== t) {
         this.riding = { train: t };
         hud?.trains?.(null);

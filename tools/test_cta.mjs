@@ -426,6 +426,7 @@ if (part !== 'sim') {
 // ---------------------------------------------------------------- the train seen from outside (V): camera.js
 if (part !== 'sim') {
   const { CameraRig } = await import('../src/camera.js');
+  const { pointAt } = await import('../src/train.js');
   // trains of its own, fresh: the rides above leave theirs where they stopped
   let game, tr;
   const fresh = () => { game = makeGame(); tr = game.train = new Train(game); };
@@ -476,23 +477,98 @@ if (part !== 'sim') {
     const out = [inside()];
     press('KeyV'); out.push(cam.mode === 'train' && g.camera.position.distanceTo(g.player.pos) > 8);
     press('KeyV'); out.push(inside() && Math.abs(cam.yaw - 1) < 0.05 && Math.abs(cam.pitch + 0.1) < 1e-6);
-    press('KeyV'); I.moveY = 1; step(r, 1 / 60); I.moveY = 0; out.push(inside());
-    press('KeyV'); press('KeyE'); out.push(!cam.trainView);
-    if (g.player.sitting) { g.player.getUp(); step(r, 1 / 60); }
+    press('KeyV'); I.moveY = 1; for (let n = 0; n < 30; n++) step(r, 1 / 60); I.moveY = 0; out.push(inside());
     press('KeyV'); g.player.teleport(120, 60); step(r, 0.5); step(r, 0.05); out.push(!cam.trainView && cam.mode === 'foot');
     press('KeyV'); out.push(!cam.trainView);
-    check(out.every(Boolean), 'train view: V on and off with the look kept, ended by walking, E and leaving, and only aboard', out.map(Number).join(''));
+    check(out.every(Boolean), 'train view: V on and off with the look kept, ended by walking and leaving, and only aboard', out.map(Number).join(''));
     r.done();
   }
+
+  // it stays on: each way it used to drop out by itself
+  {
+    const fresh_ = () => { const r = rig(col), t = seat(r, li0, tr.lines[li0].stops[3].head); return { r, t, g: r.g, cam: r.cam, I: r.g.input }; };
+    const run = (r, secs, hz = 60) => { let on = true; for (let n = 0; n < secs * hz; n++) { step(r, 1 / hz); on &&= r.cam.trainView; } return on; };
+    const view = (s) => { s.I.hits.add('KeyV'); step(s.r, 1 / 60); };
+    let s = fresh_(); view(s);
+    s.I.moveY = 1; let on = run(s.r, 0.18); s.I.moveY = 0; on &&= run(s.r, 0.3);
+    s.I.held.add('Space'); on &&= run(s.r, 0.15); s.I.held.delete('Space');
+    check(on, 'train view stays on through a brief touch of a walking key');
+    s.I.moveX = 0.3; check(run(s.r, 2), 'train view stays on with a stick leaning a little'); s.I.moveX = 0;
+    s.I.hits.add('KeyE'); s.I.hits.add('KeyF'); step(s.r, 1 / 60); s.g.player.getUp(); s.I.hits.add('KeyF'); check(run(s.r, 1), 'train view stays on when E or F is pressed');
+    for (let n = 0; n < 5; n++) { step(s.r, 0.2); run(s.r, 0.1); }
+    check(s.cam.trainView, 'train view stays on through frame hitches of 200 ms');
+    s.g.player.hitBy(8, 0); check(s.g.player.state !== 'knocked' && run(s.r, 1), 'a car on the line does not knock a rider, or end the train view');
+    s.r.done();
+
+    s = fresh_(); s.I.moveY = 1; step(s.r, 1 / 60); view(s); on = run(s.r, 1); s.I.moveY = 0;
+    check(on, 'train view stays on with W held from before V');
+    s.r.done();
+
+    s = fresh_();
+    { const P = s.g.player, c = s.t.cars[1]; tr.local(c, 0, 0, FLOOR, v); P.sit({ car: c, u: 0, v: 0, turn: 0, yaw: 0, pos: v.clone() }); step(s.r, 0.05); }
+    view(s); s.I.moveY = 1; s.I.held.add('Space'); on = run(s.r, 2); s.I.moveY = 0; s.I.held.delete('Space');
+    check(on && !!s.g.player.sitting, 'train view stays on when walking keys are held in a seat, and they do nothing');
+    s.r.done();
+
+    // between two cars, out to the side of the doorway's middle
+    s = fresh_(); view(s);
+    { const P = s.g.player, c = s.t.cars[1], was = tr._find; tr.local(c, 0.45, -HALF_L - 0.4, FLOOR, v); P.teleport(v.x, v.z, v.y); P.riding = true; P.state = 'ground';
+      tr._find = () => null; on = run(s.r, 1); tr._find = was; }
+    check(on && !!tr.riding, 'the gangway counts as aboard: train view stays on');
+    // out of every car for a few frames, as at a door
+    { const was = tr._passenger; tr._passenger = function () { this.riding = null; }; on = run(s.r, 0.3); tr._passenger = was; on &&= run(s.r, 0.5); }
+    check(on, 'train view stays on through a moment out of the car');
+    s.r.done();
+
+    // the end of the line: standing and sitting
+    for (const sitting of [false, true]) {
+      s = fresh_();
+      const L = tr.lines[li0], t = seat(s.r, li0, L.stops[L.stops.length - 1].head), P = s.g.player, said = [];
+      s.g.hud = { toast: (x) => said.push(String(Array.isArray(x) ? x[0] : x)), hint() {}, trains() {} };
+      tr.game.hud = s.g.hud;
+      if (sitting) { const c = t.cars[1]; tr.local(c, 0.9, 1, FLOOR, v); P.sit({ car: c, u: 0.9, v: 1, turn: 0, yaw: 0, pos: v.clone() }); }
+      view(s);
+      t.next = L.stops.length - 1; t.atStop = L.stops[t.next]; t.v = 0; t.dwell = 19.5;
+      const turns = t.turns; on = true;
+      for (let n = 0; n < 600 && t.turns === turns; n++) on &&= run(s.r, 0.1);
+      on &&= run(s.r, 2);
+      check(t.turns > turns && on && !!tr.riding && said.some((x) => x.startsWith('End of the line')), `train view stays on when the train turns back, ${sitting ? 'sitting' : 'standing'}, and says so`, `${t.turns - turns} turns, on ${on}`);
+      s.r.done(); delete tr.game.hud;
+    }
+
+    // every tunnel mouth: it may come inside, and draws out again by itself
+    {
+      let li = -1, from = 0;
+      for (let i = 0; i < tr.lines.length && li < 0; i++) for (let d = 400; d < tr.lines[i].len - 400; d += 10) {
+        if (pointAt(tr.lines[i], d, v).y < -2 && pointAt(tr.lines[i], d - 250, v).y > 2) { li = i; from = d - 250; break; }
+      }
+      for (const [start, way] of [[from, 'into'], [-1, 'out of']]) {
+        let a_ = start;
+        if (a_ < 0) for (let d = from + 250; d < tr.lines[li].len - 10; d += 10) if (pointAt(tr.lines[li], d, v).y > 0) { a_ = d - 150; break; }
+        const r = rig(null), t = seat(r, li, a_), { cam, g } = r;
+        g.input.hits.add('KeyV'); step(r, 1 / 60);
+        let on = true, back = 0, worst = 0, last = cam.mode, flips = 0;
+        for (let n = 0; n < 60 * 60; n++) {
+          step(r, 1 / 60); on &&= cam.trainView;
+          if (cam.mode !== last) { flips++; if (cam.mode === 'train') { back++; if (!cam.tunnelView) worst = Math.max(worst, g.camera.position.distanceTo(cam.carAt)); } last = cam.mode; }
+        }
+        check(on && flips <= 2 && worst < 10, `train view ${way} a tunnel stays on, and returns softly`, `${tr.lines[li]?.name} at ${a_.toFixed(0)}: ${flips} changes, ${back} returns, ${worst.toFixed(1)} m at the first frame back`);
+        r.done();
+      }
+    }
+  }
+
+  fresh();   // the trains those left about are cleared away
 
   // no jitter: the camera stands the same against the car from one frame to the next, curves and all
   for (const hz of [60, 144]) {
     const r = rig(col), t = seat(r, li0, tr.lines[li0].stops.find((x) => x.name === 'Armitage')?.head ?? tr.lines[li0].stops[5].head), { g, cam } = r;
     g.input.hits.add('KeyV'); step(r, 1 / hz);
-    let last = null, jump = 0, moved = 0, frames = 0;
+    let last = null, jump = 0, moved = 0, frames = 0, quiet = 0;
     for (let n = 0; n < 90 * hz; n++) {
       step(r, 1 / hz);
-      if (cam.mode !== 'train' || n < 2 * hz) { last = null; continue; }
+      quiet = cam.mode === 'train' && !cam.tunnelView ? quiet + 1 : 0; // not while it draws out again after a dip below ground
+      if (quiet < 2 * hz) { last = null; continue; }
       const d = g.camera.position.distanceTo(cam.carAt);
       if (last !== null) { jump = Math.max(jump, Math.abs(d - last)); frames++; }
       last = d; moved = Math.max(moved, t.v);
