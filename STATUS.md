@@ -13,6 +13,7 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Bus stops: one bench, in the shelter, on the ground, to sit on; bus stop signs with routes (LIFE).
 - Kimball: three tracks, island and side platform, station house, yard; then the other terminals and yards (MAP).
 - Buildings that look incomplete: search by script, fix by kind (WORLD).
+- Highway signs beside the exit signs: route shields, overhead guide signs, on-ramp signs, mile markers, speed limits (WORLD, after the buildings).
 - Train announcements by the browser's own voice; the CTA's recordings are not used, no licence found (LIFE).
 
 ## Only what is in sight is drawn (released 2026-12-25)
