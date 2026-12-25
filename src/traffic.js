@@ -495,6 +495,7 @@ export class Traffic {
       const full = (this.load.get(o) ?? 0) / Math.max(8, e.len);
       let w = (dot > 0.8 ? 5 : 1) * TURN[e.cls] / (1 + 12 * full * full); // and away from roads already full
       if (this._blocked(o, 0) && (this.lanes(o) === 1 || this._blocked(o, 1))) w *= 0.02; // and ones stood across
+      if (this.deg[this.endNode(o)] === 1) w *= 0.02; // nor much down a dead end, where turning round holds up the street
       total += w;
       if (this.rand() * total < w) pick = o;
     }

@@ -344,7 +344,7 @@ async function traffic() {
     check(game.player.hits === 0 && Math.hypot(c.x - q.x, c.z - q.z) < 15 && c.v < 1, 'cars brake for the player', `car at ${Math.hypot(c.x - q.x, c.z - q.z).toFixed(1)} m, speed ${c.v.toFixed(1)}`);
   }
   const near = tr.cars.find(c => c.active && c.type === 0);
-  const got = tr.takeNearest({ x: near.x, y: 0, z: near.z }, 4);
+  const got = tr.takeNearest({ x: near.x, y: near.y, z: near.z }, 4); // from its own level: it may be on a deck
   check(got && Number.isFinite(got.yaw), 'takeNearest');
 }
 
@@ -442,10 +442,11 @@ function clipSample(game, poles, n) {
     let wall = false, kerb = false;
     for (const [a, b] of AROUND) {
       const along = a * (c.half - 0.25), side = b * (halfWide(c) - 0.08), x = c.x + c.hx * along - c.hz * side, z = c.z + c.hz * along + c.hx * side;
-      probe.set(x, 0, z);
-      if (!wall && col.push(probe, 0.05, 0.6, 1.4)) wall = true;
-      const y = col.floor(x, z, 0.6);
-      if (y > 0.08 && y < 0.3) kerb = true;
+      const at = c.y + (c.slope || 0) * along; // the road under this corner: cars on ramps and decks are judged there
+      probe.set(x, at, z);
+      if (!wall && col.push(probe, 0.05, at + 0.6, at + 1.4)) wall = true;
+      const step = col.floor(x, z, at + 0.6) - at;
+      if (step > 0.08 && step < 0.3) kerb = true;
     }
     if (wall) n[kind + 'Wall']++;
     if (kerb) n[kind + 'Kerb']++;
