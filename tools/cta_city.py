@@ -304,6 +304,15 @@ def post_colour(st):
 
 NORTH_SIDE = (-14600, -3400)   # z of Howard and of a little south of Fullerton
 
+# station houses the map draws as a hut or not at all, at their real size: offset from the station point (east, south),
+# length along the track, width across it, height, the side its doors are on (-1 north, 1 south), a style of its own
+# in stations.js. Under the deck they stay below it.
+PLAN = {"Belmont/Red": [(0, 2, 20, 22, 5.8, -1, None)],       # the 2009 house under all four tracks, south of the avenue
+        "Fullerton/Red": [(0, 0, 20, 22, 5.8, -1, None)],
+        "Garfield/Green": [(-9, 92, 12, 14, 5.8, -1, "Garfield/1892")]}   # the old house across the boulevard from the modern one
+# glass headhouses over subway entrances: width (east), depth, height
+PAVILION = {"Logan Square": (10, 7, 4.2), "O'Hare": (16, 10, 4.5)}
+
 def build(D, segs, L, out_js, ways=()):
     """ways: every road strip of the map as (line, half width), alleys included."""
     """segs: all road and rail segments (rows), L: cta.build's result. Returns what region.build needs on top of L; writes out_js."""
@@ -461,25 +470,33 @@ def build(D, segs, L, out_js, ways=()):
             for q in unholed(p):
                 if q.area > 0.02: boxes.append((round(lo, 1), round(hi, 1), col, st, q))
 
-    def put_house(st, g, top, nm, base=0):
+    def put_house(st, g, top, nm, base=0, style=None):
         """Walls go into the city (plain: no shop fronts); doors, glass, roof edge and sign are drawn by stations.js."""
-        col = HOUSE.get(st["name"], [0x8E4636, 0x96503A, 0x7C8288, 0xB8B4AC][sum(map(ord, st["name"])) % 4])
+        col = 0x8A4434 if style else HOUSE.get(st["name"], [0x8E4636, 0x96503A, 0x7C8288, 0xB8B4AC][sum(map(ord, st["name"])) % 4])
         box_(base, top, col, g)
         ring = shapely.geometry.polygon.orient(g, 1).exterior.coords[:-1]
-        st["houses"].append(dict(kind="poly", ring=[round(v, 1) for p in ring for v in p], y1=round(top, 1), c=col, **({"y0": base} if base else {})))
+        st["houses"].append(dict(kind="poly", ring=[round(v, 1) for p in ring for v in p], y1=round(top, 1), c=col, **({"y0": base} if base else {}), **({"style": style} if style else {})))
         if not base: trim_lo.append(g); stair_g.append(g)
 
     # ---------- platforms ----------
     for i, st in enumerate(stations):
         if not st.get("gen"): continue
         if st["type"] == "subway":
-            cx, cz, g = spot(st["x"], st["z"], 6.0, 3.0, Polygon())
+            hall = PAVILION.get(st["name"]) if "Blue" in st["lines"] else None
+            cx, cz, g = spot(st["x"], st["z"], hall[0] + 1, hall[1] + 1, Polygon()) if hall else spot(st["x"], st["z"], 6.0, 3.0, Polygon())
             st["underground"] = True
+            if hall:   # open towards the head of the stairs (+x), glass on the other three sides
+                pw, pd, ph = hall
+                for x0, z0, x1, z1 in ((-pw / 2, -pd / 2, pw / 2, -pd / 2 + 0.15), (-pw / 2, pd / 2 - 0.15, pw / 2, pd / 2), (-pw / 2, -pd / 2, -pw / 2 + 0.15, pd / 2)):
+                    box_(0, ph, 0x8FB4C0, box(cx + x0, cz + z0, cx + x1, cz + z1))
+                box_(ph, ph + 0.35, 0xD8DCE0, box(cx - pw / 2 - 0.4, cz - pd / 2 - 0.4, cx + pw / 2 + 0.4, cz + pd / 2 + 0.4))
+                st["pavilion"] = dict(w=pw, d=pd, h=ph)
+                g = box(cx - pw / 2, cz - pd / 2, cx + pw / 2, cz + pd / 2)
             for x0, z0, x1, z1 in ((-2.5, -1.2, 2.5, -1.05), (-2.5, 1.05, 2.5, 1.2), (-2.5, -1.05, -2.35, 1.05)):
                 box_(0, 1.2, 0x2F4438, box(cx + x0, cz + z0, cx + x1, cz + z1))
             box_(0, 3.0, 0x2F4438, box(cx + 2.7, cz + 1.3, cx + 2.9, cz + 1.5))
             st["entrance"] = dict(x=round(cx, 1), z=round(cz, 1), yaw=round(math.pi / 2, 3))
-            st["stairs"] = [dict(x=round(cx + 3.2, 1), z=round(cz, 1))]
+            st["stairs"] = [dict(x=round(cx + (hall[0] / 2 + 0.6 if hall else 3.2), 1), z=round(cz, 1))]
             trim_lo.append(g); stair_g.append(g)
             continue
         F, y = st["floor"], st["y"]
@@ -758,6 +775,26 @@ def build(D, segs, L, out_js, ways=()):
             ways.append(Polygon([(fx + dx * a - dz * o, fz + dz * a + dx * o) for a, o in ((-0.3, -16), (2.3, -16), (2.3, 16), (-0.3, 16))]))
         climb = shapely.union_all([climb, *ways])
         if st["type"] == "embankment": gaps += ways   # underpasses through the bank
+        planned = []
+        for dx, dz, long_, wide, top, front, style in (p_ for l_ in st["lines"] for p_ in PLAN.get(f"{st['name']}/{l_}", [])):
+            if not st["platforms"]: break
+            ux, uz = st["platforms"][0]["dirx"], st["platforms"][0]["dirz"]
+            cx, cz = st["x"] + dx, st["z"] + dz
+            f = front if uz > 0 else -front   # the front edge is a touch the longest, so the doors and name go on it
+            g = Polygon([(cx + ux * a - uz * b, cz + uz * a + ux * b) for a, b in [(e * long_ / 2, k * (wide / 2 + (0.3 if e == f else 0))) for e, k in ((-1, -1), (1, -1), (1, 1), (-1, 1))]])
+            g = g.difference(climb)
+            streets = [roads_[j][0].buffer(roads_[j][1] + 0.6, cap_style=2) for j in road_tree.query(g.buffer(9), predicate="intersects")]
+            stand = [geo[near[j]] for j in houses_tree.query(g, predicate="intersects")   # neighbours that stay
+                     if decided.get(info[j]["id"]) != "drop" and info[j]["class"] not in ("shelter", "roof", "train_station", "transportation")]
+            g = g.difference(shapely.union_all([*streets, *[h_.buffer(0.3) for h_ in stand]])) if streets or stand else g
+            env = envelope(g, 0, top)
+            if env is not None: g = g.difference(env)
+            for part in polys(shapely.make_valid(g.simplify(0.3))):
+                for q in unholed(part):
+                    if q.area < 30 or q.buffer(-2.0).is_empty: continue
+                    put_house(st, q, top, "", style=style)
+                    planned.append(q)
+        planned_zone = shapely.union_all(planned).buffer(1)
         if here:
             plats = shapely.union_all([q["poly"] for q in here] + [l for q in here for l in q.get("lips", [])])
             zone = shapely.union_all([plats] + [low[j].buffer(2.5) for j in all_tracks.query(Point(st["x"], st["z"]).buffer(150))])
@@ -775,6 +812,7 @@ def build(D, segs, L, out_js, ways=()):
                     if ours: what = "drop" if g.area < 40 else "house"
                 elif cls is None and sub is None and g.area < 60 and g.intersects(steps_only): what = "drop"   # a hut on the stairs
                 elif (cls is None and sub is None and onplat >= 0.3 and g.area < 800) or (onplat >= 0.5 and g.area < 60): what = "drop"
+                if what == "house" and planned and g.intersects(planned_zone): what = "drop"   # drawn above, at its real size
                 if not what: continue
                 decided[r["id"]] = what
                 listing.append((st["name"], "/".join(st["lines"]), what, cls or "unclassed", nm, round(g.area), round(over, 2)))
@@ -811,7 +849,7 @@ def build(D, segs, L, out_js, ways=()):
                         put_house(st, q, top, nm)
                         real_houses += 1
         # a station house on the pavement beside the line, where the map has none
-        if st["platforms"] and not real_houses:
+        if st["platforms"] and not real_houses and not planned:
             avoid = shapely.union_all([others.buffer(1), climb] + [low[j] for j in all_tracks.query(Point(st["x"], st["z"]).buffer(150))]).buffer(3.5)
             cx, cz, g = spot(st["x"], st["z"], 9, 6, avoid)
             if math.dist((cx, cz), (st["x"], st["z"])) < 60:

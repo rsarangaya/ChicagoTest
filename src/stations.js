@@ -667,6 +667,7 @@ function entrance(m, s) {
     for (const y of [1.2, 1.45]) m.beam([x - 2.5, y, z + k * 1.22], [x + 2.5, y, z + k * 1.22], 0.045, 0xc22a30, 0.045, 6);
     for (let a = -2.5; a <= 2.51; a += 1.25) m.beam([x + a, 0, z + k * 1.22], [x + a, 1.45, z + k * 1.22], 0.05, 0xc22a30, 0.05, 6, false);
   }
+  if (s.pavilion) return pavilion(m, s, line);
   if (s.name === 'O\'Hare') {
     for (let i = 0; i < 12; i++) for (let j = 0; j < 6; j++) {
       const a = x - 2.4 + i * 0.4, y = 1.2 + j * 0.4;
@@ -681,6 +682,22 @@ function entrance(m, s) {
       m.both([x - 2.45, y, b], [x - 2.45, y, b + 0.27], [x - 2.45, y + 0.36, b + 0.27], [x - 2.45, y + 0.36, b], (j + k) % 2 ? 0xbcd6dc : 0x9cc0ca);
     }
   }
+}
+
+// a glass headhouse: posts and rails over the glazed walls of city.json (glass blocks at O'Hare), a lit roof edge
+function pavilion(m, s, line) {
+  const { x, z } = s.entrance, { w, d, h } = s.pavilion, W = w / 2 + 0.02, D = d / 2 + 0.02, frame = 0xeef0f2;
+  const blocks = s.name === 'O\'Hare';
+  const wall = (x0, z0, x1, z1) => {
+    const l = Math.hypot(x1 - x0, z1 - z0), n = Math.round(l / 1.6), ux = (x1 - x0) / l, uz = (z1 - z0) / l;
+    for (let i = 0; i <= n; i++) m.beam([x0 + ux * l * i / n, 0, z0 + uz * l * i / n], [x0 + ux * l * i / n, h, z0 + uz * l * i / n], 0.06, frame, 0.06, 4, false);
+    for (const y of blocks ? [0.2, 1.2, 2.2, 3.2] : [0.25, 2.6]) m.beam([x0, y, z0], [x1, y, z1], 0.05, frame, 0.05, 4, false);
+  };
+  for (const e of [-1, 1]) { wall(x - W, z + e * D, x + W, z + e * D); }
+  wall(x - W, z - D, x - W, z + D);
+  for (const e of [-1, 1]) m.beam([x + W, 0, z + e * D], [x + W, h, z + e * D], 0.14, frame, 0.14, 8, false);
+  for (const e of [-1, 1]) m.both([x - W - 0.4, h - 0.02, z + e * (D + 0.42)], [x + W + 0.4, h - 0.02, z + e * (D + 0.42)], [x + W + 0.4, h + 0.3, z + e * (D + 0.42)], [x - W - 0.4, h + 0.3, z + e * (D + 0.42)], line);
+  m.both([x + W + 0.42, h - 0.02, z - D - 0.4], [x + W + 0.42, h - 0.02, z + D + 0.4], [x + W + 0.42, h + 0.3, z + D + 0.4], [x + W + 0.42, h + 0.3, z - D - 0.4], line);
 }
 
 // IIT's stainless tube around the Green Line beside the campus center (not a station, but it belongs to the line)
@@ -720,11 +737,11 @@ const HOUSES = {
   '95th/Dan Ryan': { frame: 0xdfe2e4, glass: 0x6f9aae, fascia: 0xc22a30, over: 1.5, full: true, lattice: true },
   'Howard': { frame: 0xeceef0, glass: 0x7da0ae, fascia: 0xeceef0, over: 1.3, full: true },
   'Midway': { frame: 0x3f7a66, glass: 0x89aab4, fascia: 0x3f7a66, over: 0.7, full: true },
-  'Wilson': { frame: 0xefe4c8, glass: 0x34464e, fascia: 0xe8d8b0, over: 0.3, arches: true },
+  'Wilson': { frame: 0xe8ecee, glass: 0x7fa4b4, fascia: 0xeef0f0, over: 0.8, full: true },   // the glass house of 2017
   'Conservatory-Central Park Drive': { frame: 0x4f9a94, glass: 0x31444c, fascia: 0x4f9a94, over: 0.45 },
   '35th-Bronzeville-IIT': { frame: 0xaab2b6, glass: 0x6c8c98, fascia: 0x5c4636, over: 0.4 },
   'Garfield': { frame: 0xe6e8e6, glass: 0x7b9aa6, fascia: 0xe6e8e6, over: 0.6, full: true },
-  'Belmont': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
+  'Belmont': { skin: 0x9a4a34, frame: 0x2e3a40, glass: 0x7fa4b4, fascia: 0xd0d4d8, over: 0.5, full: true },
   'Cermak-McCormick Place': { skin: 0xc2c8cc, frame: 0xeef0f2, glass: 0x7fa4b4, fascia: 0xd8dde0, over: 0.9, full: true },
   'Morgan': { skin: 0x7a848a, frame: 0xd8dde0, glass: 0x8fbcc0, fascia: 0xd8dde0, over: 0.6, full: true },
   'Kimball': { skin: 0xbab2a2, frame: 0x8a9092, glass: 0x5c7884, fascia: 0xd8d4c8, over: 1.4, full: true },
@@ -733,11 +750,12 @@ const HOUSES = {
   'Western/Blue': { skin: 0xe6e2d4, frame: 0x33463c, glass: 0x40585c, fascia: 0xd8d2c0, over: 0.3 },
   ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, { skin: 0xc0a67a, frame: 0xece4d0, glass: 0x40525a, fascia: 0xece4d0, over: 0.3 }])),
   ...Object.fromEntries(['Lawrence', 'Argyle', 'Berwyn', 'Bryn Mawr'].map((n) => [`${n}/Red`, { skin: 0xdcdcd6, frame: 0xf2f4f4, glass: 0x7da4b2, fascia: 0xf2f4f4, over: 0.9, full: true }])),
-  'Fullerton': { frame: 0x2e3a40, glass: 0x6c8c98, fascia: 0x8a3a28, over: 0.25, arches: true },
+  'Garfield/1892': { skin: 0x8a4434, frame: 0xd8cdb4, glass: 0x31444c, fascia: 0x6a4a34, over: 0.7, arches: true, bay: true },
+  'Fullerton': { skin: 0x8a3a2a, frame: 0x2e3a40, glass: 0x7fa4b4, fascia: 0xd0d4d8, over: 0.5, full: true },
 };
 function stationHouse(m, st, h, line) {
   const median = st.type === 'median';
-  const s = st.lines.map((l) => HOUSES[`${st.name}/${l}`]).find(Boolean) ?? HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
+  const s = HOUSES[h.style] ?? st.lines.map((l) => HOUSES[`${st.name}/${l}`]).find(Boolean) ?? HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
   const r = h.ring, n = r.length / 2, base = h.y0 || 0, top = h.y1 - base;
   let longest = 0, at = 0;
   for (let i = 0; i < n; i++) {
@@ -761,6 +779,10 @@ function stationHouse(m, st, h, line) {
       m.beam(P(a + 1.4, 0.05, top - 0.04), P(a, o - 0.05, top - 0.04), 0.05, 0x9aa0a4, 0.05, 3, false);
     }
     if (s.skin !== undefined) panel(0, l, 0.015, 0, top, s.skin);   // the wall's own material over the plain city.json wall
+    if (s.bay && i === at) for (let k = 0; k < 6; k++) {   // the half cone of roof over the bay at the front
+      const q = (j) => P(l / 2 - Math.cos(j / 6 * Math.PI) * 2.6, Math.sin(j / 6 * Math.PI) * 1.7, 3.15);
+      m.both(q(k), q(k + 1), P(l / 2, 0.02, 4.5), P(l / 2, 0.02, 4.5), 0x55463c);
+    }
     if (l < 2.2) continue;
     if (base) panel(0, l, 0.02, -0.35, 0.05, s.fascia);
     const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at && !base ? bays >> 1 : -1;
