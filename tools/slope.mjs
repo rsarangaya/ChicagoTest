@@ -17,7 +17,8 @@ const GRADE = 0.08; // rise per metre of the ease
 const APART = 2; // m: roads differing by more than this are on two levels, and stay so
 const MOST = 1.5; // m: no road is lifted further than this, so that no chain of overlaps lifts a whole interchange
 const DECK_UNDER = 1.0; // m: the L's deck reaches this far under its rails (src/city.worker.js)
-const HEAD = 4.0; // m: no road under the L is lifted closer to its deck than this
+const HEAD = 4.3; // m: the room every road under the L is to have to its deck
+const APART_UP = 3.5; // m: a road this far above another in plan is a bridge over it, and is not let down
 const STEP = 2, CELL = 32;
 
 const regions = [], edges = [], nodes = new Map();
@@ -89,6 +90,7 @@ for (const t of stations) {
 // Ceilings under the L: a road that runs below a raised track is not lifted into its deck, and the roads that lead to it
 // or lie over it keep low enough to come down to it at GRADE. A ceiling is never under the height the road came with.
 const first = Float32Array.from(stations, (t) => t.h), cap = new Float32Array(stations.length).fill(Infinity);
+const under = new Map(); // station under a raised track: the height of its rails
 for (const L of LINES) {
   for (let i = 0; i + 3 < L.pts.length; i += 2) {
     const [ax, az, bx, bz] = L.pts.slice(i, i + 4), dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz), k = i / 2;
@@ -99,6 +101,7 @@ for (const L of LINES) {
       for (const a of [-CELL, 0, CELL]) for (const b of [-CELL, 0, CELL]) for (const t of grid.get(cell(x + a, z + b)) ?? []) {
         if (first[t.id] >= y - DECK_UNDER || Math.hypot(t.x - x, t.z - z) > 2 + t.e.w / 2) continue;
         cap[t.id] = Math.min(cap[t.id], Math.max(first[t.id], y - DECK_UNDER - HEAD));
+        under.set(t, Math.min(y, under.get(t) ?? Infinity));
       }
     }
   }
@@ -153,6 +156,44 @@ for (let pass = 0; pass < 2; pass++) {
   }
 }
 
+// Down under the L: a road that ends up closer to the deck than HEAD is let down, and eased into at GRADE. A bridge
+// over another road is not: it keeps its height, and what leads up to it comes down no faster than GRADE.
+const want = new Float32Array(stations.length).fill(Infinity), floor = new Float32Array(stations.length);
+for (const [t, y] of under) want[t.id] = Math.min(want[t.id], Math.max(0, y - DECK_UNDER - HEAD));
+function spread(values, sign, start) {
+  const queue = [...start];
+  for (let i = 0; i < queue.length; i++) {
+    const t = queue[i];
+    for (const [o, d, over] of t.next) {
+      if (over && Math.abs(t.h - o.h) >= APART) continue;
+      const v = values[t.id] + sign * d * GRADE;
+      if (sign > 0 ? v < values[o.id] - 0.01 && v < o.h : v > values[o.id] + 0.01 && v > 0) { values[o.id] = v; queue.push(o); }
+    }
+  }
+}
+spread(want, 1, stations.filter((t) => want[t.id] < t.h - 0.02));
+const low = stations.filter((t) => want[t.id] < t.h - 0.02);
+if (low.length) {
+  const bridges = [];
+  for (const t of stations) {
+    if (t.h < APART_UP) continue;
+    let over = false;
+    for (const a of [-CELL, 0, CELL]) for (const b of [-CELL, 0, CELL]) for (const o of grid.get(cell(t.x + a, t.z + b)) ?? []) {
+      if (o.e !== t.e && t.h - o.h >= APART_UP && Math.hypot(o.x - t.x, o.z - t.z) < (o.e.w + t.e.w) / 2 - 1) over = true;
+    }
+    if (over) { floor[t.id] = t.h; bridges.push(t); }
+  }
+  spread(floor, -1, bridges);
+}
+const forced = [];
+let let_down = 0;
+for (const t of low) {
+  const h = Math.max(floor[t.id], want[t.id]);
+  if (floor[t.id] > want[t.id] + 0.05 && under.has(t)) forced.push(t);
+  if (h < t.h - 0.02) { t.h = h; let_down++; }
+}
+console.log(`${let_down} stations let down under the L; held up by a bridge: ${[...new Set(forced.map((t) => `${Math.round(t.x / 20) * 20},${Math.round(t.z / 20) * 20}`))].join(' ') || 'none'}`);
+
 // back into the files: the old section is rebuilt from what was read, to find where it starts
 const words = (list) => {
   const out = [0];
@@ -175,7 +216,7 @@ for (const r of regions) {
   if (head < 0 || !raw.subarray(head).equals(Buffer.from(old.buffer))) throw new Error(`${r.file}: heights are not where they should be`);
   let touched = false;
   for (const e of r.list) {
-    if (!e.st || e.st.every((t) => t.h - first[t.id] < 0.05)) continue;
+    if (!e.st || e.st.every((t) => Math.abs(t.h - first[t.id]) < 0.05)) continue;
     changed++;
     touched = true;
     most = Math.max(most, ...e.st.map((t) => t.h - first[t.id]));
