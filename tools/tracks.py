@@ -11,6 +11,17 @@ def tracks(segs):
     CTA tracks are left out: the game draws those from the lines its trains run on."""
     ground = [p for s in segs if s["subtype"] == "rail" and s["class"] == "standard_gauge" for _a, _b, _lv, p in pieces(s)]
     joined = lines(shapely.line_merge(shapely.MultiLineString(ground)))
+    # short lengths left between the carriageways of an expressway that cuts a track are dropped
+    wide = [p for s in segs if s["subtype"] == "road" and s["class"] in ("motorway", "trunk") for _a, _b, lv, p in pieces(s) if lv == 0]
+    cut = shapely.union_all(shapely.buffer(wide, 6.5, cap_style="flat"))
+    shapely.prepare(cut)
+    kept = []
+    for line in joined:
+        if not cut.intersects(line): kept.append(line); continue
+        ends = shapely.points([line.coords[0], line.coords[-1]])
+        for p in lines(line.difference(cut)):
+            if p.length >= 15 or shapely.distance(p, ends).min() < 0.1: kept.append(p)
+    joined = kept
     cells = collections.defaultdict(list)
     for line in joined:
         x0, z0, x1, z1 = (int(v // TILE) for v in line.bounds)
