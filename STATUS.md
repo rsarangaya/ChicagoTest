@@ -7,12 +7,12 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 ## In progress: road levels and driving (on the development branch, NOT ready for release)
 Done: heights for 4,800 road stretches (`tools/levels.py`, written into the region files), decks, ramps, parapets and piers (`src/decks.js`), traffic, driving, camera, street names and missions on levels, station details.
-Coding agents stopped on a weekly usage limit until 2026-12-30 17:00 UTC. First whole-city test with real decks, 2026-12-25:
+First whole-city test with real decks, 2026-12-25:
 - test_save, test_move, test_collision pass. test_cta: only its frame time fails (p99.9 4.35 ms, 2.3 before; repeat on a quiet machine, then look for the cause).
 - test_life, 4 failures: cars over kerbs in 330 of 9,526 looks (limit 4 in 1,000), traffic at the start slower (6.3 -> 4.8 m/s), `takeNearest` in one of 20 seeded runs, frame time p99.9 3.5 ms (limit 3).
   First guess for the kerbs, not checked: the test compares cars on a deck with the pavement below it.
 - `tools/audit_shops.mjs` crashes: `inRoad is not defined`, line 85.
-- 84 of 2,460 clearances not fully met (71 not separated, 13 low; list from `levels.py --report`); 9 road stretches steeper than 9 %.
+- 87 of 2,460 clearances not fully met (71 not separated, 16 low; list from `levels.py --report`); 9 road stretches steeper than 9 %.
 To do: these, look at every unmet crossing, exit signs (`tools/exits.json`; labels known for 1,184 of 1,286 ramps), heights in `far.json`, speed comparison with the live game, then the driving upgrade (PLAN.md).
 `levels.py` needs region files without heights: take them from commit 450dc31.
 
