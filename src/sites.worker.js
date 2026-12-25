@@ -1,0 +1,25 @@
+// Builds one landmark of src/sites.js off the main thread: the message is its name, the answer what build() returns.
+import { lettering } from './signpaint.js';
+
+const MODULES = { 'Wrigley Field': () => import('./wrigley.js') };
+
+// the buffers of everything typed in the answer, handed over rather than copied
+const buffers = (o, list = []) => {
+  for (const k in o) {
+    const v = o[k];
+    if (ArrayBuffer.isView(v)) list.push(v.buffer);
+    else if (v && typeof v === 'object') buffers(v, list);
+  }
+  return list;
+};
+
+async function answer(name) {
+  const job = (await MODULES[name]()).build();
+  let step = job.next();
+  while (!step.done) step = job.next();
+  const made = step.value;
+  if (made.signs.length) made.text = lettering(made.signs, ...made.origin);
+  self.postMessage(made, made.text ? [...buffers(made), made.text.image] : buffers(made));
+}
+// wrigley.js takes its builders from city.worker.js, which sets its own handler on import: ours goes over it
+import('./wrigley.js').then(() => { self.onmessage = (e) => answer(e.data); self.postMessage('ready'); });

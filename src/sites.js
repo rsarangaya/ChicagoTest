@@ -1,0 +1,32 @@
+// Landmarks built by hand in place of what the map data extrudes. Each site: where it is, the ground it takes over
+// (map buildings and trees inside `clear` are left out of the tiles, see regions.js). The module that builds it is
+// named in src/sites.worker.js and exports build(): a generator that returns
+//   { origin: [x, z], far, near, col, signs }
+// far and near are mesh arrays for the city material (Mesh.arrays), col is what ColBuilder.build makes, signs are
+// flat panels with lettering ({ c: [x, y, z], n: [nx, nz], w, h, kind, lines }). src/sitesview.js shows them.
+// No imports here: the worker reads this too.
+export const SITES = [
+  {
+    name: 'Wrigley Field', x: -2450, z: -6570,
+    // x, z pairs: the ballpark between Waveland, Sheffield, Addison and Gallagher Way
+    clear: [-2486, -6476, -2350, -6476, -2350, -6669, -2546, -6669, -2550, -6600, -2546, -6530, -2532, -6502, -2512, -6484],
+  },
+];
+
+const inside = (p, x, z) => {
+  let odd = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
+    if ((p[i + 1] > z) !== (p[j + 1] > z) && x < (p[j] - p[i]) * (z - p[i + 1]) / (p[j + 1] - p[i + 1]) + p[i]) odd = !odd;
+  }
+  return odd;
+};
+
+/** Is (x, z) on ground a site has taken over? */
+export const cleared = (x, z) => SITES.some((s) => inside(s.clear, x, z));
+
+/** Is the middle of this ring (flat x, z) on such ground? */
+export function clearedRing(ring) {
+  let x = 0, z = 0;
+  for (let i = 0; i < ring.length; i += 2) { x += ring[i]; z += ring[i + 1]; }
+  return cleared(x * 2 / ring.length, z * 2 / ring.length);
+}

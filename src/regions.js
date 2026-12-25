@@ -5,6 +5,7 @@ import {
 } from './city.worker.js';
 import { deckLamps, deckModel } from './decks.js';
 import { decodeShops, editBuildings } from './shopsite.js';
+import { cleared, clearedRing } from './sites.js';
 
 export const REGION = 2048, TILE = 512;
 const MARGIN = 128; // m of neighbouring roads a tile needs to lay out its intersections
@@ -225,6 +226,9 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     t.site = shops.site;
     t.hsigns = shops.hsigns;
   }
+  // what a hand-built landmark stands on is its own (src/sites.js)
+  t.buildings = t.buildings.filter((b) => !clearedRing(b.ring));
+  if (t.trees.some((v, i) => !(i & 1) && cleared(v, t.trees[i + 1]))) t.trees = t.trees.filter((v, i) => !cleared(t.trees[i & ~1], t.trees[i | 1]));
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const roads = prepareRoads(city, t); // only for full detail: a distant tile draws no markings, signals or signs
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
@@ -267,7 +271,10 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     for (const s of shops?.exits ?? []) if (!bare) exitBoards(list, col, standing, s);
     const at = [];
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
-    const { trees, lamps, cans: placed, benches } = placeProps(t, city, roads, at, bare ? null : spots);
+    const props = placeProps(t, city, roads, at, bare ? null : spots);
+    // nothing of the street's on a landmark's ground
+    const outside = (list, stride) => (list.some((v, i) => !(i % stride) && cleared(v, list[i + 1])) ? list.filter((v, i) => !cleared(list[i - i % stride], list[i - i % stride + 1])) : list);
+    const trees = outside(props.trees, 4), lamps = outside(props.lamps, 3), placed = outside(props.cans, 3), benches = outside(props.benches, 3);
     // under and beside raised roads the map's ground is all pavement: no can may stand in a lane there
     const D = deckModel(city), cans = !D ? placed : Float32Array.from(placed).filter((_, i) => !D.inLane(null, placed[i - i % 3], placed[i - i % 3 + 1], 1.1, (h) => h < 0.5));
     Object.assign(msg, { trees, lamps, cans, benches });

@@ -8,6 +8,7 @@ import { STATIONS, LINES } from './cta.js';
 import { ColBuilder } from './city.worker.js';
 import { ShopSigns } from './shops.js';
 import { FAR_MASK } from './materials.js';
+import { Sites } from './sitesview.js';
 import { heightAt } from './regions.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
@@ -343,6 +344,7 @@ export class City {
     this._seats = false;
     this.signs = new StreetSigns(scene);
     this._stations = stationSigns(scene);
+    this.sites = new Sites(game, materials, farShadow);
   }
 
   // ---------------------------------------------------------------- worker
@@ -823,6 +825,7 @@ export class City {
 
     const p = this.game.camera.position;
     this._showDetail(p, !work, now);
+    this.sites.update(focus, p);
     this.signs.update(p);
     this.roadSigns.update(p);
     this.shops.update(p);
