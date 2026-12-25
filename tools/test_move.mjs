@@ -149,6 +149,58 @@ compare('car turn + handbrake', 5, (t, g) => {
   check('a half pulled trigger gives less than a full one', a < b * 0.6 && a > 2, `${a.toFixed(1)} and ${b.toFixed(1)} m/s`);
 }
 
+/* ---- cruise control */
+{
+  const mph = 2.237;
+  // up a 5% ramp that starts 150 m ahead, or flat
+  const road = (grade) => { const g = world([]); const at = (z) => Math.max(0, -z - 150) * grade; g.col = { floor: (x, z, y) => (at(z) <= y ? at(z) : -Infinity), push: () => false, ray: (a, b, c, d, e, f, max) => max }; return g; };
+  const press = (g, key) => { g.input.press(key); run(g, 60, 0.1, null); g.input.release?.(key); };
+  const setup = (grade = 0, speed = 15, kind) => { const g = road(grade), v = car(g, kind); v.vel.set(0, 0, -speed); v.prev.copy(v.p); press(g, 'KeyC'); return { g, v }; };
+  const sp = (v) => v.vel.length() * mph;
+  for (const [name, grade, limit] of [['on the flat', 0, 1], ['up a 5% ramp', 0.05, 2]]) {
+    let worst = 0;
+    for (const kind of Object.keys(CAR_TYPES)) {
+      const { g, v } = setup(grade, 15, kind), want = v.cruise * mph;
+      run(g, 60, 20, () => { worst = Math.max(worst, Math.abs(sp(v) - want)); });
+      if (!v.cruise) worst = 99;
+    }
+    check(`cruise holds the speed ${name} without the gas`, worst <= limit, `worst ${worst.toFixed(2)} mph off`);
+  }
+  {
+    const { g, v } = setup();
+    const before = v.cruise;
+    run(g, 60, 1.5, () => { g.input.moveY = 1; });
+    g.input.moveY = 0;
+    run(g, 60, 0.1, null);
+    const held = v.cruise;
+    run(g, 60, 5, () => { g.input.moveX = 0.3; });
+    check('the gas raises the held speed, and steering keeps it', held > before + 5 && v.cruise === held && Math.abs(sp(v) - held * mph) < 3, `${(before * mph).toFixed(0)} to ${(held * mph).toFixed(0)} mph, then ${sp(v).toFixed(1)}`);
+  }
+  {
+    const off = (how) => { const { g, v } = setup(); const was = v.cruise > 0; how(g, v); run(g, 60, 0.2, null); return was && !v.cruise; };
+    const ways = {
+      'C again': (g) => press(g, 'KeyC'),
+      'S': (g) => run(g, 60, 0.1, () => { g.input.moveY = -1; }),
+      'Space': (g) => { g.input.held.add('Space'); run(g, 60, 0.1, null); g.input.held.delete('Space'); },
+      'a hard hit': (g, v) => g.vehicles._impact(v, 0, 1, 0, -2, 0.25),
+      'a sudden loss of speed': (g, v) => v.vel.multiplyScalar(0.5),
+      'R': (g) => press(g, 'KeyR'),
+      'leaving the car': (g) => press(g, 'KeyF'),
+      'a mission': (g) => { g.missions = { active: 1 }; },
+    };
+    const failed = Object.entries(ways).filter(([, how]) => !off(how)).map(([n]) => n);
+    check('cruise ends on C, S, Space, a hit, R, getting out and a mission', !failed.length, failed.join(', '));
+  }
+  {
+    const slow = setup(0, 3).v;
+    const g = road(0), v = g.vehicles.spawn('car', 0, 0, 0);
+    g.input.held.add('KeyC'); g.vehicles.enter(v); v.vel.set(0, 0, -15); run(g, 60, 0.3, null);
+    const { g: g2, v: v2 } = setup();
+    g2.vehicles.abandon(); g2.vehicles.enter(v2);
+    check('no cruise when slow, when C is held getting in, or in a car got back into', !slow.cruise && !v.cruise && !v2.cruise);
+  }
+}
+
 /* ---- crashes between cars: both give way by weight, and nobody is stuck */
 {
   const hit = (mine, other) => {

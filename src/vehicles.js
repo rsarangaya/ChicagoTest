@@ -48,6 +48,7 @@ const SURF_GRIP = [1, 1, 0.6, 0.48, 0.7], SURF_DRAG = [0, 0, 2.2, 3.8, 1.5];
 // the automatic box, as shares of the top speed where each gear ends and of the first gear's pull
 const GEAR_TOP = [0.18, 0.31, 0.45, 0.61, 0.78, 1], GEAR_PULL = [1, 0.84, 0.7, 0.58, 0.47, 0.39];
 const SHIFT = 0.18; // s with little pull while it changes
+const CRUISE_MIN = 5; // m/s: cruise control holds nothing slower
 const curve = (x) => 1 - 0.35 * (x - 0.6) * (x - 0.6); // pull across one gear
 const PEAK = 0.11; // slip angle at which a tyre gives its most, rad
 // share of that most at slip angle a: rises quickly, then falls only a little, so a slide can be caught
@@ -151,6 +152,7 @@ class Vehicle {
     this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
     this.gear = 0; this.shiftT = 0; this.rpm = 0.2; this.lamps = 0;
     this.surf = 1; this.hand = false; this.skid = 0;
+    this.cruise = 0; this.cruiseI = 0; this.cruiseVf = 0; this.cruiseJob = null; // the speed held, m/s; 0 is off
     this.heave = 0; this.heaveV = 0; // the body settling after a drop
     this.jolt = 0; this.hitSeq = 0; this.hitSpeed = 0; this.hitCool = 0; // knocks, for the camera and the sound
     this.grounded = true; this.awake = false; this.sink = 0;
@@ -267,7 +269,7 @@ export class Vehicles {
   abandon() {
     const v = this.current;
     if (!v) return;
-    v.occupied = false; v.throttle = 0; v.drift = false; v.steer = 0;
+    v.occupied = false; v.throttle = 0; v.drift = false; v.steer = 0; v.cruise = 0;
     this.current = null;
   }
 
@@ -333,7 +335,7 @@ export class Vehicles {
     if (!player || !v || this.current) return false;
     this.current = v;
     this.lastUsed = v;
-    v.occupied = true; v.awake = true; v.steer = 0;
+    v.occupied = true; v.awake = true; v.steer = 0; v.cruise = 0;
     v.p.copy(v.pos); v.prev.copy(v.pos); v.pyaw = v.prevYaw = v.yaw;
     v.driftK = v.driftDir = v.lastIn = v.flickT = v.gear = v.shiftT = 0;
     this._detailed(v, true);
@@ -438,6 +440,7 @@ export class Vehicles {
       if (input?.hit('KeyF')) this.exit();
       else if (input?.hit('KeyR')) this.reset(this.current);
       else if (input?.hit('KeyH') && this.current.type === 'car') g.audio?.honk?.(this.current.pos.x, this.current.pos.z);
+      else if (input?.hit('KeyC') && this.current.type === 'car' && !g.hud?.full) this._cruiseKey(this.current); // on the big map C centres it
       return;
     }
     if (player.mode !== 'foot') return;
@@ -456,6 +459,7 @@ export class Vehicles {
   }
 
   reset(v) {
+    this._cruiseOff(v);
     const col = this.game.col;
     if (v.type === 'car') {
       const s = this._roadSpot(v.p.x, v.p.z, v.p.y);
@@ -859,6 +863,7 @@ export class Vehicles {
     const vn = v.vel.x * nx + v.vel.z * nz;
     if (vn >= 0) return;
     this._knock(v, -vn);
+    if (vn < -4) this._cruiseOff(v);
     const j = -vn * (vn < -4 ? 1 + bounce : 1);
     // how square it was: a scrape keeps its speed, a hit head on loses far more
     const square = Math.min(1, -vn / (Math.hypot(v.vel.x, v.vel.z) + 1e-6));
@@ -882,6 +887,7 @@ export class Vehicles {
       b.vel.x -= nx * j * (1 - share); b.vel.z -= nz * j * (1 - share);
       b.yawRate = clamp(b.yawRate - rel * 0.05 * (share - 0.2), -2, 2);
       this._knock(v, -rel);
+      if (rel < -4) this._cruiseOff(v);
     }
     if (!b.awake) { b.awake = true; b.prev.copy(b.p); b.prevYaw = b.pyaw = b.yaw; this._detailed(b, true); }
   }
@@ -1010,6 +1016,13 @@ export class Vehicles {
     const hand = input ? input.down('Space') : false;
     v.hand = hand;
     v.throttle = throttle;
+    if (v.cruise) {
+      // S, the handbrake, a sudden loss of speed (something was hit), the water, a mission: all end it
+      const now = vel.x * -Math.sin(v.pyaw) + vel.z * -Math.cos(v.pyaw);
+      if (!input) v.cruise = 0;
+      else if (throttle < 0 || hand || v.sink > 0 || v.cruiseVf - now > 2.5 || (this.game.missions?.active ?? null) !== v.cruiseJob) this._cruiseOff(v);
+      v.cruiseVf = now;
+    }
     v.steer += (steerIn - v.steer) * damp(steerIn * v.steer < 0 || !steerIn ? 14 : Math.max(4, Math.min(12, 130 / (Math.hypot(vel.x, vel.z) + 1))), h);
     // a flick: hard over one way, then hard over the other at once
     v.flickT -= h;
@@ -1041,11 +1054,20 @@ export class Vehicles {
     if (v.braking) a = T.brake * throttle * (throttle > 0 ? 1.3 : 1);
     else if (throttle > 0) a = this._engine(v, vf, T) * throttle;
     else if (throttle < 0) a = vf > -12 ? 6 * throttle : 0;
+    let held = false;
+    if (v.cruise) {
+      if (throttle > 0) { v.cruise = Math.max(CRUISE_MIN, vf); v.cruiseI = 0; } // the gas sets the new speed
+      else {
+        held = true;
+        a = this._hold(v, h, vf, T, v.drift || Math.abs(beta) > 0.15);
+        v.throttle = clamp(a / 8, 0, 1); // the engine is heard working
+      }
+    }
     this._gears(v, vf, T, h);
     // off the asphalt: the tyres bite less, and the ground holds the car back
     const grip = SURF_GRIP[v.surf] ?? 1;
     if (v.braking) a *= grip;
-    let drag = !throttle ? (input ? 1.6 + vf * vf * 0.001 : 6) : 0;
+    let drag = !throttle && !held ? (input ? 1.6 + vf * vf * 0.001 : 6) : 0;
     if (hand) drag += 3.5;
     drag += (SURF_DRAG[v.surf] ?? 0) * Math.min(1, speed / 8); // a car can always pull away
 
@@ -1114,6 +1136,28 @@ export class Vehicles {
     v.ax += (clamp(along - ahead * drag, -18, 18) - v.ax) * damp(8, h);
     v.ay += (clamp(ax * rx + az * rz, -20, 20) - v.ay) * damp(8, h);
     this._lean(v, h, T);
+  }
+
+  _cruiseKey(v) {
+    if (v.cruise) { this._cruiseOff(v); return; }
+    const vf = v.vel.x * -Math.sin(v.pyaw) + v.vel.z * -Math.cos(v.pyaw);
+    if (vf < CRUISE_MIN) { this.game.hud?.toast?.('Cruise control needs 11 mph'); return; }
+    v.cruise = v.cruiseVf = vf; v.cruiseI = 0; v.cruiseJob = this.game.missions?.active ?? null;
+    this.game.audio?.tone?.(1250, 0.05, 0.07);
+  }
+
+  _cruiseOff(v) {
+    if (!v.cruise) return;
+    v.cruise = 0;
+    this.game.audio?.tone?.(850, 0.05, 0.07);
+  }
+
+  // the gas that holds the speed, m/s2; the air and rolling resistance are part of the engine's figure
+  _hold(v, h, vf, T, sliding) {
+    const err = v.cruise - vf, max = Math.max(0, this._engine(v, vf, T));
+    if (sliding) return Math.min(0, err * 2); // a slide gets no extra push
+    v.cruiseI = clamp(v.cruiseI + err * h * 2.5, -3, 3);
+    return clamp(err * 3 + v.cruiseI, -4, max);
   }
 
   // pull of the gear it is in, less the air and rolling resistance that set the top speed

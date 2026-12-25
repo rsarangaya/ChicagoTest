@@ -487,7 +487,7 @@ export class Hud {
     this._set(this.el.speed, 'hidden', foot || !v);
     if (!foot && v) {
       this._set(this.el.speedN, 'text', String(Math.round(Math.hypot(v.vel.x, v.vel.z) * 2.237)));
-      this._set(this.el.alt, 'text', P.mode === 'heli' ? `altitude ${Math.round(v.pos.y * 3.281 / 10) * 10} ft` : '');
+      this._set(this.el.alt, 'text', P.mode === 'heli' ? `altitude ${Math.round(v.pos.y * 3.281 / 10) * 10} ft` : v.cruise ? `CRUISE ${Math.round(v.cruise * 2.237)}` : '');
     }
     if (game.input?.hit('KeyM')) { this._open(!this.full); this.acc = 1; }
     if (this.full && game.input?.hit('KeyC')) { const v = this.view; v.x = P.pos.x; v.z = P.pos.z; v.dirty = true; }
