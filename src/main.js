@@ -245,7 +245,7 @@ async function main() {
     if (++windows > 4 && !view && !game.paused && !document.hidden) {
       // where the geometry is what limits, fewer pixels only blur: a step down that gains under 8 % is taken back
       if (before) {
-        if (settle) settle--; // the second in which it changed is half one and half the other
+        if (settle) settle--; // the second after a change also pays for the new buffers: judged on the one after
         else {
           if (stats.ms > before * 0.92) { scale = Math.min(1, scale + 0.1); ratio = baseRatio * scale; hold = 90; }
           before = 0;
