@@ -3,7 +3,17 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next:** landmarks, Wrigley Field first.
+**Next:** Wrigley Field and the owner's third round of notes (below), each live as soon as it passes. Then Wrigleyville and the other landmarks.
+
+## Owner's notes, third round (in work, 2026-12-25)
+- Riders flicker in a moving train (LIFE, first).
+- The train view (V) switches off by itself (MOVE).
+- Name boards on platforms must stand parallel to the track, clear of the trains, at every station (WORLD).
+- Cars stop on level crossings and trains pass through them: gates, bells, wait for room (LIFE).
+- Bus stops: one bench, in the shelter, on the ground, to sit on; bus stop signs with routes (LIFE).
+- Kimball: three tracks, island and side platform, station house, yard; then the other terminals and yards (MAP).
+- Buildings that look incomplete: search by script, fix by kind (WORLD).
+- Train announcements by the browser's own voice; the CTA's recordings are not used, no licence found (LIFE).
 
 ## Only what is in sight is drawn (released 2026-12-25)
 - src/cull.js: props, signs, trains, cars, buses and people are drawn only in the camera's view, and cast only near the shadow box.
