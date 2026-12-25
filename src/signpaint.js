@@ -15,6 +15,9 @@ function paint(c, s, w, h) {
     write(s.lines[0], w / 2, h * 0.27, h * 0.32, '#fff', w * 0.9);
     write(s.lines[1], w / 2, h * 0.54, h * 0.15, '#fff');
     write(s.lines[2], w / 2, h * 0.77, h * 0.24, '#fff', w * 0.8);
+  } else if (s.kind === 'number') {
+    fill('#964e3a');
+    write(s.lines[0], w / 2, h * 0.53, h * 0.78, '#ffd21f', w * 0.94);
   } else if (s.kind === 'ticker') {
     fill('#14100c');
     write(s.lines[0], w / 2, h / 2, h * 0.62, '#ffb23a');
@@ -83,6 +86,7 @@ export function lettering(signs, ox, oz) {
       tex.push((x + (u + 1) / 2 * w) / SIZE, (y + (1 - v) / 2 * h) / SIZE);
     }
     index.push(first, first + 1, first + 2, first, first + 2, first + 3);
+    if (y + h > SIZE) console.warn('a sign does not fit the picture', s.kind);
     x += w + 4;
     row = Math.max(row, h);
   }

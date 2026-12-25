@@ -10,8 +10,9 @@ const WALK = 0.125, CROSS = 4.9, UPPER0 = 8.6, UPPER1 = 13, AT = 0.45; // m
 const LOW0 = 2.2, LOW1 = 22, CROSS1 = 25, INNER = 14, STAIR1 = 36, UP0 = 20, UP1 = 34, BACK = 37;
 
 const CREAM = [228, 220, 196], STEEL = [236, 232, 216], TRIM = [46, 94, 69], SEAT = [34, 86, 60], SEATTOP = [52, 112, 80];
-const CONCRETE = [176, 170, 158], SOFFIT = [120, 116, 108], BRICK = [150, 78, 58], IVY = [62, 112, 44], IVY2 = [82, 134, 54];
+const CONCRETE = [176, 170, 158], SOFFIT = [120, 116, 108], BRICK = [150, 78, 58], IVY = [66, 118, 46], IVY2 = [76, 130, 50];
 const GRASS = [78, 138, 56], GRASS2 = [94, 156, 66], DIRT = [176, 118, 76], CHALK = [240, 240, 232], PAD = [34, 72, 52];
+const AISLE = [88, 112, 90], IVY3 = [58, 106, 42], NUMBER_AT = [-4, 17, 39, 61, 82], DOOR_AT = [8, 29, 70]; // bearings from the plate
 const BOARD = [28, 70, 52], DARK = [38, 42, 46], ROOF = [92, 100, 96], LAMP = [236, 236, 220], YELLOW = [240, 200, 40];
 
 // the map's own field: warning track outside and in, infield dirt and the grass inside it
@@ -81,6 +82,15 @@ class Build {
       if (walk) this.c.tri(...p, ...x, ...y, walk);
     }
   }
+  // triangles that only rays meet: they face down, so nobody stands on them and the camera stays on its side
+  lid(a, b, c, d) {
+    for (const [p, q, r] of [[a, b, c], [a, c, d]]) {
+      const up = (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2]);
+      const [x, y] = up > 0 ? [r, q] : [q, r];
+      this.c.tri(...p, ...x, ...y);
+    }
+  }
+  soffit(a, b, c, d, col = SOFFIT) { this.quad(...down(a, b, c, d), col); this.lid(a, b, c, d); }
   // a box standing on the line a -> b (x, z), `w` thick
   bar(a, b, y0, y1, w, col) {
     const l = gap(a, b) || 1, nx = -(b[1] - a[1]) / l * w / 2, nz = (b[0] - a[0]) / l * w / 2;
@@ -104,6 +114,32 @@ class Build {
   }
 }
 const xz = (p) => [p[0], p[2]];
+
+// one opening at street height between p and q of a wall, on the side away from the park
+function opening(b, p, q, kind) {
+  const l = gap(p, q), t = [(q[0] - p[0]) / l, (q[1] - p[1]) / l];
+  let o = [-t[1], t[0]];
+  if (((p[0] + q[0]) / 2 + 2450) * o[0] + ((p[1] + q[1]) / 2 + 6570) * o[1] < 0) o = [t[1], -t[0]];
+  const P = (along, y, out = 0.05) => [p[0] + t[0] * along + o[0] * out, y, p[1] + t[1] * along + o[1] * out];
+  const panel = (a0, a1, y0, y1, col, out) => b.both(P(a0, y0, out), P(a1, y0, out), P(a1, y1, out), P(a0, y1, out), col);
+  if (kind === 0) { // an iron gate before a dark way in
+    panel(0, l, 0.05, 3.1, DARK, 0.05);
+    for (let a = 0.2; a < l; a += 0.36) panel(a - 0.035, a + 0.035, 0.05, 3.1, TRIM, 0.11);
+    for (const y of [1.2, 2.5]) panel(0, l, y, y + 0.08, TRIM, 0.13);
+    panel(-0.15, l + 0.15, 3.1, 3.4, CREAM, 0.13);
+  } else if (kind === 1) { // a roller shutter
+    panel(0, l, 0.05, 2.9, [128, 140, 132], 0.05);
+    for (let y = 0.3; y < 2.8; y += 0.28) panel(0, l, y, y + 0.05, [88, 100, 94], 0.08);
+    panel(-0.1, l + 0.1, 2.9, 3.25, TRIM, 0.12);
+  } else { // ticket windows under a green awning
+    for (const c of [l * 0.27, l * 0.73]) {
+      panel(c - 0.6, c + 0.6, 1, 2.35, CREAM, 0.05);
+      panel(c - 0.45, c + 0.45, 1.15, 2.2, DARK, 0.08);
+      panel(c - 0.6, c + 0.6, 0.95, 1.08, STEEL, 0.14);
+    }
+    b.both(P(0, 2.95, 0.05), P(l, 2.95, 0.05), P(l, 2.55, 0.8), P(0, 2.55, 0.8), TRIM);
+  }
+}
 const lowY = (d) => WALK + Math.max(0, Math.min(1, (d - LOW0) / (LOW1 - LOW0))) * (CROSS - WALK);
 const upY = (d) => UPPER0 + Math.max(0, Math.min(1, (d - UP0) / (UP1 - UP0))) * (UPPER1 - UPPER0);
 const stairY = (d) => CROSS + (WALK - CROSS) * Math.max(0, Math.min(1, (d - CROSS1) / (STAIR1 - CROSS1)));
@@ -131,9 +167,9 @@ function* grandstand(b) {
     b.floor(at(s, INNER, WALK), at(n, INNER, WALK), at(n, n.W, WALK), at(s, s.W, WALK), CONCRETE, 1);
     // lower bowl, its underside, the cross aisle
     b.floor(at(s, LOW0, WALK), at(n, LOW0, WALK), at(n, LOW1, CROSS), at(s, LOW1, CROSS), CONCRETE, 1);
-    b.quad(...down(at(s, INNER, lowY(INNER) - 0.3), at(n, INNER, lowY(INNER) - 0.3), at(n, LOW1, CROSS - 0.3), at(s, LOW1, CROSS - 0.3)), SOFFIT);
+    b.soffit(at(s, INNER, lowY(INNER) - 0.3), at(n, INNER, lowY(INNER) - 0.3), at(n, LOW1, CROSS - 0.3), at(s, LOW1, CROSS - 0.3));
     b.floor(at(s, LOW1, CROSS), at(n, LOW1, CROSS), at(n, CROSS1, CROSS), at(s, CROSS1, CROSS), CONCRETE, 1);
-    b.both(at(s, LOW1, CROSS - 0.3), at(n, LOW1, CROSS - 0.3), at(n, CROSS1, CROSS - 0.3), at(s, CROSS1, CROSS - 0.3), SOFFIT);
+    b.soffit(at(s, LOW1, CROSS - 0.3), at(n, LOW1, CROSS - 0.3), at(n, CROSS1, CROSS - 0.3), at(s, CROSS1, CROSS - 0.3));
     b.both(at(s, INNER, WALK), at(n, INNER, WALK), at(n, INNER, lowY(INNER) - 0.3), at(s, INNER, lowY(INNER) - 0.3), BRICK);
     b.wall(xz(at(s, INNER, 0)), xz(at(n, INNER, 0)), 0, lowY(INNER) - 0.3);
     if (stair) {
@@ -154,8 +190,8 @@ function* grandstand(b) {
     // upper deck: floor, front fascia, underside, top walk and its rails
     b.floor(at(s, UP0, UPPER0), at(n, UP0, UPPER0), at(n, UP1, UPPER1), at(s, UP1, UPPER1), CONCRETE, 1);
     b.floor(at(s, UP1, UPPER1), at(n, UP1, UPPER1), at(n, BACK, UPPER1), at(s, BACK, UPPER1), CONCRETE, 1);
-    b.quad(...down(at(s, UP0, UPPER0 - 0.4), at(n, UP0, UPPER0 - 0.4), at(n, UP1, UPPER1 - 0.4), at(s, UP1, UPPER1 - 0.4)), SOFFIT);
-    b.quad(...down(at(s, UP1, UPPER1 - 0.4), at(n, UP1, UPPER1 - 0.4), at(n, BACK, UPPER1 - 0.4), at(s, BACK, UPPER1 - 0.4)), SOFFIT);
+    b.soffit(at(s, UP0, UPPER0 - 0.4), at(n, UP0, UPPER0 - 0.4), at(n, UP1, UPPER1 - 0.4), at(s, UP1, UPPER1 - 0.4));
+    b.soffit(at(s, UP1, UPPER1 - 0.4), at(n, UP1, UPPER1 - 0.4), at(n, BACK, UPPER1 - 0.4), at(s, BACK, UPPER1 - 0.4));
     b.both(at(s, UP0, UPPER0 - 0.5), at(n, UP0, UPPER0 - 0.5), at(n, UP0, UPPER0 + 0.5), at(s, UP0, UPPER0 + 0.5), TRIM);
     b.wall(xz(at(s, UP0, 0)), xz(at(n, UP0, 0)), UPPER0 - 0.2, UPPER0 + 1.1);
     b.bar(xz(at(s, UP0, 0)), xz(at(n, UP0, 0)), UPPER0 + 1, UPPER0 + 1.1, 0.08, STEEL);
@@ -174,14 +210,14 @@ function* grandstand(b) {
     }
     // the roof over the upper seats, leaning up towards the street
     b.floor(at(s, 23, 16.2), at(n, 23, 16.2), at(n, 39, 17.8), at(s, 39, 17.8), ROOF);
-    b.quad(...down(at(s, 23, 16), at(n, 23, 16), at(n, 39, 17.6), at(s, 39, 17.6)), SOFFIT);
+    b.soffit(at(s, 23, 16), at(n, 23, 16), at(n, 39, 17.6), at(s, 39, 17.6));
     b.both(at(s, 23, 15.7), at(n, 23, 15.7), at(n, 23, 16.25), at(s, 23, 16.25), TRIM);
     // the floor above the concourse, between the upper deck and the street
     if (!rampRoom(s) && !rampRoom(n) && s.W > BACK + 2) {
       b.floor(at(s, BACK, 6.5), at(n, BACK, 6.5), at(n, n.W, 6.5), at(s, s.W, 6.5), ROOF);
       // ducts and hatches, so that the flat roof does not read as one slab
       if (i % 2 === 0) b.bar(xz(at(s, BACK + 3, 0)), xz(at(s, Math.max(BACK + 4, s.W - 3), 0)), 6.5, 6.9, 0.5, TRIM);
-      b.quad(...down(at(s, BACK, 6.2), at(n, BACK, 6.2), at(n, n.W, 6.2), at(s, s.W, 6.2)), SOFFIT);
+      b.soffit(at(s, BACK, 6.2), at(n, BACK, 6.2), at(n, n.W, 6.2), at(s, s.W, 6.2));
     }
     if (i % 3 === 2) yield;
   }
@@ -199,7 +235,7 @@ function* grandstand(b) {
   }
   // the two ends: walls under the seats, rails on the edges
   for (const s of [G[0], G[G.length - 1]]) {
-    b.cross(s, LOW0, INNER, () => 0, (d) => lowY(d) - 0.35);
+    b.cross(s, LOW0, CROSS1, () => 0, (d) => lowY(d) - 0.35);
     b.cross(s, LOW0, CROSS1, (d) => lowY(d) - 0.15, (d) => lowY(d) + 1.1);
     b.cross(s, UP0, BACK, (d) => upY(d) - 0.3, (d) => upY(d) + 1.1);
     for (let d = LOW0; d < CROSS1 - 0.1; d += 3.8) b.both(at(s, d, 0), at(s, Math.min(CROSS1, d + 3.8), 0), at(s, Math.min(CROSS1, d + 3.8), lowY(d + 3.8) + 0.9), at(s, d, lowY(d) + 0.9), CREAM);
@@ -237,6 +273,10 @@ function* grandstand(b) {
           b.floor(at(a, d - 0.36, h + 0.3), at(c2, d - 0.36, h + 0.3), at(c2, d, h + 0.34), at(a, d, h + 0.34), SEATTOP);
         }
       }
+      for (let d = front; d < back - 0.1; d += 4) {
+        const d1 = Math.min(back, d + 4), P = line(d), Q = line(d1);
+        for (let k = 0; k + 1 < Math.min(P.length, Q.length); k++) b.lid(at(P[k], d, y(d) + 0.68), at(P[k + 1], d, y(d) + 0.68), at(Q[k + 1], d1, y(d1) + 0.68), at(Q[k], d1, y(d1) + 0.68));
+      }
       for (const d of [front, back]) {
         const P = line(d);
         for (let k = 0; k + 1 < P.length; k++) b.wall(xz(at(P[k], d, 0)), xz(at(P[k + 1], d, 0)), y(d) - 0.1, y(d) + 0.6);
@@ -259,7 +299,7 @@ function* grandstand(b) {
   // the way to the upper deck: one long ramp up the Clark side, and a bridge to the top walk
   const x = -2529.5, z0 = -6642, z1 = BRIDGE, w = 1.6;
   b.floor([x - w, WALK, z0], [x + w, WALK, z0], [x + w, UPPER1, z1], [x - w, UPPER1, z1], CONCRETE, 1);
-  b.quad(...down([x - w, WALK - 0.4, z0], [x + w, WALK - 0.4, z0], [x + w, UPPER1 - 0.4, z1], [x - w, UPPER1 - 0.4, z1]), SOFFIT);
+  b.soffit([x - w, WALK - 0.4, z0], [x + w, WALK - 0.4, z0], [x + w, UPPER1 - 0.4, z1], [x - w, UPPER1 - 0.4, z1]);
   const end = G.reduce((best, s) => (west(s) && Math.abs(s.F[1] + 6605) < Math.abs(best.F[1] + 6605) ? s : best), G[0]);
   const inX = at(end, BACK, 0)[0];
   b.floor([x - w, UPPER1, z1], [inX, UPPER1, z1], [inX, UPPER1, z1 + 5], [x - w, UPPER1, z1 + 5], CONCRETE, 1);
@@ -363,6 +403,50 @@ function* facade(b, G) {
 }
 
 // ------------------------------------------------------------ bleachers, the outfield wall and what stands on them
+// the point of the outfield wall seen from home plate at a bearing (degrees from north), and its face to the field
+function onWall(bearing) {
+  const a = bearing * Math.PI / 180, d = [Math.sin(a), -Math.cos(a)], o = [-2471, -6545];
+  for (let i = 0; i + 1 < BLEACH.length; i++) {
+    const p = BLEACH[i][0], q = BLEACH[i + 1][0], e = [q[0] - p[0], q[1] - p[1]], det = e[0] * d[1] - e[1] * d[0];
+    if (Math.abs(det) < 1e-9) continue;
+    const t = ((o[0] - p[0]) * d[1] - (o[1] - p[1]) * d[0]) / det, far = (e[0] * (o[1] - p[1]) - e[1] * (o[0] - p[0])) / -det;
+    if (t < -0.02 || t > 1.02 || far < 0) continue;
+    let n = [e[1], -e[0]];
+    const l = Math.hypot(n[0], n[1]) * (n[0] * d[0] + n[1] * d[1] > 0 ? -1 : 1);
+    n = [n[0] / l, n[1] / l];
+    return { p: mid(p, q, Math.max(0, Math.min(1, t))), n };
+  }
+  throw new Error(`no wall at ${bearing}`);
+}
+const noise = (p, k) => { const v = Math.sin(p[0] * 12.9898 + p[1] * 78.233 + k * 37.7) * 43758.5453; return v - Math.floor(v); };
+// the ivy: a green skin from the ground to about the top, uneven in edge and thickness, with tufts of leaves on it
+function ivy(b, s, n, wallY, marks) {
+  const len = gap(s.F, n.F), cols = Math.max(1, Math.ceil(len / 0.9)), greens = [IVY, IVY2, IVY3];
+  const clear = (p) => marks.some(([m, r]) => gap(p, m) < r);
+  // every face of it is turned to the field, whichever way this run of wall was walked
+  const flip = (n.F[0] - s.F[0]) * s.u[1] - (n.F[1] - s.F[1]) * s.u[0] < 0;
+  const tri = (p, q, r, col) => (flip ? b.tri(p, r, q, col) : b.tri(p, q, r, col));
+  const quad = (p, q, r, o, col) => { tri(p, q, r, col); tri(p, r, o, col); };
+  const edge = (t) => {
+    const e = between(s, n, t), F = e.F, top = wallY(e) - 0.05 - 0.6 * noise(F, 1);
+    return { e, F, top, low: noise(F, 2) < 0.14 ? 0.35 + 0.3 * noise(F, 3) : 0.12, half: top * (0.4 + 0.25 * noise(F, 4)), d: -0.05 - 0.12 * noise(F, 5) };
+  };
+  let a = edge(0);
+  for (let j = 0; j < cols; j++) {
+    const c = edge((j + 1) / cols), m = mid(a.F, c.F, 0.5);
+    if (!clear(m)) {
+      quad(at(c.e, -0.05, c.low), at(a.e, -0.05, a.low), at(a.e, a.d, a.half), at(c.e, c.d, c.half), greens[Math.floor(noise(m, 6) * 3)]);
+      quad(at(c.e, c.d, c.half), at(a.e, a.d, a.half), at(a.e, -0.04, a.top), at(c.e, -0.04, c.top), greens[Math.floor(noise(m, 7) * 3)]);
+    }
+    a = c;
+  }
+  for (let j = 0, many = Math.round(len * 2.6); j < many; j++) {
+    const e = between(s, n, (j + 0.5) / many), F = e.F;
+    if (clear(F)) continue;
+    const y = 0.35 + noise(F, 8) * (wallY(e) - 0.55), e2 = between(s, n, Math.min(1, (j + 0.5) / many + (0.3 + 0.35 * noise(F, 9)) / len));
+    tri(at(e2, -0.17, y - 0.12), at(e, -0.17, y), at(e, -0.12, y + 0.25 + 0.2 * noise(F, 10)), greens[Math.floor(noise(F, 11) * 3)]);
+  }
+}
 function* bleachers(b) {
   let B = stations(BLEACH, 6);
   // the gate and stair at the corner of Waveland and Sheffield: one station segment 3.6 m wide
@@ -377,6 +461,19 @@ function* bleachers(b) {
   const backY = (s) => Math.min(8.2, wallY(s) + 0.42 * (s.W - 1));
   const seatY = (s, d) => wallY(s) + Math.max(0, (d - 1) / Math.max(1, s.W - 1)) * (backY(s) - wallY(s));
 
+  // where the wall is kept clear: the distances, the doors, and the ends by the foul poles
+  const marks = [[[-2482.2, -6652.2], 2.6], [[-2366, -6557], 2.6]];
+  NUMBER_AT.forEach((bearing, i) => {
+    const w = onWall(bearing);
+    marks.push([w.p, 1.7]);
+    b.signs.push({ c: [w.p[0] + w.n[0] * 0.2, 2.05, w.p[1] + w.n[1] * 0.2], n: w.n, w: 2.9, h: 1.7, kind: 'number', lines: [['355', '368', '400', '368', '353'][i]] });
+  });
+  for (const bearing of DOOR_AT) {
+    const w = onWall(bearing), t = [-w.n[1], w.n[0]];
+    marks.push([w.p, 1.2]);
+    const P = (side, y) => [w.p[0] + t[0] * side + w.n[0] * 0.04, y, w.p[1] + t[1] * side + w.n[1] * 0.04];
+    b.both(P(-0.75, 0.12), P(0.75, 0.12), P(0.75, 2.35), P(-0.75, 2.35), PAD);
+  }
   for (let k = 0; k + 1 < B.length; k++) {
     const s = B[k], n = B[k + 1], way = s === stair;
     const back = way ? Math.min(TOP, s.W) : null;
@@ -385,19 +482,12 @@ function* bleachers(b) {
     b.wall(xz(at(s, 0, 0)), xz(at(n, 0, 0)), 0, Math.max(wallY(s), wallY(n)));
     b.floor(at(s, -0.9, wallY(s) - 0.15), at(n, -0.9, wallY(n) - 0.15), at(n, 0, wallY(n) - 0.35), at(s, 0, wallY(s) - 0.35), DARK);
     b.both(at(s, -0.9, wallY(s) - 0.15), at(n, -0.9, wallY(n) - 0.15), at(n, -0.9, wallY(n) + 0.02), at(s, -0.9, wallY(s) + 0.02), PAD);
-    const len = gap(s.F, n.F), leaves = Math.round(len * 3.2);
-    for (let j = 0; j < leaves; j++) {
-      // clumps of leaves, placed by a fixed scatter; they overlap into a full cover
-      const t = (j + 0.5) / leaves, e = between(s, n, t), h = wallY(e), r = ((j * 137 + k * 71) % 100) / 100, r2 = ((j * 53 + k * 29) % 100) / 100;
-      const e2 = between(s, n, Math.min(1, t + 0.7 / len)), y = 0.25 + r * (h - 1.1), d = -0.03 - r2 * 0.09;
-      b.tri(at(e, d, y), at(e2, d, y + 0.2 + r2 * 0.3), at(e, d, y + 0.65 + r2 * 0.25), r2 > 0.5 ? IVY : IVY2);
-      b.tri(at(e2, d, y + 0.2 + r2 * 0.3), at(e, d, y), at(e2, d, y - 0.25), r > 0.5 ? IVY : IVY2);
-    }
+    ivy(b, s, n, wallY, marks);
     // the seats: a slope to walk on, drawn as benches
     const top = (e) => (way ? back : e.W);
-    b.floor(at(s, 0, wallY(s)), at(n, 0, wallY(n)), at(n, 1, wallY(n)), at(s, 1, wallY(s)), CONCRETE, 1);
+    b.floor(at(s, 0, wallY(s)), at(n, 0, wallY(n)), at(n, 1, wallY(n)), at(s, 1, wallY(s)), AISLE, 1);
     if (way) {
-      b.floor(at(s, 1, wallY(s)), at(n, 1, wallY(n)), at(n, back, seatY(n, back)), at(s, back, seatY(s, back)), CONCRETE, 1);
+      b.floor(at(s, 1, wallY(s)), at(n, 1, wallY(n)), at(n, back, seatY(n, back)), at(s, back, seatY(s, back)), AISLE, 1);
       b.floor(at(s, back, seatY(s, back)), at(n, back, seatY(n, back)), at(n, n.W, WALK), at(s, s.W, WALK), [196, 190, 178], 1);
       for (let d = back + 0.3; d < s.W - 0.4; d += 0.55) {
         const y = seatY(s, back) + (WALK - seatY(s, back)) * (d - back) / (s.W - back);
@@ -412,12 +502,12 @@ function* bleachers(b) {
         }
       }
     } else {
-      b.floor(at(s, 1, wallY(s)), at(n, 1, wallY(n)), at(n, n.W, backY(n)), at(s, s.W, backY(s)), CONCRETE, 1);
+      b.floor(at(s, 1, wallY(s)), at(n, 1, wallY(n)), at(n, n.W, backY(n)), at(s, s.W, backY(s)), AISLE, 1);
     }
     for (let d = 1.5; d < Math.min(top(s), top(n)) - 0.5; d += 0.8) {
       const ya = seatY(s, d), yb = seatY(n, d);
       b.both(at(s, d, ya + 0.05), at(n, d, yb + 0.05), at(n, d, yb + 0.3), at(s, d, ya + 0.3), SEAT);
-      b.floor(at(s, d - 0.3, ya + 0.3), at(n, d - 0.3, yb + 0.3), at(n, d, yb + 0.3), at(s, d, ya + 0.3), [150, 158, 150]);
+      b.floor(at(s, d - 0.3, ya + 0.3), at(n, d - 0.3, yb + 0.3), at(n, d, yb + 0.3), at(s, d, ya + 0.3), SEATTOP);
     }
     // the rail at the front, the wall to the street behind
     b.wall(xz(at(s, 0.25, 0)), xz(at(n, 0.25, 0)), wallY(s) - 0.2, wallY(s) + 1.1);
@@ -437,9 +527,8 @@ function* bleachers(b) {
       b.wall(s.O, n.O, 0, Math.max(top0, top1));
       b.bar(s.O, n.O, Math.min(top0, top1) - 0.15, Math.max(top0, top1) + 0.1, 0.35, CREAM);
       for (let l = 1.5; l < gap(s.O, n.O) - 1; l += 4) {
-        const t = l / gap(s.O, n.O), p = mid(s.O, n.O, t), q = mid(s.O, n.O, t + 1.6 / gap(s.O, n.O));
-        const o = (v) => [v[0] + s.u[0] * 0.04, v[1] + s.u[1] * 0.04];
-        b.quad([o(q)[0], 1.2, o(q)[1]], [o(p)[0], 1.2, o(p)[1]], [o(p)[0], 3, o(p)[1]], [o(q)[0], 3, o(q)[1]], PAD);
+        const t = l / gap(s.O, n.O), p = mid(s.O, n.O, t), q = mid(s.O, n.O, Math.min(1, t + 2.6 / gap(s.O, n.O)));
+        opening(b, p, q, (k + Math.round(l / 4)) % 3);
       }
     }
     if (k % 2) yield;
@@ -461,7 +550,10 @@ function* bleachers(b) {
     b.wall(p, q, 0, h);
     const n = Math.round(gap(p, q) / 5.4);
     for (let i = 0; i <= n; i++) { const v = mid(p, q, i / n); b.post(v[0], v[1], 0, h, 0.3, CREAM); }
-    for (let i = 0; i < n; i++) b.bar(mid(p, q, (i + 0.2) / n), mid(p, q, (i + 0.8) / n), 5.2, h - 1.4, 0.2, TRIM);
+    for (let i = 0; i < n; i++) {
+      b.bar(mid(p, q, (i + 0.2) / n), mid(p, q, (i + 0.8) / n), 5.2, h - 1.4, 0.2, TRIM);
+      opening(b, mid(p, q, (i + 0.14) / n), mid(p, q, (i + 0.86) / n), [0, 2, 1][i % 3]);
+    }
   }
   b.floor([-2541, WALK, -6649], [-2485, WALK, -6661], [-2485, WALK, -6652], [-2485, WALK, -6646], CONCRETE, 1);
   b.floor([-2366, WALK, -6481], [-2356.5, WALK, -6517], [-2356.5, WALK, -6560], [-2368, WALK, -6557], CONCRETE, 1);
@@ -474,20 +566,20 @@ function furniture(b, G) {
   // the hand-turned board: faces home plate
   const n = [-0.629, 0.777], along = [0.777, 0.629], c = [-2386, -6649];
   const P = (t, d = 0) => [c[0] + along[0] * t + n[0] * d, c[1] + along[1] * t + n[1] * d];
-  b.bar(P(-11), P(11), 10.4, 18.6, 1.6, BOARD);
-  b.bar(P(-6), P(6), 18.6, 19.6, 1.6, BOARD);
-  for (const t of [-7, 7]) { const p = P(t, -0.3); b.post(p[0], p[1], 3.5, 10.4, 0.25, BOARD); }
-  b.signs.push({ c: [P(0, 0.86)[0], 14.5, P(0, 0.86)[1]], n, w: 21.4, h: 7.8, kind: 'score', lines: [] });
-  b.bar(P(-1.6), P(1.6), 19.6, 22.6, 0.7, BOARD);
-  b.signs.push({ c: [P(0, 0.4)[0], 21.1, P(0, 0.4)[1]], n, w: 2.8, h: 2.8, kind: 'clock', lines: [] });
+  b.bar(P(-11.5), P(11.5), 13, 21.2, 1.6, BOARD);
+  b.bar(P(-6), P(6), 21.2, 22.2, 1.6, BOARD);
+  for (const t of [-7, 7]) { const p = P(t, -0.3); b.post(p[0], p[1], 3.5, 13, 0.25, BOARD); }
+  b.signs.push({ c: [P(0, 0.86)[0], 17.1, P(0, 0.86)[1]], n, w: 22.6, h: 7.8, kind: 'score', lines: [] });
+  b.bar(P(-1.6), P(1.6), 22.2, 25.2, 0.7, BOARD);
+  b.signs.push({ c: [P(0, 0.4)[0], 23.7, P(0, 0.4)[1]], n, w: 2.8, h: 2.8, kind: 'clock', lines: [] });
   const top = P(0);
-  b.post(top[0], top[1], 22.6, 29, 0.08, STEEL);
+  b.post(top[0], top[1], 25.2, 31.6, 0.08, STEEL);
   for (let i = -2; i <= 2; i++) {
     if (!i) continue;
     const p = P(i * 3.4);
-    b.post(p[0], p[1], 19, 24.5, 0.06, STEEL);
+    b.post(p[0], p[1], 21.6, 27.1, 0.06, STEEL);
     const q = P(i * 3.4 + 1.3);
-    b.both([p[0], 23.6, p[1]], [q[0], 23.6, q[1]], [q[0], 24.5, q[1]], [p[0], 24.5, p[1]], [[40, 70, 160], [236, 236, 230], [180, 40, 44], [240, 240, 240]][i < 0 ? i + 2 : i + 1]);
+    b.both([p[0], 26.2, p[1]], [q[0], 26.2, q[1]], [q[0], 27.1, q[1]], [p[0], 27.1, p[1]], [[40, 70, 160], [236, 236, 230], [180, 40, 44], [240, 240, 240]][i < 0 ? i + 2 : i + 1]);
   }
   // video boards, plain, behind left and right field
   const panel = (p, q, y0, y1, face) => {
@@ -583,15 +675,17 @@ function field(b) {
     const o = (side * 0.95), A = (f, t) => P(f * 0.707 + (t + o) * 0.707, f * 0.707 - (t + o) * 0.707);
     for (const [p, q] of [[A(-0.9, -0.6), A(0.9, -0.6)], [A(0.9, -0.6), A(0.9, 0.6)], [A(0.9, 0.6), A(-0.9, 0.6)], [A(-0.9, 0.6), A(-0.9, -0.6)]]) line(p, q);
   }
-  // dugouts in front of the walls along both foul lines
-  for (const [p, q, out] of [[[-2446, -6534.3], [-2430, -6540.4], [0.36, 0.93]], [[-2482.6, -6566], [-2483.5, -6583], [-1, 0.05]]]) {
-    const back = (v) => [v[0] + out[0] * 1.2, v[1] + out[1] * 1.2];
-    b.bar(back(p), back(q), 1.25, 1.45, 3, PAD);
-    b.bar(p, q, 0.13, 0.55, 0.3, DARK);
-    for (let i = 0; i <= 4; i++) { const v = mid(p, q, i / 4); b.post(v[0], v[1], 0.13, 1.25, 0.07, STEEL); }
-    b.wall(p, q, 0, 1.45);
-    b.wall(p, back(back(p)), 0, 1.45);
-    b.wall(q, back(back(q)), 0, 1.45);
+  // dugouts on the field side of the wall along both foul lines, open to the field, a head's height under the roof
+  for (const [p, q, out] of [[[-2446, -6534.5], [-2430, -6540.6], [-0.36, -0.93]], [[-2482.5, -6566], [-2483.4, -6583], [1, -0.05]]]) {
+    const off = (v, d) => [v[0] + out[0] * d, v[1] + out[1] * d];
+    const roof = (v, y) => [v[0], y, v[1]];
+    b.bar(off(p, 1.3), off(q, 1.3), 2.25, 2.45, 2.6, PAD);
+    b.lid(roof(off(p, 0), 2.2), roof(off(q, 0), 2.2), roof(off(q, 2.6), 2.2), roof(off(p, 2.6), 2.2));
+    b.bar(off(p, 0.5), off(q, 0.5), 0.13, 0.55, 0.4, DARK);
+    for (let i = 0; i <= 4; i++) { const v = off(mid(p, q, i / 4), 2.45); b.post(v[0], v[1], 0.13, 2.25, 0.07, STEEL); b.c.post(v[0], v[1], 0.07, 2.25); }
+    b.wall(p, off(p, 2.45), 0, 1.2);
+    b.wall(q, off(q, 2.45), 0, 1.2);
+    for (const v of [p, q]) b.both(roof(v, 0.13), roof(off(v, 2.45), 0.13), roof(off(v, 2.45), 1.2), roof(v, 1.2), PAD);
   }
 }
 
@@ -631,7 +725,7 @@ function far(G) {
   b.m.flat(TRACK_IN.slice(), null, 0.3, 1, GRASS[0], GRASS[1], GRASS[2], S.plain, null);
   b.m.flat(DIRT_OUT.slice(), null, 0.4, 1, DIRT[0], DIRT[1], DIRT[2], S.plain, null);
   b.m.flat(DIRT_IN.slice(), null, 0.5, 1, GRASS[0], GRASS[1], GRASS[2], S.plain, null);
-  b.bar([-2394.5, -6655.9], [-2377.5, -6642.1], 10.4, 19, 1.6, BOARD);
+  b.bar([-2394.9, -6656.2], [-2377, -6641.8], 13, 22, 1.6, BOARD);
   b.bar([-2474, -6658], [-2450, -6658], 9, 17, 0.8, DARK);
   for (const [x, z] of [[-2510, -6612], [-2510, -6550], [-2497, -6508], [-2448, -6500], [-2400, -6503], [-2430, -6660]]) {
     b.post(x, z, 16, 24, 0.3, DARK);
