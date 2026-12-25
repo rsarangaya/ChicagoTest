@@ -604,7 +604,7 @@ export class Traffic {
   place(c, d, lane, s) {
     const P = this.path(d, lane);
     c.d = d; c.lane = lane; c.s = s; c.conn = 0; c.u = 0; c.knocked = false; c.v = 0; c.a = 0;
-    c.passed = -1; c.halt = 0;
+    c.passed = -1; c.halt = 0; c.holds = null;
     c.gap = 1e3; c.waited = 0; c.blocker = -1; c.side = c.sideTo = c.keep = 0; c.moving = false; c.age = 0; c.honkT = 0; c.dwell = 0; c.spin = 0;
     const q = this.sample(P, s, this._pt);
     c.x = q.x; c.y = q.y; c.z = q.z; c.hx = q.tx; c.hz = q.tz;
@@ -648,6 +648,7 @@ export class Traffic {
     if (dist > 300 || dist < (anywhere ? 25 : 45)) return false;
     if (!anywhere && dist < 220 && dx * fx + dz * fz > -dist * 0.25) return false;
     if (!ready(this.game, q.x, q.z) || this._occupied(q.x, q.y, q.z, 10) || this._claimed(q.x, q.y, q.z, 4)) return false;
+    if (q.y < 2 && this.game.train?.crossings?.at(q.x, q.z, LONGEST)) return false; // nobody appears on the tracks
     c.pace = 0.88 + this.rand() * 0.27;
     this.place(c, d, lane, s);
     c.v = LIMIT[this.graph.edges[d >> 1].cls] * 0.6;
@@ -1084,6 +1085,11 @@ export class Traffic {
     }
 
     if (c.stops) gap = Math.min(gap, this.buses.stopGap(c, i, dt));
+    c.held = 0;
+    const X = this.game.train?.crossings;
+    if (X) gap = X.carGap(this, c, gap);
+    // held short of the tracks: a way through the junction is not sat on meanwhile
+    if (c.held && !c.conn && c.claimFrom === c.d) { this._release(c); c.again = this.game.time + 1; }
 
     if (gap < 1e3) target = Math.min(target, Math.sqrt(2 * (c.kind === SUV ? 2.9 : 3.2) * Math.max(0, gap))); // the heavier one eases off sooner
     if (target < 0.4 && gap < 0.3) target = 0;
@@ -1109,7 +1115,7 @@ export class Traffic {
       if (c.u >= c.clen) {
         const extra = c.u - c.clen;
         c.d = c.next; c.lane = c.nlane; c.conn = 0;
-        c.passed = -1; c.halt = 0;
+        c.passed = -1; c.halt = 0; c.holds = null;
         if (!c.route) c.plan.shift();
         if (c.route) c.ri = (c.ri + 1) % c.route.length;
         c.s = this.path(c.d, c.lane).t0 + extra;
@@ -1388,6 +1394,7 @@ class Parked {
           for (let side = -1; side <= 1; side += 2) {
             const x = p[k] + tx * s - tz * off * side, z = p[k + 1] + tz * s + tx * off * side;
             if (e.lv && level.at(e, s0 + s) > 0.3) continue; // not on a ramp or a deck
+            if (T.game.train?.crossings?.at(x, z, 4)) continue;
             const h = hash(x, z);
             if ((h & 7) > 3 || (col && !(Math.abs(col.floor(x, z, 0.6)) < 0.08))) continue; // half the spaces free; on the road only
             const way = e.oneway ? 1 : side;

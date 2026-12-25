@@ -664,6 +664,7 @@ export class Vehicles {
     for (let i = 0; i < this.list.length; i++) if (Math.hypot(this.list[i].pos.x - x, this.list[i].pos.z - z) < 20) return false;
     const y = col.floor(x, z, 1);
     if (!(y > -0.5) || y > 0.05) return false;
+    if (this.game.train?.crossings?.at(x, z, 4)) return false; // not beside the tracks
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     // the same mix as the cars in traffic, and the same car at a place every time
     const kind = kindOf(((Math.imul(Math.round(x), 73856093) ^ Math.imul(Math.round(z), 19349663)) >>> 8 & 1023) / 1024, x, z);

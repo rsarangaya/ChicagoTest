@@ -6,6 +6,7 @@ import * as cta from './cta.js';
 import { boxes, instanced, signBoards, glazing, addTriangles, wheel } from './bus.js';
 import { chip, ink as inkOn } from './chip.js';
 import { yawOf, addInteract } from './traffic.js';
+import { Crossings } from './crossings.js';
 
 export const FLOOR = 7.6, ROOF = FLOOR + 2.55;
 export const CARS_PER = 4, CAR = 14.6, COUPLE = 0.5, LEN = CARS_PER * CAR + (CARS_PER - 1) * COUPLE;
@@ -346,6 +347,7 @@ export class Train {
     yield* this._populate();
     for (let t = 0; t < 120; t += 0.5) { this._simulate(0.5); yield; }   // warm up
     this.warming = false; this.ready = true;
+    this.crossings ??= new Crossings(this.game, this.lines, LEN);
     this._slotT = 0;
   }
 
@@ -650,12 +652,15 @@ export class Train {
       return;
     }
     const toStop = stop ? stop.head - t.s : Infinity;
-    this._extend(t, t.s + Math.min(t.v * t.v / (2 * BRAKE) + 45, 220));
-    const auth = t.res * DS > L.len ? Infinity : t.res * DS - 8 - t.s;
+    // a level crossing is taken only with the line free beyond it: a train held up waits short of the street
+    const cross = this.crossings?.ahead(t);
+    this._extend(t, Math.max(t.s + Math.min(t.v * t.v / (2 * BRAKE) + 45, 220), cross ? cross.clear + 8 : 0));
+    let auth = t.res * DS > L.len ? Infinity : t.res * DS - 8 - t.s;
+    if (cross && auth < cross.clear - t.s) auth = Math.min(auth, cross.short - t.s);
     const k = this._k(L, Math.floor(t.s / DS));
     let vmax = k >= 0 ? L.vmax[k] : 13;
     for (let o = 4; o * DS < LEN; o += 4) { const j = this._k(L, Math.floor(t.s / DS) - o); if (j >= 0 && L.vmax[j] < vmax) vmax = L.vmax[j] + 1; }
-    const room = Math.max(0, Math.min(toStop, auth));
+    const room = Math.max(0, Math.min(toStop, auth, this.crossings?.room(t) ?? Infinity));
     const target = Math.min(vmax, Math.sqrt(2 * BRAKE * 0.85 * room));
     const dv = target - t.v;
     t.v += Math.max(-2.2 * dt, Math.min(ACC * dt, dv));
@@ -922,6 +927,7 @@ export class Train {
     }
     if (P) this._carry(P);
     this.game.people?.follow?.();
+    this.crossings.update(dt, this.trains);
     this.nearDist = near; this.nearSpeed = speed;
     this.body.instanceMatrix.needsUpdate = true;
     this.door.instanceMatrix.needsUpdate = true;

@@ -555,6 +555,26 @@ export class People {
     if (y > -0.4) p.y += (y - p.y) * Math.min(1, dt * 12);
   }
 
+  /** A level crossing: nobody steps onto a closed one; whoever is on it keeps going, faster when it is closed. */
+  _tracks(tracks, p, x0, z0, s0, e0, dt) {
+    if (!tracks.at(p.x, p.z, 0.6)) return;
+    if (p.state === 'phone' || p.state === 'chat' || p.state === 'sit') { p.state = 'walk'; p.pose = 0; p.cool = 8; return; } // no lingering there
+    const site = tracks.at(p.x, p.z, 0.6, true);
+    if (site && p.state === 'cross' && p.leg === 1) p.leg = 2; // no waiting for a green on the tracks
+    if (!site || this._halt(tracks, site, p, x0, z0, s0, e0) || (p.state !== 'walk' && p.state !== 'cross')) return;
+    const x = p.x, z = p.z, s = p.s, e = p.e;
+    this._step(p, dt); // a second step: they hurry
+    this._halt(tracks, site, p, x, z, s, e);
+  }
+
+  // not onto a closed crossing, nor from a clear spot on it into a train's way: puts them back where they stood
+  _halt(tracks, site, p, x0, z0, s0, e0) {
+    if (tracks.inside(site, x0, z0, 0.6) && !(tracks.onRail(site, p.x, p.z) && !tracks.onRail(site, x0, z0))) return false;
+    p.x = x0; p.z = z0; p.amp = 0;
+    if (p.e === e0) p.s = s0;
+    return true;
+  }
+
   /** Pavement point at arc length s of edge e, on side ±1. */
   _walkPoint(e, s, side, out) {
     const p = e.pts;
@@ -666,6 +686,7 @@ export class People {
       if (!up) return;
     }
     if (!ready(this.game, q.x, q.z) || !this._fair(e, side)) return;
+    if (this.game.train?.crossings?.at(q.x, q.z, 1)) return;
     const y = this._ground(this._walkPoint(e, s, side, q));
     if (y === null || this._crowded(q.x, q.z, 3.5)) return;
     const p = this._free();
@@ -1101,13 +1122,15 @@ export class People {
     }
     if (!this.filling) this._spawn(6, false);
     this._stations(dt, fx, fz);
-    const f = this.figures;
+    const f = this.figures, tracks = this.game.train?.crossings;
     for (let i = 0; i < CROWD; i++) {
       const p = this.list[i];
       if (!p.state) continue;
       if (((this.frame + i) & 31) === 0 && Math.hypot(p.x - fx, p.z - fz) > (p.state === 'ride' || p.state === 'alight' ? 220 : 160)) { this.remove(p); continue; }
       if (p.state !== 'ride' && p.state !== 'alight' && ((this.frame + i) & 1) === 0) this._danger(p);
+      const x0 = p.x, z0 = p.z, s0 = p.s, e0 = p.e;
       this._step(p, dt);
+      if (tracks?.near(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked') this._tracks(tracks, p, x0, z0, s0, e0, dt);
     }
     const head = this.head, next = this.next;
     head.fill(-1);
