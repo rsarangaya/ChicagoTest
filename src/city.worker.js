@@ -3,7 +3,8 @@
 import earcut from 'three/src/extras/lib/earcut.js';
 import { ground, grown, parkTrees } from './parks.js';
 import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
-import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey } from './regions.js';
+import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey, heightAt } from './regions.js';
+import { meshDecks, deckModel } from './decks.js';
 
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
 export const S = {
@@ -188,11 +189,11 @@ export class ColBuilder {
   wall(x0, z0, x1, z1, y0, y1) { this.w.push(x0, z0, x1, z1, y0, y1); }
   // a trunk or post: a small square you cannot walk through (Collision.ray looks past walls this short, so the
   // sides of a thick trunk are made of two)
-  post(x, z, half, y1) {
+  post(x, z, half, y1, y0 = 0) {
     for (let n = half > 0.19 ? 2 : 1, k = 0, d = 2 * half / n; k < n; k++) {
       const a = k * d - half, b = a + d;
-      this.wall(x + a, z - half, x + b, z - half, 0, y1); this.wall(x + half, z + a, x + half, z + b, 0, y1);
-      this.wall(x - a, z + half, x - b, z + half, 0, y1); this.wall(x - half, z - a, x - half, z - b, 0, y1);
+      this.wall(x + a, z - half, x + b, z - half, y0, y1); this.wall(x + half, z + a, x + half, z + b, y0, y1);
+      this.wall(x - a, z + half, x - b, z + half, y0, y1); this.wall(x - half, z - a, x - half, z - b, y0, y1);
     }
   }
   // kind per floor triangle: 1 walkable (facing up), 0 ceiling (ray only)
@@ -1167,6 +1168,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
       col.wall(ax, az, bx, bz, UNDER_Y, 1.12);
     });
   }
+  meshDecks(m, col, t, city, simple);
   if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }
@@ -1215,10 +1217,11 @@ function segmentIndex(edges) {
   const grid = new Map();
   edges.forEach((e, i) => {
     const p = e.pts;
-    for (let k = 0; k + 3 < p.length; k += 2) {
+    for (let k = 0, s0 = 0; k + 3 < p.length; k += 2) {
       const l = Math.hypot(p[k + 2] - p[k], p[k + 3] - p[k + 1]);
       if (l < 0.05) continue;
-      const s = { i, ax: p[k], az: p[k + 1], tx: (p[k + 2] - p[k]) / l, tz: (p[k + 3] - p[k + 1]) / l, l };
+      const s = { s0, i, ax: p[k], az: p[k + 1], tx: (p[k + 2] - p[k]) / l, tz: (p[k + 3] - p[k + 1]) / l, l };
+      s0 += l;
       const x0 = Math.floor((Math.min(p[k], p[k + 2]) - 18) / HASH), x1 = Math.floor((Math.max(p[k], p[k + 2]) + 18) / HASH);
       const z0 = Math.floor((Math.min(p[k + 1], p[k + 3]) - 18) / HASH), z1 = Math.floor((Math.max(p[k + 1], p[k + 3]) + 18) / HASH);
       for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
@@ -1427,12 +1430,13 @@ const WHITE = [225, 225, 218], YELLOW = [222, 170, 40];
 export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
   const m = new Mesh();
   const { edges } = city.graph;
-  const quad = (ax, az, bx, bz, off, half, y, c) => {
+  const decks = deckModel(city);
+  const quad = (ax, az, bx, bz, off, half, y, c, y1 = y) => {
     const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz);
     if (l < 0.05) return;
     const px = -dz / l, pz = dx / l; // right of travel
     const a0 = [ax + px * (off - half), y, az + pz * (off - half)], a1 = [ax + px * (off + half), y, az + pz * (off + half)];
-    const b0 = [bx + px * (off - half), y, bz + pz * (off - half)], b1 = [bx + px * (off + half), y, bz + pz * (off + half)];
+    const b0 = [bx + px * (off - half), y1, bz + pz * (off - half)], b1 = [bx + px * (off + half), y1, bz + pz * (off + half)];
     m.tri(a0, b0, b1, c[0], c[1], c[2], S.paint);
     m.tri(a0, b1, a1, c[0], c[1], c[2], S.paint);
   };
@@ -1442,7 +1446,7 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
     return a.cls !== b.cls ? a.cls < b.cls : a.w !== b.w ? a.w > b.w : j < i;
   };
   // markings of one short piece of edge i, centred on the part of the road that is its own
-  const piece = (i, e, ax, az, bx, bz, dash) => {
+  const piece = (i, e, ax, az, bx, bz, dash, sa) => {
     const l = Math.hypot(bx - ax, bz - az);
     if (l < 0.1) return;
     const tx = (bx - ax) / l, tz = (bz - az) / l, rx = -tz, rz = tx;
@@ -1453,6 +1457,8 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
       if (g.i === i) continue;
       const o = edges[g.i], u = (mx - g.ax) * g.tx + (mz - g.az) * g.tz;
       const cos = tx * g.tx + tz * g.tz;
+      // a road on another level is no part of this one
+      if (decks && Math.abs(heightAt(o, g.s0 + Math.max(0, Math.min(g.l, u))) - heightAt(e, sa + l / 2)) > 2.2) continue;
       if (Math.abs(cos) < 0.9) { crossing.push(g); continue; }
       if (u < 0.3 || u > g.l - 0.3) continue;
       const d = (g.ax + g.tx * u - mx) * rx + (g.az + g.tz * u - mz) * rz, sum = half + o.w / 2;
@@ -1473,7 +1479,9 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
         if (u < -1 || u > g.l + 1) continue;
         if (Math.abs((qx - g.ax) * g.tz - (qz - g.az) * g.tx) < edges[g.i].w / 2 + 0.8) return;
       }
-      quad(ax, az, bx, bz, off, w, 0.012, c);
+      if (!e.lv) { quad(ax, az, bx, bz, off, w, 0.012, c); return; }
+      const up = (x, z, s) => { const y = decks.surface(e, s, x + rx * off, z + rz * off); return y > 0.02 ? y + 0.018 : 0.018; };
+      quad(ax, az, bx, bz, off, w, up(ax, az, sa), c, up(bx, bz, sa + l));
     };
     const W = hi - lo, mid = (hi + lo) / 2;
     if (W < 2.6) return;
@@ -1513,7 +1521,7 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
           const next = du > 0 ? (Math.floor(u / 3 + 1e-4) + 1) * 3 : (Math.ceil(u / 3 - 1e-4) - 1) * 3;
           const end = Math.min(b, a + Math.max(0.05, (next - u) / du));
           const um = u0 + du * ((a + end) / 2 - s);
-          piece(i, e, ax + dx * (a - s) / l, az + dz * (a - s) / l, ax + dx * (end - s) / l, az + dz * (end - s) / l, ((Math.floor(um / 3) % 3) + 3) % 3 === 0);
+          piece(i, e, ax + dx * (a - s) / l, az + dz * (a - s) / l, ax + dx * (end - s) / l, az + dz * (end - s) / l, ((Math.floor(um / 3) % 3) + 3) % 3 === 0, a);
           a = end;
         }
       }
@@ -1750,7 +1758,8 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
     return false;
   };
   const clear = (x, z) => !near(x, z, taken, 2, 0.8) && !near(x, z, posts, 3, 0.8);
-  const post = (x, z, h) => posts.push(x, z, h);
+  const bases = []; // the height each post stands on
+  const post = (x, z, h, base = 0) => { posts.push(x, z, h); bases.push(base); };
   // face a card towards traffic travelling (tx, tz), just in front of its post
   const card = (x, z, tx, tz, y, w, h, face) => cards.push(x - tx * 0.06, y, z - tz * 0.06, Math.atan2(-tx, -tz), w, h, face);
   // a spot on the pavement right of an approach: s metres back from the node, along edge i
@@ -1796,7 +1805,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
   };
 
   for (let n = 0; n < nx.length; n++) {
-    if (!own(nx[n], nz[n]) || roads.at[n].length < 3) continue;
+    if (!own(nx[n], nz[n]) || roads.at[n].length < 3 || city.graph.ny?.[n] > 0.3) continue;
     const arms = roads.at[n].map(([i, end]) => ({ i, end, e: edges[i], dir: armDir(edges[i], end) }));
     if (arms.some((a) => a.e.cls === 0)) continue;
     const internal = (a) => a.e.len < 18 && roads.at[a.end ? a.e.a : a.e.b].length >= 3;
@@ -1846,6 +1855,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
         const u = (line - c0) / (c1 - c0), x = p[k] + (p[k + 2] - p[k]) * u, z = p[k + 1] + (p[k + 3] - p[k + 1]) * u;
         if (own(x, z)) {
           const tx = (p[k + 2] - p[k]) / l, tz = (p[k + 3] - p[k + 1]) / l;
+          const y = heightAt(e, s + l * u), deck = y > 0.3;
           let limit = speed;
           // a side street along a park (lawns are not deep enough to count)
           if (!limit && e.cls === 5 && e.len > 60) {
@@ -1853,11 +1863,11 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
             if (deep(1) || deep(-1)) limit = PARK_SPEED;
           }
           if (limit) for (const k2 of e.oneway ? [1] : [1, -1]) {
-            const ax = tx * k2, az = tz * k2, sx = x - az * (e.w / 2 + 0.8), sz = z + ax * (e.w / 2 + 0.8);
-            const ok = !walled(sx, sz) && (e.cls === 0 ? !onRoad(sx, sz) : onWalk(sx, sz) && !crossing(sx, sz));
+            const ax = tx * k2, az = tz * k2, off = e.w / 2 + (deck ? 0 : 0.8), sx = x - az * off, sz = z + ax * off;
+            const ok = deck ? !deckModel(city).covered(e, sx, sz, y) : !walled(sx, sz) && (e.cls === 0 ? !onRoad(sx, sz) : onWalk(sx, sz) && !crossing(sx, sz));
             if (!ok || !clear(sx, sz)) continue;
-            post(sx, sz, 2.6);
-            card(sx, sz, ax, az, 2.35, 0.6, 0.75, ROAD.speed + SPEEDS.indexOf(limit));
+            post(sx, sz, 2.6, deck ? y : 0);
+            card(sx, sz, ax, az, (deck ? y : 0) + 2.35, 0.6, 0.75, ROAD.speed + SPEEDS.indexOf(limit));
           }
         }
       }
@@ -1870,7 +1880,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
     post(s.x, s.z, 2.9);
     card(s.x, s.z, s.tx, s.tz, 2.55, 0.8, 0.8, ROAD.hospital);
   }
-  return { cards: new Float32Array(cards), posts };
+  return { cards: new Float32Array(cards), posts, bases };
 }
 
 // ---------------------------------------------------------------- street lamps and trees
@@ -1904,11 +1914,12 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     return true;
   };
   for (const [x, z] of posts) occupy(x, z, 0.4);
+  const decks = deckModel(city), raised = (e, s) => !!e.lv && heightAt(e, s) > 0.3;
   // a tree shrinks until its crown clears the facades, or is left out
   const tree = (x, z, scale, spin) => {
     if ([[0, 0], [0.25, 0], [-0.25, 0], [0, 0.25], [0, -0.25]].some(([a, b]) => around.road(x + a, z + b)) || atCrossing(x, z) || !vacant(x, z, 0.8)) return;
     scale = Math.min(scale, around.clear(x, z) / (1.9 * 0.75));
-    if (scale < 0.45 || around.deck(x, z, 1.9 * scale)) return;
+    if (scale < 0.45 || around.deck(x, z, 1.9 * scale) || decks?.blocks(x, z, 5.5 * scale, 1.9 * scale)) return;
     trees.push(x, z, scale, spin);
     occupy(x, z, 0.8);
   };
@@ -1921,12 +1932,14 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     const m = e.pts.length >> 2 << 1;
     let side = (Math.round(e.pts[m]) + Math.round(e.pts[m + 1])) & 1 ? 1 : -1;
     for (let s = roads.trim(e, 0, i) + 8; s < e.len - roads.trim(e, 1, i) - 4; s += 28, side = -side) {
+      if (raised(e, s)) continue; // its lamps are on the deck (decks.js)
       const [x, z, dx, dz] = sample(e.pts, s);
       const off = e.w / 2 + 0.7, px = -dz * side, pz = dx * side;
       const lx = x + px * off, lz = z + pz * off;
       // lamps stand on pavement, never on another road, in a wall or through the L
       if (!free(lx, lz) || [[0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]].some(([a, b]) => around.road(lx + a, lz + b) || around.filled(lx + a, lz + b, 1, null)) || !vacant(lx, lz, 0.4) || around.filled(lx, lz, 1, null) || around.filled(lx - px * 1.45, lz - pz * 1.45, 6.25, null)) continue;
       if (around.deck(lx, lz, 0.2) || around.deck(lx - px * 1.45, lz - pz * 1.45, 0.3)) continue;
+      if (decks?.blocks(lx, lz, 6.4) || decks?.blocks(lx - px * 1.45, lz - pz * 1.45, 6.4)) continue;
       lamps.push(lx, lz, Math.atan2(px, pz)); // arm points back to the road
       occupy(lx, lz, 0.4);
     }
@@ -1938,7 +1951,7 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     const d = (x - c.cx) * c.dx + (z - c.cz) * c.dz, lat = (z - c.cz) * c.dx - (x - c.cx) * c.dz;
     return d > c.D - 1 && d < c.D + 3.8 && lat > c.lo - 2.5 && lat < c.hi + 2.5;
   });
-  const fits = (x, z, r) => free(x, z) && !atCrossing(x, z) && vacant(x, z, r) && around.clear(x, z) > r + 0.1
+  const fits = (x, z, r) => free(x, z) && !decks?.blocks(x, z, 2.5) && !atCrossing(x, z) && vacant(x, z, r) && around.clear(x, z) > r + 0.1
     && [[r, 0], [-r, 0], [0, r], [0, -r]].every(([a, b]) => !around.road(x + a, z + b) && walk(x + a, z + b));
   const can = (x, z) => {
     if (!fits(x, z, 0.35)) return false;
@@ -1967,6 +1980,7 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     const busy = e.cls <= 4;
     let side = 1;
     for (let s = roads.trim(e, 0, i) + 3; s < e.len - roads.trim(e, 1, i) - 2; s += 9, side = -side) {
+      if (raised(e, s)) continue;
       const [x, z, dx, dz] = sample(e.pts, s);
       const h = Math.abs(Math.imul(Math.round(x), 73856093) ^ Math.imul(Math.round(z), 19349663)) % 1000;
       const px = -dz * side, pz = dx * side, at = (off) => [x + px * off, z + pz * off];
@@ -1996,6 +2010,7 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     const e = city.graph.edges[i];
     if (e.cls < 4) continue;
     for (let s = roads.trim(e, 0, i) + 6; s < e.len - roads.trim(e, 1, i) - 4; s += 11) {
+      if (raised(e, s)) continue;
       const [x, z, dx, dz] = sample(e.pts, s);
       for (const k of [-1, 1]) {
         const off = e.w / 2 + 1.3, tx = x - dz * k * off + dx * (rnd() - 0.5) * 3, tz = z + dx * k * off + dz * (rnd() - 0.5) * 3;

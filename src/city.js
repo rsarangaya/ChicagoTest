@@ -135,6 +135,14 @@ function matrices(data, stride, place) {
   return out;
 }
 
+function joined(a, b) {
+  if (!b.length) return a;
+  const out = new Float32Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
 const boxDistance = (x, z, t) => {
   const dx = Math.max(t.x0 - x, 0, x - t.x1), dz = Math.max(t.z0 - z, 0, z - t.z1);
   return Math.sqrt(dx * dx + dz * dz);
@@ -488,7 +496,10 @@ export class City {
           scale.set(w, h, w);
         }),
       },
-      lamps: { m: matrices(l, 3, (o) => { pos.set(l[o] - ox, 0.12, l[o + 1] - oz); quat.setFromAxisAngle(UP, l[o + 2]); scale.set(1, 1, 1); }) },
+      // on the pavement, and on the decks (x, z, yaw, height)
+      lamps: { m: joined(
+        matrices(l, 3, (o) => { pos.set(l[o] - ox, 0.12, l[o + 1] - oz); quat.setFromAxisAngle(UP, l[o + 2]); scale.set(1, 1, 1); }),
+        matrices(data.deckLamps, 4, (o) => { const d = data.deckLamps; pos.set(d[o] - ox, d[o + 3], d[o + 1] - oz); quat.setFromAxisAngle(UP, d[o + 2]); scale.set(1, 1, 1); })) },
       signals: {
         e: Float32Array.from({ length: p.length / 4 }, (_, i) => p[i * 4 + 3]),
         m: matrices(p, 4, (o) => { pos.set(p[o] - ox, 0, p[o + 1] - oz); quat.setFromAxisAngle(UP, p[o + 2]); scale.set(1, 1, 1); }),

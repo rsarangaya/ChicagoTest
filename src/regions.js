@@ -3,6 +3,7 @@
 import {
   decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, roadSigns, meshFar, shortName,
 } from './city.worker.js';
+import { deckLamps } from './decks.js';
 import { decodeShops, editBuildings } from './shopsite.js';
 
 export const REGION = 2048, TILE = 512;
@@ -220,8 +221,9 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
       boxes.set(list.boxes);
       for (let i = 0, o = list.boxes.length; i < road.posts.length; i += 3, o += 8) {
         const [x, z, h] = road.posts.slice(i, i + 3);
-        boxes.set([x, h / 2, z, 0, 0.07, h, 0.07, 0], o);
-        standing.push(x, z);
+        const base = road.bases[i / 3];
+        boxes.set([x, base + h / 2, z, 0, 0.07, h, 0.07, 0], o);
+        if (!base) standing.push(x, z);
       }
       list.boxes = boxes;
     }
@@ -229,6 +231,8 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
     const { trees, lamps, cans, benches } = placeProps(t, city, roads, at, bare ? null : spots);
     Object.assign(msg, { trees, lamps, cans, benches });
+    msg.deckLamps = Float32Array.from(deckLamps(t, city));
+    for (let i = 0; i < msg.deckLamps.length; i += 4) col.post(msg.deckLamps[i], msg.deckLamps[i + 1], 0.1, msg.deckLamps[i + 3] + 6.2, msg.deckLamps[i + 3]);
     for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], Math.min(0.38, 0.17 * trees[i + 2]), 2.6 * trees[i + 2]);
     for (let i = 0; i < lamps.length; i += 3) col.post(lamps[i], lamps[i + 1], 0.1, 6.2);
     for (let i = 0; i < msg.posts.length; i += 4) col.post(msg.posts[i], msg.posts[i + 1], 0.1, 4.4);
@@ -241,7 +245,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
       q.forEach((p, k) => col.wall(...p, ...q[(k + 1) % 4], 0, 0.6));
     }
     const boxes = list.boxes;
-    for (let o = 0; o < boxes.length; o += 8) if (boxes[o + 5] > 2 && boxes[o + 4] < 0.2) col.post(boxes[o], boxes[o + 2], 0.05, boxes[o + 5]);
+    for (let o = 0; o < boxes.length; o += 8) if (boxes[o + 5] > 2 && boxes[o + 4] < 0.2) col.post(boxes[o], boxes[o + 2], 0.05, boxes[o + 1] + boxes[o + 5] / 2, boxes[o + 1] - boxes[o + 5] / 2);
   };
   const { mesh, col } = meshTile(t, city, { ox, oz, furnish });
   msg.mesh = mesh;
