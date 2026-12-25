@@ -1050,6 +1050,7 @@ export class People {
       for (const st of train.stations) {
         if (Math.hypot(st.x - fx, st.z - fz) > 170 || !ready(this.game, st.x, st.z)) continue;
         for (const plat of st.platforms) {
+          if (plat.idle) continue; // no train stops at it
           let n = 0, total = 0;
           for (const p of this.list) { if (p.plat) { total++; if (p.plat === plat) n++; } }
           if (n >= 7 || total >= 30) continue;

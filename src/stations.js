@@ -674,6 +674,8 @@ const STAIR_ROOF = {
   'Washington/Wabash': [0xeef0ee, 0xf4f5f3, 0xf4f5f3], 'LaSalle/Van Buren': [0xdcdace, 0x8a8a80, 0x8a8a80],
 };
 const SPECIAL = {
+  // Kimball (2007): long white canopies over both platforms
+  'Kimball/Brown': (m, f) => gable(m, f, { roof: 0xf0f2f0, rib: 0xdfe3e2, trim: 0x8a9092, under: 0xc9cecd, rise: 0.55 }),
   'Belmont/Red': northside, 'Fullerton/Red': northside, 'Wilson/Red': wilson,
   ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, (m, f, pl, i, line) => gullwing(m, f, pl, line)])),
   ...Object.fromEntries(['Lawrence', 'Argyle', 'Berwyn', 'Bryn Mawr'].map((n) => [`${n}/Red`, (m, f, pl, i, line) => rpm(m, f, pl, line)])),

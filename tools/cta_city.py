@@ -14,6 +14,7 @@ from stations import strip, frame, IN, RUN
 import pack
 
 GRADE, HIGH, LOW, DEEP = 0.045, 6.6, 0.3, -8.0
+SUBWAY = 500   # m across: anything shorter tagged as tunnel is not one
 MIDWAY = (-9283, 11361)
 EMBANK = [box(-4600, -14700, -2500, -10000),     # Red and Purple north of Bryn Mawr
           box(-15000, -60, -11000, 520),         # Green along the Union Pacific west of Laramie
@@ -67,14 +68,17 @@ both("Yellow", "#f9e300", [("Howard", -3896, -14455), ("Oakton-Skokie", -10075, 
 def network(segs):
     """Track graph at 8 m steps: nodes (x, z), edges {(u, v): [class, is_bridge]}; class T tunnel, E raised, S ground."""
     E, cells = {}, {}
-    def key(p):   # points within 0.4 m are one node (cuts along a segment do not land exactly on each other)
+    def key(p, level=None):
+        """The node at p. Points within 0.4 m are one node (cuts along a segment do not land exactly on each other), except
+        two that lie along segments of different levels: there a flyover crosses the track below it, they do not join."""
         x, z = int(p[0] // 1), int(p[1] // 1)
         for i in (x, x - 1, x + 1):
             for j in (z, z - 1, z + 1):
-                for q in cells.get((i, j), ()):
-                    if math.dist(p, q) < 0.4: return q
+                for q, l in cells.get((i, j), ()):
+                    if math.dist(p, q) < 0.4 and (level is None or l is None or level == l): return q
         q = (round(p[0], 1), round(p[1], 1))
-        cells.setdefault((x, z), []).append(q)
+        while any(o == q for o, _ in cells.get((x, z), ())): q = (round(q[0] + 0.1, 1), q[1])
+        cells.setdefault((x, z), []).append((q, level))
         return q
     for s in segs:
         if s["subtype"] != "rail" or s["class"] != "subway": continue
@@ -93,7 +97,8 @@ def network(segs):
             cls = "T" if "is_tunnel" in fl or lv < 0 else "E" if "is_bridge" in fl or lv > 0 else "S"
             p = shapely.ops.substring(g, a, b, normalized=True)
             if p.geom_type != "LineString": continue
-            q = [key(v) for v in shapely.segmentize(p, 8).coords]
+            pts = shapely.segmentize(p, 8).coords
+            q = [key(v, None if i in (0, len(pts) - 1) else "is_bridge" in fl) for i, v in enumerate(pts)]
             for u, v in zip(q, q[1:]):
                 if u != v: E[min(u, v), max(u, v)] = [cls, "is_bridge" in fl]
     return E
@@ -118,6 +123,7 @@ def clear_streets(E, adj, y, fixed):
         q, best = [], {}
         for x, z, h in points:
             for j in tree.query(Point(x, z), predicate="dwithin", distance=14):
+                if sign < 0 and E[segs[j]][0] == "E": continue   # not the tracks on a structure above the one that goes under
                 for n in segs[j]: q.append((-sign * h, n))
         heapq.heapify(q)
         while q:
@@ -154,6 +160,21 @@ def heights(E, stations):
             near = [E[min(n, m), max(n, m)][0] for n in nodes for m, _ in adj[n] if m not in nodes]
             if near and all(c == to for c in near):
                 for q in run: E[q][0] = to
+    # A tunnel is a subway: kilometres of track. Short lengths tagged as tunnel are a highway ramp over the line or a
+    # yard track through its shop, and stay on the ground (or the trains would dive under and come up again).
+    seen = set()
+    for first in E:
+        if E[first][0] != "T" or first in seen: continue
+        part, todo = [first], [first]
+        seen.add(first)
+        while todo:
+            for n in todo.pop():
+                for m, _ in adj[n]:
+                    q = (min(n, m), max(n, m))
+                    if E[q][0] == "T" and q not in seen: seen.add(q); part.append(q); todo.append(q)
+        xs, zs = [p[0] for q in part for p in q], [p[1] for q in part for p in q]
+        if math.hypot(max(xs) - min(xs), max(zs) - min(zs)) < SUBWAY:
+            for q in part: E[q][0] = "S"
     val = {"T": DEEP, "E": HIGH, "S": LOW}
     raw = collections.defaultdict(list)
     for (u, v), e in E.items(): raw[u].append(val[e[0]]); raw[v].append(val[e[0]])

@@ -11,6 +11,12 @@ export const SITES = [
     // x, z pairs: the ballpark between Waveland, Sheffield, Addison and Gallagher Way
     clear: [-2486, -6476, -2350, -6476, -2350, -6669, -2546, -6669, -2550, -6600, -2546, -6530, -2532, -6502, -2512, -6484],
   },
+  {
+    name: 'Kimball', x: -7190, z: -8720,
+    // the inspection shop as mapped stands on the east platform: it is drawn by kimball.js beside it
+    // (and the yard behind it, where the map's tracks through buildings had become tunnel walls)
+    clear: [-7210.5, -8791, -7168, -8791, -7168, -8560, -7227, -8560, -7227, -8656, -7210.5, -8658],
+  },
 ];
 
 const inside = (p, x, z) => {

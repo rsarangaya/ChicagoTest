@@ -57,7 +57,7 @@ const between = (a, b, t) => station(mid(a.F, b.F, t), mid(a.O, b.O, t));
 const nearest = (list, p) => list.reduce((best, s, i) => (gap(s.O, p) < gap(list[best].O, p) ? i : best), 0);
 
 // ------------------------------------------------------------ shapes
-class Build {
+export class Build {
   constructor() { this.m = new Mesh(); this.c = new ColBuilder(); this.signs = []; this.ways = { stairs: [], aisles: [], bleacher: null }; }
   // triangle seen from the side its corners run counterclockwise
   tri(a, b, c, col, st = S.plain) {

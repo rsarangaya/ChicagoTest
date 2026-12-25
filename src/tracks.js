@@ -3,6 +3,8 @@
 // tile's paint mesh, so there is no draw call of their own, and the shader draws what is on them (materials.js, S.track):
 // uv is metres across the track and along it, tint the kind of ribbon and the side of the third rail.
 
+import { YARDS, ENDS } from './yards.js';
+
 const TILE = 512;
 const STEP = 2, CELL = 8;           // sample spacing along a line, and the grid they are found in
 const GAUGE = 0.7175;                  // half the standard gauge
@@ -22,6 +24,7 @@ let source = null;
 /** lines: cta.js LINES (pts, y); platforms: their x, z, dirx, dirz, len. */
 export function setTracks(lines, platforms = []) {
   if (!lines) { source = null; return; }
+  lines = lines.concat(YARDS.map((pts) => ({ pts, y: new Array(pts.length >> 1).fill(0) }))); // after the trains' lines: they win an overlap
   const along = lines.map((L) => {   // metres from the start of the line to each of its points
     const p = L.pts, s = new Float64Array(p.length >> 1);
     for (let i = 0; i + 3 < p.length; i += 2) s[i / 2 + 1] = s[i / 2] + Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
@@ -51,7 +54,7 @@ function samples({ lines, along }, tx, tz) {
       if (!l) continue;
       for (let at = s0 ? (Math.floor(s0 / STEP) + 1) * STEP : 0; at <= end; at += STEP) {
         const t = (at - s0) / l, x = ax + dx * t, z = az + dz * t, y = L.y ? L.y[k] + (L.y[k + 1] - L.y[k]) * t : 6.6;
-        out.push(y < -0.5 || x < x0 || x > x1 || z < z0 || z > z1 ? null : { x, z, y, s: at, tx: dx / l, tz: dz / l, line });
+        out.push(y < -0.5 || ENDS.some(([a, b, c, d]) => x > a && x < c && z > b && z < d) || x < x0 || x > x1 || z < z0 || z > z1 ? null : { x, z, y, s: at, tx: dx / l, tz: dz / l, line });
       }
     }
     out.push(null);
