@@ -3,6 +3,7 @@ import * as THREE from 'three/webgpu';
 import { Player, RUN, SPRINT, WATER_Y } from '../src/player.js';
 import { Vehicles } from '../src/vehicles.js';
 import { CameraRig } from '../src/camera.js';
+import { capture, restore } from '../src/save.js';
 
 let failed = 0;
 const check = (name, ok, info = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? '  ' + info : ''}`); if (!ok) failed++; };
@@ -685,6 +686,201 @@ for (const fps of [30, 144]) {
   check('a key still held from walking up does not undo it', !!P.sitting);
   inp.moveY = 0; step(2); inp.moveY = -1; step(2); inp.moveY = 0;
   check('pressed afresh it does', !P.sitting);
+}
+/* ---- road levels (PLAN phase 5): a raised road along -z over the street; s = -z */
+// 5 % up from s 20, a deck at 5.9 m, 5 % on to a crest at 7.9 m, 9 % down to the ground; earth under the low ends
+const PROFILE = [[20, 0], [138, 5.9], [238, 5.9], [278, 7.9], [278 + 7.9 / 0.09, 0]];
+function deckY(s) {
+  for (let i = 1; i < PROFILE.length; i++) {
+    const [s0, y0] = PROFILE[i - 1], [s1, y1] = PROFILE[i];
+    if (s >= s0 && s <= s1) return y0 + (y1 - y0) * (s - s0) / (s1 - s0);
+  }
+  return 0;
+}
+const under = (y) => y < 2.5 ? 0 : y - 0.9; // the lowest solid point of the structure
+class Levels extends Mock {
+  floor(x, z, yMax) {
+    const y = Math.abs(x) <= 6.1 ? deckY(-z) : 0;
+    return y > 0 && y <= yMax ? y : yMax >= 0 ? 0 : -Infinity;
+  }
+  push(p, r, y0, y1) {
+    const y = deckY(-p.z);
+    if (!(y > 0.05) || y1 <= under(y) || y0 >= y + 0.85) return false;
+    for (const x of [-6, 6]) {
+      const d = p.x - x, keep = r + 0.1;
+      if (Math.abs(d) < keep) { p.x = x + Math.sign(d || -x) * keep; this.nx = Math.sign(d || -x); this.nz = 0; return true; }
+    }
+    return false;
+  }
+  ray(ox, oy, oz, dx, dy, dz, max) {
+    for (let d = 0; d <= max; d += 0.04) {
+      const x = ox + dx * d, y = oy + dy * d, top = deckY(-(oz + dz * d)), a = Math.abs(x);
+      if (top > 0.05 && ((a <= 6.1 && y < top && y > under(top)) || (Math.abs(a - 6) < 0.1 && y >= top && y < top + 0.85))) return d;
+    }
+    return max;
+  }
+}
+const levels = () => { const g = world([]); g.col = new Levels(); return g; };
+// a car at s going forward (-z) at the given speed
+const carAt = (g, x, s, yaw, speed, y = deckY(s)) => {
+  const v = g.vehicles.spawn('car', x, -s, yaw);
+  for (const p of [v.p, v.prev, v.pos]) p.set(x, y, -s);
+  v.vel.set(-Math.sin(yaw) * speed, 0, -Math.cos(yaw) * speed);
+  g.player.teleport(x, -s, y);
+  g.vehicles.enter(v);
+  g.cam.snap(yaw);
+  return v;
+};
+for (const speed of [8, 25, 53]) {
+  for (const [name, from, to, yaw] of [['forward', -30, 400, 0], ['back', 400, -30, Math.PI]]) {
+    const g = levels(), v = carAt(g, 0, from, yaw, speed);
+    let off = 0, air = 0, vis = 0, tilt = 0, camStep = 0, camKink = 0, ly = g.camera.position.y, ld = 0, n = 0;
+    run(g, 60, speed < 10 ? 60 : 40, () => { g.input.moveY = v.speed < speed ? 1 : 0; }, () => {
+      if ((-v.p.z - to) * (to - from) > 0) return;
+      off = Math.max(off, Math.abs(v.p.y - deckY(-v.p.z)));
+      if (!v.grounded) air++;
+      vis = Math.max(vis, Math.abs(v.visY));
+      const s = -v.pos.z, slope = (deckY(s + 1.4) - deckY(s - 1.4)) / 2.8 * (yaw ? -1 : 1);
+      if (n > 5) tilt = Math.max(tilt, Math.abs(v.pitch - Math.atan(slope)));
+      const d = g.camera.position.y - ly;
+      if (n > 20) { camStep = Math.max(camStep, Math.abs(d)); camKink = Math.max(camKink, Math.abs(d - ld)); }
+      ld = d; ly = g.camera.position.y; n++;
+    });
+    check(`car keeps to the slopes, ${name} at ${speed} m/s`, off < 0.07 && !air && vis < 0.01 && tilt < 0.05 && (-v.p.z - to) * (to - from) > 0,
+      `off ${(off * 100).toFixed(1)} cm, airborne ${air}, visual offset ${(vis * 100).toFixed(1)} cm, pitch error ${(tilt * 57.3).toFixed(1)} deg, camera ${(camStep * 100).toFixed(1)} cm a frame (change ${(camKink * 100).toFixed(1)})`);
+  }
+}
+{
+  // across the street under the deck: stays down, camera stays under it and comes and goes without a jump
+  const g = levels(), v = carAt(g, -40, 188, -Math.PI / 2, 12, 0);
+  let top = 0, camTop = 0, jump = 0, near = 99, last = null;
+  g.cam.pitch = -0.45;
+  run(g, 60, 7, () => { g.input.moveY = v.speed < 12 ? 1 : 0; }, (t) => {
+    top = Math.max(top, v.p.y);
+    const c = g.camera.position, d = c.distanceTo(v.pos);
+    if (Math.abs(c.x) < 6) camTop = Math.max(camTop, c.y);
+    if (last !== null && t > 0.5) jump = Math.max(jump, Math.abs(d - last));
+    last = d; near = Math.min(near, d);
+  });
+  check('under a deck: no snapping up', top === 0 && v.p.x > 20, `highest ${top}, x ${v.p.x.toFixed(0)}`);
+  check('the camera stays under it and does not jump', camTop < 5 && jump < 0.25 && near > 4, `highest ${camTop.toFixed(2)} m, ${(jump * 100).toFixed(0)} cm a frame, nearest ${near.toFixed(1)} m`);
+}
+{
+  // looking down more steeply the camera would be above the deck: it comes down under it, smoothly
+  const g = levels(), v = carAt(g, -40, 188, -Math.PI / 2, 12, 0);
+  let camTop = 0, open = 0, step = 0, near = 99, ly = null;
+  g.cam.pitch = -0.75;
+  run(g, 60, 8, () => { g.input.moveY = v.speed < 12 ? 1 : 0; g.cam.pitch = -0.75; g.cam.idle = 0; }, (t) => {
+    const c = g.camera.position;
+    if (Math.abs(c.x) < 6) camTop = Math.max(camTop, c.y);
+    if (c.x < -25 && t > 0.5) open = Math.max(open, c.y);
+    if (ly !== null && t > 0.5) step = Math.max(step, Math.abs(c.y - ly));
+    ly = c.y; near = Math.min(near, c.distanceTo(v.pos));
+  });
+  check('the camera comes down to pass under a deck', open > 5.5 && camTop < 5 && step < 0.25 && near > 4 && g.cam.drop < 0.5,
+    `${open.toFixed(1)} m in the open, ${camTop.toFixed(2)} m under, ${(step * 100).toFixed(0)} cm a frame, nearest ${near.toFixed(1)} m`);
+  const g2 = world([{ x0: -5, x1: 5, z0: 3, z1: 12, y0: 0, y1: 4 }]);
+  g2.cam.pitch = -0.7;
+  run(g2, 60, 1.5, null);
+  check('a low building behind does not pull the camera down into it', g2.cam.drop === 0, `drop ${g2.cam.drop.toFixed(2)}`);
+}
+{
+  const g = levels(), v = carAt(g, 0, 170, -0.7, 30);
+  let far = 0, low = 99;
+  run(g, 60, 3, () => { g.input.moveY = 1; }, () => { far = Math.max(far, Math.abs(v.p.x)); low = Math.min(low, v.p.y - deckY(-v.p.z)); });
+  check('a parapet stops a car', far < 6 - 0.9 && low > -0.02, `x at most ${far.toFixed(2)}`);
+}
+{
+  // getting out keeps the level, and what is on another level is not offered
+  const g = levels(), v = carAt(g, 2, 80, 0, 0);
+  run(g, 60, 0.5, null);
+  g.vehicles.exit();
+  run(g, 60, 0.5, null);
+  const p = g.player.p;
+  check('leaving a car on a ramp stays on the ramp', Math.abs(p.y - deckY(-p.z)) < 0.01 && p.y > 2, `y ${p.y.toFixed(2)}`);
+  const g2 = levels(), w = carAt(g2, 0, 188, 0, 0);
+  g2.vehicles.exit();
+  check('a car overhead is not offered from the street', g2.vehicles.nearest(new THREE.Vector3(w.p.x, 0, w.p.z), 2.6) === null && g2.vehicles.nearest(w.p, 2.6) === w);
+}
+{
+  // reset, fast travel and saves keep the level
+  const g = levels(), city = mockCity(g);
+  const lv = Float32Array.from(PROFILE.flatMap(([s, y]) => [s, y]));
+  city.graph = { edges: [{ pts: [-40, -188, 40, -188], w: 10, lv: null }, { pts: [0, 0, 0, -400], w: 10, lv }] };
+  const v = carAt(g, 3, 190, 0, 0);
+  g.input.press('KeyR'); run(g, 60, 0.3, null);
+  check('reset on the deck stays on the deck road', v.p.y === 5.9 && Math.abs(v.p.x) < 0.01, `x ${v.p.x.toFixed(1)} y ${v.p.y}`);
+  for (const q of [v.p, v.prev, v.pos]) q.set(3, 0, -185);
+  g.input.press('KeyR'); run(g, 60, 0.3, null);
+  check('reset on the street stays on the street', v.p.y === 0 && v.p.z === -188, `z ${v.p.z.toFixed(1)} y ${v.p.y}`);
+  for (const [label, drive] of [['in a car', true], ['on foot', false]]) {
+    const g3 = levels(); mockCity(g3); g3.spawn = { x: 100, z: 0, yaw: 0 };
+    const w = carAt(g3, 0, 200, 0, 0);
+    if (!drive) g3.vehicles.exit();
+    run(g3, 60, 0.5, null);
+    const data = capture(g3);
+    await restore(g3, data);
+    run(g3, 60, 0.5, null);
+    const car = g3.vehicles.current ?? g3.vehicles.lastUsed;
+    check(`a save ${label} on the deck loads on the deck`, data.y === 5.9 && g3.player.pos.y === 5.9 && car?.p.y === 5.9 && !!w, `saved ${data.y}, now ${g3.player.pos.y}, car ${car?.p.y}`);
+  }
+  const g4 = levels(); mockCity(g4);
+  g4.player.teleport(0, -188, 5.9);
+  run(g4, 60, 0.2, null);
+  g4.input.press('Space'); run(g4, 60, 0.2, null);
+  const air = capture(g4);
+  check('saved in mid jump on a deck: still up there', g4.player.p.y > 6.5 && air.y === 5.9, `at ${g4.player.p.y.toFixed(2)}, saved ${air.y}`);
+  run(g4, 60, 1.5, null);
+  const trip = g4.player.travel(30, 100);
+  await null; await null;
+  run(g4, 60, 1, null);
+  check('fast travel from a deck lands on the ground', await trip && g4.player.p.y === 0 && g4.player.p.z > 0, `y ${g4.player.p.y}`);
+}
+for (const speed of ['run', 'dash and slide']) {
+  for (const [name, from, yaw] of [['up 5 %', 40, 0], ['down 9 %', 290, 0], ['up 9 %', 355, Math.PI]]) {
+    const g = levels(), p = g.player;
+    p.teleport(0, -from, deckY(from));
+    g.cam.yaw = yaw;
+    let off = 0, air = 0, bob = 0, kink = 0, ly = null, ld = 0, n = 0;
+    run(g, 60, 3, (t, g2, i) => {
+      g.input.moveY = 1;
+      if (speed !== 'run' && at(i, 60, 1)) g.input.press('ShiftLeft');
+      if (speed !== 'run' && at(i, 60, 1.1)) g.input.press('KeyC');
+    }, () => {
+      off = Math.max(off, Math.abs(p.p.y - deckY(-p.p.z)));
+      if (!p.grounded) air++;
+      bob = Math.max(bob, Math.abs(p.stepOff));
+      const d = ly === null ? 0 : g.camera.position.y - ly;
+      if (n++ > 30) kink = Math.max(kink, Math.abs(d - ld));
+      ld = d; ly = g.camera.position.y;
+    });
+    check(`${speed} ${name}: smooth`, off < 0.02 && !air && bob < 0.02 && kink < 0.03, `off ${(off * 100).toFixed(1)} cm, airborne ${air}, offset ${(bob * 100).toFixed(1)} cm, camera change ${(kink * 100).toFixed(1)} cm a frame`);
+  }
+}
+{
+  const g = levels(), p = g.player;
+  p.teleport(0, -60, deckY(60));
+  run(g, 60, 1.5, (t, g2, i) => { g.input.moveY = 1; if (i === 10) g.input.press('Space'); });
+  check('a jump on a ramp lands on it', p.grounded && Math.abs(p.p.y - deckY(-p.p.z)) < 0.01, `y ${p.p.y.toFixed(2)}`);
+  g.input.moveY = 0; g.input.held.clear();
+  p.teleport(0, -188, 5.9); g.cam.snap(0); g.cam.pitch = 0.9;
+  run(g, 60, 1.5, null);
+  check('looking up on a deck, the camera stays above it', g.camera.position.y > 5.9 + 0.2, `y ${g.camera.position.y.toFixed(2)}`);
+  p.teleport(0, -188, 0); g.cam.snap(Math.PI / 2); g.cam.pitch = -1.1;
+  run(g, 60, 1.5, null);
+  check('looking down under a deck, the camera stays below it', g.camera.position.y < 5 && p.p.y === 0, `y ${g.camera.position.y.toFixed(2)}`);
+}
+{
+  const g = levels(), h = g.vehicles.spawn('heli', 0, -188, 0);
+  for (const q of [h.p, h.prev, h.pos]) q.set(0, 0, -188);
+  g.vehicles.enter(h);
+  let top = 0;
+  run(g, 60, 3, () => { g.input.held.add('Space'); }, () => { top = Math.max(top, h.p.y); });
+  check('a helicopter cannot climb through a deck', top < 5 - 2, `highest ${top.toFixed(2)}`);
+  g.input.held.clear();
+  h.p.set(0, 20, -188); h.prev.copy(h.p); h.vel.set(0, 0, 0); h.grounded = false;
+  run(g, 60, 5, () => { g.input.held.add('KeyC'); });
+  check('and lands on top of one', h.grounded && h.p.y === 5.9, `y ${h.p.y.toFixed(2)}`);
 }
 console.log(failed ? `${failed} FAILED` : 'all passed');
 process.exit(failed ? 1 : 0);

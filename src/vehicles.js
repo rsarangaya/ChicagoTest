@@ -1,5 +1,6 @@
 // Car, boat and helicopter: arcade physics stepped at 1/120 s, entering/exiting and parked vehicles.
 import * as THREE from 'three/webgpu';
+import { heightAt } from './regions.js';
 import {
   CAR, carGeometry, wheelGeometry, boatGeometry, BOAT_SEAT, heliGeometry, rotorGeometry, tailRotorGeometry, HELI, paintMaterial,
 } from './body.js';
@@ -126,6 +127,7 @@ export class Vehicles {
     this.free = { car: [], boat: [], heli: [] };
     this.lastUsed = null;
     this.current = null;
+    this.heightAt = heightAt; // road surface of a graph edge, metres along it
     this.promptText = null;
     this.tmp = new THREE.Vector3();
     this.side = new THREE.Vector3();
@@ -389,8 +391,11 @@ export class Vehicles {
   reset(v) {
     const col = this.game.col;
     if (v.type === 'car') {
-      const s = this._roadSpot(v.p.x, v.p.z);
-      if (s) { v.p.set(s.x, col?.floor(s.x, s.z, 1) ?? 0, s.z); v.pyaw = s.yaw; }
+      const s = this._roadSpot(v.p.x, v.p.z, v.p.y);
+      if (s) {
+        const y = col?.floor(s.x, s.z, s.y + 1) ?? s.y;
+        v.p.set(s.x, y > -Infinity ? y : s.y, s.z); v.pyaw = s.yaw;
+      }
       else { v.p.set(v.home.x, v.home.y, v.home.z); v.pyaw = v.home.yaw; }
     } else if (v.type === 'boat') {
       const s = this._findWater(v.p.x, v.p.z, 200);
@@ -404,19 +409,25 @@ export class Vehicles {
 
   /* ---------------------------------------------------------------- finding spots */
 
-  _roadSpot(x, z) {
+  // the nearest road; with y, the nearest on that level (another level only if there is none)
+  _roadSpot(x, z, y) {
     const graph = this.game.city?.graph;
     if (!graph?.edges) return null;
     let best = null, bd = 1e9;
     for (const e of graph.edges) {
       if (!e) continue; // freed slot
       const p = e.pts;
-      for (let i = 0; i + 3 < p.length; i += 2) {
-        const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l2 = dx * dx + dz * dz;
+      for (let i = 0, along = 0; i + 3 < p.length; i += 2) {
+        const dx = p[i + 2] - p[i], dz = p[i + 3] - p[i + 1], l2 = dx * dx + dz * dz, l = Math.sqrt(l2), from = along;
+        along += l;
         if (l2 < 1) continue;
         const t = clamp(((x - p[i]) * dx + (z - p[i + 1]) * dz) / l2, 0, 1);
-        const qx = p[i] + dx * t, qz = p[i + 1] + dz * t, d = (qx - x) ** 2 + (qz - z) ** 2;
-        if (d < bd) { bd = d; best = { x: qx, z: qz, yaw: Math.atan2(-dx, -dz) }; }
+        const qx = p[i] + dx * t, qz = p[i + 1] + dz * t;
+        let d = (qx - x) ** 2 + (qz - z) ** 2;
+        if (d >= bd) continue;
+        const h = e.lv ? this.heightAt(e, from + t * l) : 0;
+        if (y !== undefined && Math.abs(h - y) > 3) d += 1e8;
+        if (d < bd) { bd = d; best = { x: qx, y: h, z: qz, yaw: Math.atan2(-dx, -dz) }; }
       }
     }
     return best;
@@ -535,7 +546,7 @@ export class Vehicles {
       if (this.edgeI >= edges.length) { this.edgeI = 0; return; }
       const id = this.edgeI++, e = edges[id];
       // 10 m clear of both ends; residential streets wide enough for it are lined by traffic.js itself
-      if (!e || e.cls < 4 || (traffic?.parked && (e.cls === 5 || e.cls === 6) && e.w >= 8)) continue;
+      if (!e || e.lv || e.cls < 4 || (traffic?.parked && (e.cls === 5 || e.cls === 6) && e.w >= 8)) continue;
       const p = e.pts;
       if (Math.abs(p[0] - me.x) > 200 + (e.len ?? 400) || Math.abs(p[1] - me.z) > 200 + (e.len ?? 400)) continue;
       let len = 0;
@@ -565,7 +576,7 @@ export class Vehicles {
     const edges = this.game.city.graph.edges;
     for (let n = 0; n < edges.length; n++) {
       const e = edges[n];
-      if (!e || e === own) continue;
+      if (!e || e === own || e.lv) continue;
       const p = e.pts, far = (e.len ?? 500) + 20;
       if (Math.abs(p[0] - x) > far || Math.abs(p[1] - z) > far) continue;
       for (let i = 0; i + 3 < p.length; i += 2) {
@@ -594,7 +605,8 @@ export class Vehicles {
       if (col.floor(px, pz, 0.6) > 0.05 || (edge && this._inOtherRoad(px, pz, edge))) return false;
     }
     this.parkX = x; this.parkZ = z; this.parkFx = fx; this.parkFz = fz; this.parkHit = false;
-    forProps(this.game.city, x, z, 3, this._parkProp ??= (px, pz, r) => {
+    forProps(this.game.city, x, z, 3, this._parkProp ??= (px, pz, r, m, o) => {
+      if (m && m[o + 13] > 3) return; // on a deck overhead
       const dx = px - this.parkX, dz = pz - this.parkZ;
       if (Math.abs(dx * this.parkFx + dz * this.parkFz) < 2.35 + r && Math.abs(dz * this.parkFx - dx * this.parkFz) < 1.05 + r) this.parkHit = true;
     });
@@ -685,7 +697,7 @@ export class Vehicles {
       v.prevVf = vf;
       v.leanP += (acc * 0.0032 - v.leanP) * damp(7, dt);
       v.leanR += (clamp(v.yawRate * vf * 0.0035 + vr * 0.004, -0.08, 0.08) - v.leanR) * damp(7, dt);
-      v.pitch += (v.groundPitch - v.pitch) * damp(v.grounded ? 16 : 2, dt);
+      v.pitch += (v.groundPitch - v.pitch) * damp(v.grounded ? 16 + v.speed * 0.5 : 2, dt); // quicker at speed, where slopes change sooner
       v.roll += (v.groundRoll - v.roll) * damp(v.grounded ? 16 : 2, dt);
       pitch = v.pitch; roll = v.roll;
       if (v.occupied || v.awake) {
@@ -758,7 +770,10 @@ export class Vehicles {
     }
     if (v.type !== 'car') return;
     this.propV = v; this.propBounce = bounce;
-    forProps(this.game.city, v.p.x, v.p.z, 3.2, this._propHit ??= (px, pz, r) => this._circle(this.propV, px, pz, r, this.propBounce));
+    forProps(this.game.city, v.p.x, v.p.z, 3.2, this._propHit ??= (px, pz, r, m, o) => {
+      if (m && Math.abs(m[o + 13] - this.propV.p.y) > 3) return; // on another level
+      this._circle(this.propV, px, pz, r, this.propBounce);
+    });
   }
 
   // n = wall normal, (rx,rz) = contact relative to the middle
@@ -941,32 +956,34 @@ export class Vehicles {
     let ground = -Infinity;
     if (n >= 2 || c >= WATER_Y) {
       const base = c >= WATER_Y ? c : Math.max(f, b, l, r);
-      if (!(f >= WATER_Y)) f = base;
-      if (!(b >= WATER_Y)) b = base;
-      if (!(l >= WATER_Y)) l = base;
-      if (!(r >= WATER_Y)) r = base;
+      // a point out past the edge of a deck finds the street far below: it says nothing about this surface
+      if (!(f >= base - 0.8)) f = base;
+      if (!(b >= base - 0.8)) b = base;
+      if (!(l >= base - 0.8)) l = base;
+      if (!(r >= base - 0.8)) r = base;
       ground = Math.max((f + b) / 2, (l + r) / 2);
       if (c > ground) ground = c;
     }
 
     vel.y -= 24 * h;
     const ny = p.y + vel.y * h;
-    if (v.sink <= 0 && ny <= ground + 0.02) {
-      const was = v.grounded;
-      if (was) {
-        v.visY = clamp(v.visY + p.y - ground, -0.3, 0.3);
-        // climbing speed carries over a crest
-        vel.y = clamp((ground - p.y) / h, -2, 7);
+    // On the ground the car follows it, up or down, so a crest or the foot of a ramp throws nothing into the air;
+    // only a real drop, further than any slope falls in one step, does.
+    if (v.sink <= 0 && (ny <= ground + 0.02 || (v.grounded && p.y - ground < 0.3))) {
+      if (v.grounded) {
+        const rise = ground - p.y;
+        // the body eases over kerbs; a slope changes too little in a step to count as one
+        if (Math.abs(rise) > 0.055) v.visY = clamp(v.visY - rise, -0.3, 0.3);
+        vel.y = clamp(rise / h, -6, 6); // what it leaves a ledge with
       } else {
         if (vel.y < -7) v.visY = -Math.min(0.2, -vel.y * 0.01);
         vel.y = 0;
       }
       p.y = ground; v.grounded = true;
       v.groundPitch = Math.atan2(f - b, 2.8); v.groundRoll = Math.atan2(r - l, 1.6);
-    } else if (v.grounded && v.sink <= 0 && p.y - ground < 0.3 && vel.y <= 0.5) {
-      v.visY += p.y - ground; p.y = ground; vel.y = 0;
-      v.groundPitch = Math.atan2(f - b, 2.8); v.groundRoll = Math.atan2(r - l, 1.6);
     } else {
+      // leaving a ledge: a kerb's worth of speed is not a launch
+      if (v.grounded && vel.y > 0 && p.y - ground < 1) vel.y = 0;
       p.y = ny; v.grounded = false;
       v.groundPitch = clamp(vel.y * 0.018, -0.35, 0.3); v.groundRoll = 0;
     }

@@ -95,8 +95,15 @@ export class Store {
 const spotOf = (v) => ({ type: v.type, x: v.pos.x, y: v.pos.y, z: v.pos.z, yaw: v.yaw, color: typeof v.color === 'number' ? v.color : undefined });
 
 // open pavement near (x, z); over water or with nothing loaded, the last safe ground
-function pavement(game, x, z) {
+function pavement(game, x, z, y, riding) {
   const P = game.player;
+  // up on a deck stay up there: the last ground stood on, if it is close by and on this level
+  if (!riding && y > 2) {
+    const last = P.safe;
+    if (last && Math.hypot(last.x - x, last.z - z) < 40 && last.y > 2 && Math.abs(last.y - y) < 3) return last;
+    const deck = game.col?.floor?.(x, z, y + 0.5);
+    if (deck > 2 && y - deck < 3) return { x, y: deck, z };
+  }
   const s = P._landingSpot?.(x, z);
   if (s) return s;
   return P.safe && (P.safe.x || P.safe.z) ? P.safe : game.spawn;
@@ -118,7 +125,7 @@ export function capture(game, now = Date.now()) {
   } else if (!driving && !riding && P.grounded && !['swim', 'knocked', 'air'].includes(P.state)) {
     ({ x, y, z } = P.pos);
   } else {
-    const from = driving ? driving.pos : P.pos, s = pavement(game, from.x, from.z);
+    const from = driving ? driving.pos : P.pos, s = pavement(game, from.x, from.z, from.y, riding);
     ({ x, y, z } = s);
     // a flying helicopter comes back standing where the player does
     if (vehicle && !settled(car)) vehicle = { ...vehicle, x: x + 4, y, z };

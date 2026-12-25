@@ -54,6 +54,7 @@ export class CameraRig {
     this.ready = false;
     this.mode = 'foot';
     this.lift = 0;       // height added to clear a car, or taken off to duck under a tree
+    this.drop = 0;       // how far the boom is lowered to stay under a deck
     this.want = 0; this.short = 0; this.eye = new THREE.Vector3(); this.push = new THREE.Vector3();
     this.tree = (x, z, r, m, o, isTree) => { if (isTree) this._underTree(x, z, m, o); };
   }
@@ -70,7 +71,7 @@ export class CameraRig {
   // raise over a car or bus the camera would be in: (x, z) its middle, (hx, hz) its heading
   _overCar(x, z, hx, hz, half, top) {
     const p = this.eye, dx = p.x - x, dz = p.z - z;
-    if (Math.abs(dx * hx + dz * hz) > half + 0.4 || Math.abs(dz * hx - dx * hz) > 1.5 || p.y > top + 0.3) return;
+    if (Math.abs(dx * hx + dz * hz) > half + 0.4 || Math.abs(dz * hx - dx * hz) > 1.5 || p.y > top + 0.3 || p.y < top - 2.5) return; // nor one on a deck overhead
     this.want = Math.max(this.want, top + 0.3 - p.y);
   }
 
@@ -86,11 +87,11 @@ export class CameraRig {
     const T = g.traffic, parked = T?.parked;
     for (let i = 0; parked && i < parked.n; i++) {
       const x = parked.pos[i * 4], z = parked.pos[i * 4 + 1];
-      if (Math.abs(x - p.x) < 4 && Math.abs(z - p.z) < 4) this._overCar(x, z, parked.pos[i * 4 + 2], parked.pos[i * 4 + 3], 2.25, 1.35);
+      if (Math.abs(x - p.x) < 4 && Math.abs(z - p.z) < 4) this._overCar(x, z, parked.pos[i * 4 + 2], parked.pos[i * 4 + 3], 2.25, (parked.y?.[i] ?? 0) + 1.35);
     }
     for (let i = 0; T?.cars && i < T.total; i++) {
       const c = T.cars[i];
-      if (c.active && Math.abs(c.x - p.x) < 8 && Math.abs(c.z - p.z) < 8) this._overCar(c.x, c.z, c.hx, c.hz, c.half, c.half > 3 ? 3.2 : 1.5);
+      if (c.active && Math.abs(c.x - p.x) < 8 && Math.abs(c.z - p.z) < 8) this._overCar(c.x, c.z, c.hx, c.hz, c.half, (c.y ?? 0) + (c.half > 3 ? 3.2 : 1.5));
     }
     if (this.want === 0 && !player.vehicle) forProps(g.city, p.x, p.z, 6, this.tree);   // 6: the widest park crown reaches 5.2 m
     return this.want;
@@ -205,12 +206,31 @@ export class CameraRig {
       }
     }
 
+    // Under a deck or an overpass the camera comes down below it instead of being pulled in: looked for over the
+    // head and where the camera wants to be, so it is already coming down as the edge reaches it.
+    let drop = 0;
+    if (col && mode !== 'interior' && !g.train?.under) {
+      const ex = ax - fx * p.dist, ey = ay - fy * p.dist, ez = az - fz * p.dist, up = ey - headY + 0.75; // room for the boom rays below the underside
+      if (up > 0.75) {
+        let over = col.ray(tx, headY, tz, 0, 1, 0, up);
+        const back = col.ray(ex, headY, ez, 0, 1, 0, up);
+        if (back < over) {
+          // not the roof of a building behind: only what can be reached from the head without passing a wall
+          const dx = ex - tx, dz = ez - tz, len = Math.hypot(dx, dz);
+          if (len < 0.1 || col.ray(tx, headY, tz, dx / len, 0, dz / len, len) >= len) over = back;
+        }
+        if (over < up && over > 1) drop = up - over;
+      }
+    }
+    this.drop += (drop - this.drop) * (snapped ? 1 : damp(drop > this.drop ? 7 : 3, dt));
+    const low = this.drop / p.dist;
+
     // boom: several offset rays, pull in at once, ease back out
     let allow = p.dist;
     if (col && !g.train?.under) {
       for (let i = 0; i < OFFS.length; i += 2) {
         const o = OFFS[i], oy = OFFS[i + 1];
-        let dx = -fx * p.dist + rx * o, dy = -fy * p.dist + oy, dz = -fz * p.dist + rz * o;
+        let dx = -fx * p.dist + rx * o, dy = -fy * p.dist + oy - this.drop, dz = -fz * p.dist + rz * o;
         const len = Math.hypot(dx, dy, dz);
         dx /= len; dy /= len; dz /= len;
         const hit = col.ray(ax, ay, az, dx, dy, dz, len + 0.25);
@@ -221,13 +241,13 @@ export class CameraRig {
     if (g.train?.push && (mode === 'interior' || g.train.nearDist < 30)) {
       const t = this.tmp, inside = mode === 'interior', step = inside ? 0.2 : 0.35;
       for (let d = 0.25; d <= allow; d += step) {
-        t.set(ax - fx * d, ay - fy * d, az - fz * d);
+        t.set(ax - fx * d, ay - (fy + low) * d, az - fz * d);
         if (g.train.push(t, inside ? 0.18 : 0.3, t.y - 0.1, t.y + 0.1)) { allow = Math.max(0.15, d - step); break; }
       }
     }
     this.dist = allow < this.dist ? allow : this.dist + (allow - this.dist) * damp(4.5, dt);
 
-    let px = ax - fx * this.dist, py = ay - fy * this.dist, pz = az - fz * this.dist;
+    let px = ax - fx * this.dist, py = ay - (fy + low) * this.dist, pz = az - fz * this.dist;
     if (roofY < Infinity) py = Math.min(py, roofY - 0.3);
     if (py < WATER_Y + 0.35 && !g.train?.under && !(col && col.floor(px, pz, py) > -Infinity)) py = WATER_Y + 0.35;
 
@@ -286,7 +306,7 @@ export class CameraRig {
       }
     }
     cam.position.set(px, py, pz);
-    cam.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    cam.rotation.set(this.pitch + Math.atan(low), this.yaw, 0, 'YXZ'); // still looking at the same spot
 
     if (Math.abs(cam.fov - fov) > 0.01 || cam.near !== near) { cam.fov = fov; cam.near = near; cam.updateProjectionMatrix(); }
 

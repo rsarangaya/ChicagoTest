@@ -289,7 +289,7 @@ export class Player {
     this.mode = 'foot'; this.vehicle = null; this.root.visible = true;
     this.teleport(spot.x, spot.z, spot.y);
     // look down the street, not into a shop window
-    const road = this.game.vehicles?._roadSpot?.(spot.x, spot.z);
+    const road = this.game.vehicles?._roadSpot?.(spot.x, spot.z, spot.y);
     if (road) this.yaw = road.yaw;
     this.root.rotation.set(0, this.yaw, 0);
     this.game.cam?.snap?.(this.yaw);
@@ -822,7 +822,7 @@ export class Player {
 
     if (was && v.y <= 0 && g >= p.y - STEP && (g >= WATER_Y || g === gt)) {
       // follow the ground: steps up and small ledges down, hidden by the visual offset
-      if (Math.abs(g - p.y) > 0.015) this.stepOff = clamp(this.stepOff + oldY - g, -0.5, 0.5);
+      if (Math.abs(g - p.y) > 0.045) this.stepOff = clamp(this.stepOff + oldY - g, -0.5, 0.5);
       p.y = g; this.grounded = true;
     } else if (v.y <= 0 && g >= p.y && (g >= WATER_Y || g === gt)) {
       const impact = -v.y;
