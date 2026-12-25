@@ -12,7 +12,7 @@ CLS = ["motorway", "trunk", "primary", "secondary", "tertiary", "residential", "
 UNDERPASS = 300   # metres
 # main streets the data puts below ground where they only pass under railway viaducts at street level (the Kennedy in
 # Hubbard's Cave among them): downtown, or too long together for the rule in pieces(), and the street would end there
-UNDER_VIADUCTS = ("Kennedy Expressway", "West Washington Street", "West 51st Street", "South Damen Avenue", "South Clark Street")
+UNDER_VIADUCTS = ("Kennedy Expressway", "West Washington Street", "West 51st Street", "South Damen Avenue")
 FOOT = ("footway", "path", "cycleway", "pedestrian")
 SUFFIX = dict(Street="St", Avenue="Ave", Drive="Dr", Boulevard="Blvd", Place="Pl", Court="Ct", Road="Rd", Parkway="Pkwy",
               Lane="Ln", Terrace="Ter", Plaza="Plz", Expressway="Expy", Highway="Hwy")

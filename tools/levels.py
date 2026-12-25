@@ -119,7 +119,9 @@ def source(D):
             p = g if (a, b) == (0.0, 1.0) else ops.substring(g, a, b, normalized=True)
             if p.geom_type != "LineString": continue
             if s["subtype"] == "road":
-                if s["class"] in CLS: road.append((CLS.index(s["class"]), lv, "is_bridge" in fl, "is_tunnel" in fl, p))
+                tun = "is_tunnel" in fl
+                if tun and lv == 0 and s["class"] == "motorway" and g.intersects(box(*DT)): tun, lv = False, 1   # as tools/roads.py
+                if s["class"] in CLS: road.append((CLS.index(s["class"]), lv, "is_bridge" in fl, tun, p))
             elif "is_tunnel" not in fl and lv == 0: rail.append(p)
     return road, rail
 
