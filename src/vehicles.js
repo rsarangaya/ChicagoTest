@@ -28,8 +28,12 @@ const COLORS = [0xd8432f, 0x2f6fd8, 0xf2b632, 0x2fa37a, 0xe8e4da, 0x5b4a9e, 0x33
 // from the middle. grip is the most the tyres give sideways on dry asphalt, inertia the yaw inertia per kg (m2),
 // loose how readily power steps the tail out, soft how far the body leans.
 export const CAR_TYPES = {
-  sedan: { mass: 1450, accel: 6.35, top: 53, brake: 12, grip: 15.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1 },
+  sedan: { mass: 1450, accel: 8, top: 53, brake: 12, grip: 15.5, front: 1.4, rear: 1.4, inertia: 2.2, loose: 0.48, soft: 1 },
 };
+// the automatic box, as shares of the top speed where each gear ends and of the first gear's pull
+const GEAR_TOP = [0.18, 0.31, 0.45, 0.61, 0.78, 1], GEAR_PULL = [1, 0.84, 0.7, 0.58, 0.47, 0.39];
+const SHIFT = 0.18; // s with little pull while it changes
+const curve = (x) => 1 - 0.35 * (x - 0.6) * (x - 0.6); // pull across one gear
 const PEAK = 0.11; // slip angle at which a tyre gives its most, rad
 // share of that most at slip angle a: rises quickly, then falls only a little, so a slide can be caught
 function tyre(a) {
@@ -124,6 +128,7 @@ class Vehicle {
     this.driftK = 0; this.driftDir = 0; this.calm = 0; this.lastIn = 0; this.flickT = 0; // drifting: how far, which way
     this.ax = 0; this.ay = 0; this.pitchV = 0; this.rollV = 0; // filtered accelerations (forward, right), the body's springs
     this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
+    this.gear = 0; this.shiftT = 0; this.rpm = 0.2; this.lamps = 0;
     this.grounded = true; this.awake = false; this.sink = 0;
     this.visY = 0; this.pitch = 0; this.roll = 0; this.leanP = 0; this.leanR = 0; this.spin = 0; this.rotorSpeed = 0; this.rotorA = 0;
     this.groundPitch = 0; this.groundRoll = 0; this.bumpT = 0;
@@ -156,7 +161,7 @@ export class Vehicles {
   _geometry() {
     this.geo ??= {
       carFull: carGeometry(), car: carGeometry({ wheels: false }), wheel: wheelGeometry(), boat: boatGeometry(),
-      heli: heliGeometry(), rotor: rotorGeometry(), tail: tailRotorGeometry(),
+      heli: heliGeometry(), rotor: rotorGeometry(), tail: tailRotorGeometry(), lit: [],
     };
     return this.geo;
   }
@@ -196,6 +201,7 @@ export class Vehicles {
   // meshes are kept and reused, so driving across the city does not churn GPU objects
   _reuse(v, x, y, z, yaw, color) {
     const { group, body, wheels, merged, rotor, tail } = v;
+    if (v.type === 'car') this._lamps(v, 0);
     Object.assign(v, new Vehicle(v.type, x, y, z, yaw, color), { group, body, wheels, merged, rotor, tail });
     const mat = this._material(color);
     group.traverse((o) => { if (o.isMesh) o.material = mat; });
@@ -286,7 +292,7 @@ export class Vehicles {
     this.lastUsed = v;
     v.occupied = true; v.awake = true; v.steer = 0;
     v.p.copy(v.pos); v.prev.copy(v.pos); v.pyaw = v.prevYaw = v.yaw;
-    v.driftK = v.driftDir = v.lastIn = v.flickT = 0;
+    v.driftK = v.driftDir = v.lastIn = v.flickT = v.gear = v.shiftT = 0;
     this._detailed(v, true);
     player.enterVehicle(v);
     player.root.visible = v.type === 'boat';
@@ -714,6 +720,7 @@ export class Vehicles {
       pitch = v.pitch; roll = v.roll;
       if (v.occupied || v.awake) {
         v.body.rotation.set(v.leanP, 0, -v.leanR);
+        this._lamps(v, v.occupied ? (v.braking || (this.game.input?.down('Space') && v.speed > 0.5) ? 1 : 0) | (v.reversing ? 2 : 0) : 0);
         v.spin -= vf * dt / CAR.wheelR;
         for (let i = 0; i < 4; i++) {
           const w = v.wheels[i];
@@ -756,7 +763,7 @@ export class Vehicles {
     if (v.p.y < -30) this.reset(v);
     // go to sleep once nobody is in it and nothing moves
     if (!v.occupied && v.grounded && v.sink <= 0 && v.vel.x ** 2 + v.vel.z ** 2 < 0.02 && (v.type !== 'heli' || v.rotorSpeed < 1)) {
-      if (v.type === 'car') { v.leanP = v.leanR = v.pitchV = v.rollV = v.ax = v.ay = v.driftK = 0; v.body.rotation.set(0, 0, 0); }
+      if (v.type === 'car') { this._lamps(v, 0); v.rpm = 0.2; v.gear = 0; v.leanP = v.leanR = v.pitchV = v.rollV = v.ax = v.ay = v.driftK = 0; v.body.rotation.set(0, 0, 0); }
       v.vel.set(0, 0, 0); v.awake = false; v.prev.copy(v.p); v.pos.copy(v.p); v.speed = 0; v.yawRate = 0;
       this._detailed(v, false);
     }
@@ -924,6 +931,7 @@ export class Vehicles {
     if (!v.grounded || v.sink > 0) {
       v.yawRate *= Math.exp(-0.5 * h);
       v.braking = v.reversing = false;
+      v.rpm += (0.2 + 0.7 * Math.abs(throttle) - v.rpm) * damp(5, h); // the wheels spin free
       v.ax -= v.ax * damp(8, h); v.ay -= v.ay * damp(8, h);
       this._lean(v, h, T);
       return;
@@ -941,8 +949,9 @@ export class Vehicles {
     v.braking = (throttle > 0 && vf < -0.5) || (throttle < 0 && vf > 0.5);
     v.reversing = throttle < 0 && !v.braking;
     if (v.braking) a = T.brake * throttle * (throttle > 0 ? 1.3 : 1);
-    else if (throttle > 0) a = T.accel * Math.max(0, 1 - (vf / T.top) ** 2) * throttle;
+    else if (throttle > 0) a = this._engine(v, vf, T) * throttle;
     else if (throttle < 0) a = vf > -12 ? 6 * throttle : 0;
+    this._gears(v, vf, T, h);
     let drag = !throttle ? (input ? 1.6 + vf * vf * 0.001 : 6) : 0;
     if (hand) drag += 3.5;
 
@@ -984,7 +993,7 @@ export class Vehicles {
       // in a drift the path bends by how much you steer into it, and the nose holds an angle to the path
       const into = clamp(steerIn * v.driftDir, -1, 1), dir = v.driftDir, k = v.driftK;
       const bend = dir * mu * Math.max(0, 0.5 + 0.3 * into) * Math.min(1, Math.abs(beta) / 0.4 + Math.max(0, into));
-      const push = Math.max(0, throttle) * T.accel * Math.max(0, 1 - (speed / (T.top * 0.6)) ** 2) * 0.7 - 1.2 - (hand ? 4 : 0);
+      const push = Math.max(0, throttle) * this._engine(v, speed, T) * Math.max(0, 1 - (speed / (T.top * 0.6)) ** 2) * 0.7 - 1.2 - (hand ? 4 : 0);
       const ux = vel.x / speed, uz = vel.z / speed;
       ax += (ux * push - uz * bend - ax) * k; az += (uz * push + ux * bend - az) * k;
       // letting go of the wheel or counter-steering straightens it up
@@ -1011,6 +1020,32 @@ export class Vehicles {
     v.ax += (clamp(along - ahead * drag, -18, 18) - v.ax) * damp(8, h);
     v.ay += (clamp(ax * rx + az * rz, -20, 20) - v.ay) * damp(8, h);
     this._lean(v, h, T);
+  }
+
+  // pull of the gear it is in, less the air and rolling resistance that set the top speed
+  _engine(v, vf, T) {
+    const g = v.gear, x = clamp(vf / (GEAR_TOP[g] * T.top), 0, 1.05);
+    const air = (T.accel * GEAR_PULL[5] * curve(1) - 0.3) / (T.top * T.top);
+    return T.accel * GEAR_PULL[g] * curve(x) * (v.shiftT > 0 ? 0.3 : 1) - 0.3 - air * vf * vf;
+  }
+
+  _gears(v, vf, T, h) {
+    v.shiftT = Math.max(0, v.shiftT - h);
+    if (vf < 0.5) v.gear = 0;
+    else if (v.shiftT <= 0 && v.gear < 5 && vf > GEAR_TOP[v.gear] * T.top) { v.gear++; v.shiftT = SHIFT; }
+    else while (v.gear > 0 && vf < GEAR_TOP[v.gear - 1] * T.top * 0.86) v.gear--;
+    let rpm = v.reversing ? Math.abs(vf) / 12 : Math.abs(vf) / (GEAR_TOP[v.gear] * T.top);
+    // pulling away, the clutch lets the engine run ahead of the wheels
+    if (v.gear === 0) rpm = Math.max(rpm, 0.55 * Math.abs(v.throttle));
+    v.rpm += (clamp(0.2 + 0.8 * rpm, 0.2, 1) - v.rpm) * damp(14, h);
+  }
+
+  // the lit tail lamps are other shapes of the same body: nothing more to draw
+  _lamps(v, mask) {
+    if (mask === v.lamps) return;
+    v.lamps = mask;
+    const g = this._geometry();
+    v.body.children[0].geometry = mask ? (g.lit[mask] ??= carGeometry({ wheels: false, brake: !!(mask & 1), reverse: !!(mask & 2) })) : g.car;
   }
 
   // the body pitches and rolls on a damped spring

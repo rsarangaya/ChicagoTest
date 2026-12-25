@@ -146,6 +146,21 @@ compare('car turn + handbrake', 5, (t, g) => {
   check('car top speed', v.speed * 3.6 > 170 && v.speed * 3.6 < 200, `${(v.speed * 3.6).toFixed(0)} km/h`);
 }
 {
+  // six gears, the revs falling on each change, and the lamps
+  const g = world([]), v = car(g);
+  let gear = 0, falls = 0, peak = 0;
+  run(g, 60, 20, () => { g.input.moveY = 1; if (v.p.z < -1500) v.p.z += 3000, v.prev.z += 3000; }, () => {
+    if (v.gear === gear + 1) { gear = v.gear; peak = v.rpm; } else if (peak && v.rpm < peak - 0.15) { falls++; peak = 0; }
+  });
+  check('car changes up through the gears', gear === 5 && falls >= 4, `gear ${gear + 1}, revs fell ${falls} times`);
+  run(g, 60, 0.5, () => { g.input.moveY = -1; });
+  const braking = v.lamps;
+  run(g, 60, 12, () => { g.input.moveY = -1; if (v.p.z < -1500) v.p.z += 3000, v.prev.z += 3000; });
+  const back = v.lamps, down = v.gear;
+  run(g, 60, 6, () => { g.input.moveY = 0; });
+  check('brake and reversing lamps', braking === 1 && back === 2 && v.lamps === 0 && down === 0, `${braking} ${back} ${v.lamps}`);
+}
+{
   // handbrake drift then recovery
   const g = world([]), v = car(g);
   let maxSlip = 0;

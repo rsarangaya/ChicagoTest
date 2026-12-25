@@ -133,11 +133,12 @@ export class Audio {
     const thr = Math.min(1, Math.abs(game.input?.moveY ?? 0) + (game.input?.down?.('KeyW') || game.input?.down?.('Space') ? 1 : 0));
     const v = P.vehicle;
     if (mode === 'car' && v) {
-      const gear = (hs % 13) / 13;
-      const f = 42 + hs * 1.1 + gear * 45 + thr * 12;
-      this._set(this.eng1.frequency, f); this._set(this.eng2.frequency, f * 0.502);
-      this._set(this.engF.frequency, 260 + thr * 700 + hs * 9);
-      eng = 0.05 + thr * 0.05;
+      // the note follows the revs: it climbs through a gear and falls on the change
+      const rpm = v.rpm ?? 0.2, gas = Math.min(1, Math.abs(v.throttle ?? 0));
+      const f = 26 + rpm * 122;
+      this._set(this.eng1.frequency, f, 0.04); this._set(this.eng2.frequency, f * 0.502, 0.04);
+      this._set(this.engF.frequency, 220 + gas * 650 + rpm * 900);
+      eng = (0.035 + rpm * 0.025 + gas * 0.045) * (v.shiftT > 0 ? 0.55 : 1);
       const lat = Math.abs(v.vel.x * Math.cos(v.yaw) - v.vel.z * Math.sin(v.yaw));
       skid = clamp((lat - 3.5) / 10, 0, 1) * 0.16;
     } else if (mode === 'boat') {

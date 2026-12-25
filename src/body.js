@@ -221,7 +221,8 @@ export function wheelGeometry() {
   return f.geometry();
 }
 
-export function carGeometry({ wheels = true } = {}) {
+// brake and reverse give the same car with those lamps lit: colours past 1, so they show in shade too
+export function carGeometry({ wheels = true, brake = false, reverse = false } = {}) {
   const f = new Flat();
   // [z, yBottom, yTop, halfWidth] - the bottom rises over the axles to make wheel arches
   const S = [
@@ -259,7 +260,8 @@ export function carGeometry({ wheels = true } = {}) {
     f.box(0.938 * s, 0.8, -0.12, 0.02, 0.035, 0.16, TRIM); // handles
     f.box(0.938 * s, 0.82, 0.72, 0.02, 0.035, 0.16, TRIM);
     f.box(0.5 * s, 0.6, -2.255, 0.34, 0.1, 0.05, HEAD);
-    f.box(0.5 * s, 0.75, 2.26, 0.36, 0.11, 0.05, TAIL);
+    f.box(0.5 * s, 0.75, 2.26, 0.36, 0.11, 0.05, brake ? [3.2, 0.2, 0.15] : TAIL);
+    if (reverse) f.box(0.23 * s, 0.75, 2.27, 0.13, 0.09, 0.05, [2.6, 2.6, 2.4]);
   }
   f.box(0, 0.54, -2.255, 0.56, 0.13, 0.05, DARK); // grille
   f.box(0, 0.4, -2.22, 1.5, 0.14, 0.14, TRIM); // bumpers
