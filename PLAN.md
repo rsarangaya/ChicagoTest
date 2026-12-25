@@ -187,6 +187,22 @@ Expressways, embankments and hills are at street level for now.
   (Chrome, Edge), so play starts in fullscreen by default. Elsewhere the browser asks before closing. C is slide and descend; Ctrl only as an option.
 - Saves live in the browser (localStorage): 3 slots and an autosave. A page cannot close its own tab, so Exit saves and says the tab can be closed.
 
+## Phase 5: road levels (interfaces; MAP writes, WORLD draws, LIFE and MOVE follow)
+The ground stays at y = 0. Roads are only ever raised, never dug: where the real street dips under a viaduct, the viaduct goes up instead. River bridges, Lower Wacker and tunnels stay as they are.
+Dry run of `tools/levels.py` on the live city: 1,460 road crossings without a junction, 3,970 of 67,451 edges raised, steepest 9 %, highest 12.1 m, 65 KB for the whole city;
+2,460 clearances wanted, 72 not met (Circle Interchange among them).
+- **File:** a last section in each region file, after lots and parks: `count`, then per raised edge `edge index, n, n x (ds, y)`, both in 0.1 m along the edge's `pts`. No section = all flat. Old readers must not be handed new files.
+- **Graph (`city.graph`, WORLD):** a raised edge gets `lv: Float32Array [s0, y0, s1, y1, ..]`, a flat one `lv: null`; nodes get `ny: Float32Array`. `heightAt(edge, s)` in `src/regions.js` returns the road surface,
+  linear between points, no allocation. Everything that follows an edge uses it; nobody computes heights another way.
+- **Drawing (WORLD):** deck 0.9 m thick, concrete parapet 0.85 m, piers no more than about 30 m apart and never in a carriageway, on tracks or on a crosswalk; earth or a wall under ramps lower than 2.5 m, open above.
+  Markings, lamps and signs sit on the deck. Decks are part of the tile mesh (no new draw call); far tiles get a plain ribbon. Collision: deck top walkable and drivable, underside solid, parapets solid.
+- **Ground under a deck (MAP):** the asphalt that belonged only to the raised road becomes pavement or grass; buildings, trees and props must not reach into a deck or its clearance.
+- **Exits (MAP data, WORLD signs):** green signs at the real ramps, with exit number and destination where Overture has them; no invented names.
+- **Traffic, buses, people (LIFE):** height and pitch from `heightAt`; vehicles on different levels (more than 3 m apart) ignore each other; no pedestrians on motorways or ramps.
+- **Driving (MOVE):** cars keep contact on slopes to 9 % and crests, never drop through or snap between levels, respawn on the level they were on; camera does not cut through a deck from below; city map and prompts take the nearest level.
+- **Budget:** at most +6 draw calls, +5 % triangles, tile building at most +10 %, and nothing on the first screen's download beyond the heights.
+- **Test places:** Circle Interchange, Lake Shore Drive at Wacker/Grand and at the Museum Campus, the Ohio St ramps, Kennedy at Belmont, Dan Ryan at 63rd, Skyway, a street under the L and a street under a railway viaduct.
+
 ## Later: Godot version (owner's request, once the browser game is done)
 - Reused as is: `tools/*.py`, the region files and their format, CTA lines and stations data, station notes, tuning numbers, budgets, missions and dialogue text.
 - Rewritten: everything in `src/` (rendering, shaders, streaming, movement, traffic, HUD, audio).
