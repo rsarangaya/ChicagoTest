@@ -38,6 +38,7 @@ export class Audio {
     this.engG = gain(0); this.engF = filt('lowpass', 500, 2, this.engG);
     this.eng1 = osc('sawtooth', 50, this.engF); this.eng2 = osc('square', 25.3, this.engF);
     this.skidG = gain(0); this.skidF = filt('bandpass', 1900, 9, this.skidG); loop(this.skidF);
+    this.rollG = gain(0); this.rollF = filt('lowpass', 300, 0.8, this.rollG); loop(this.rollF, 0.9); // tyres on the ground
     this.boatG = gain(0); this.boatF = filt('lowpass', 700, 1, this.boatG); loop(this.boatF, 0.7);
     // helicopter: noise chopped by an LFO
     this.heliG = gain(0);
@@ -132,18 +133,27 @@ export class Audio {
     } else this.lastVy = 0;
     this.lastStamina = P.stamina ?? 3;
 
-    let eng = 0, skid = 0, boat = 0, heli = 0;
+    let eng = 0, skid = 0, roll = 0, boat = 0, heli = 0;
     const thr = Math.min(1, Math.abs(game.input?.moveY ?? 0) + (game.input?.down?.('KeyW') || game.input?.down?.('Space') ? 1 : 0));
     const v = P.vehicle;
+    if (mode !== 'car') this.hitCar = null;
     if (mode === 'car' && v) {
+      if (v !== this.hitCar) { this.hitCar = v; this.hitSeq = v.hitSeq; }
       // the note follows the revs: it climbs through a gear and falls on the change
       const rpm = v.rpm ?? 0.2, gas = Math.min(1, Math.abs(v.throttle ?? 0));
       const f = (26 + rpm * 122) * (CAR_TYPES[CAR_KINDS[v.kind]?.name]?.note ?? 1);
       this._set(this.eng1.frequency, f, 0.04); this._set(this.eng2.frequency, f * 0.502, 0.04);
       this._set(this.engF.frequency, 220 + gas * 650 + rpm * 900);
       eng = (0.035 + rpm * 0.025 + gas * 0.045) * (v.shiftT > 0 ? 0.55 : 1);
-      const lat = Math.abs(v.vel.x * Math.cos(v.yaw) - v.vel.z * Math.sin(v.yaw));
-      skid = clamp((lat - 3.5) / 10, 0, 1) * 0.16;
+      const slide = v.skid ?? 0, loose = v.surf > 1;
+      skid = loose ? 0 : slide * slide * 0.17; // only paving squeals
+      this._set(this.skidF.frequency, 2150 - slide * 500, 0.05);
+      roll = v.grounded ? clamp(hs / 45, 0, 1) * (loose ? 0.3 : 0.09) + (loose ? slide * 0.1 : 0) : 0;
+      this._set(this.rollF.frequency, loose ? 900 + hs * 20 : 180 + hs * 9);
+      if (v.hitSeq !== this.hitSeq) { // a wall, a post or a hard landing (traffic calls crash itself)
+        if (this.hitSeq !== undefined && v === this.hitCar) this.crash(v.hitSpeed * 1.5);
+        this.hitSeq = v.hitSeq; this.hitCar = v;
+      }
     } else if (mode === 'boat') {
       const f = 34 + hs * 2.2 + thr * 14;
       this._set(this.eng1.frequency, f); this._set(this.eng2.frequency, f * 0.51);
@@ -155,7 +165,7 @@ export class Audio {
       heli = 0.3;
       this._set(this.lfo.frequency, 12 + thr * 3);
     }
-    this._set(this.engG.gain, eng); this._set(this.skidG.gain, skid, 0.04);
+    this._set(this.engG.gain, eng); this._set(this.skidG.gain, skid, 0.04); this._set(this.rollG.gain, roll, 0.1);
     this._set(this.boatG.gain, boat); this._set(this.heliG.gain, heli, 0.3);
     const air = Math.hypot(vel.x, vel.y, vel.z), h = P.pos.y;
     this._set(this.windG.gain, clamp((air - 8) / 60, 0, 0.22) + clamp((h - 20) / 600, 0, 0.12), 0.2);

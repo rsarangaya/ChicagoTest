@@ -6,6 +6,7 @@ import {
 } from './body.js';
 import { WATER_Y, groundReady, limitToWorld, playable } from './player.js';
 import { kindOf } from './traffic.js';
+import { CarFx } from './fx.js';
 
 const H = 1 / 120;
 // where boats are moored and helicopters wait, as [longitude, latitude]
@@ -149,7 +150,9 @@ class Vehicle {
     this.ax = 0; this.ay = 0; this.pitchV = 0; this.rollV = 0; // filtered accelerations (forward, right), the body's springs
     this.slipF = 0; this.slipR = 0; this.braking = false; this.reversing = false;
     this.gear = 0; this.shiftT = 0; this.rpm = 0.2; this.lamps = 0;
-    this.surf = 1;
+    this.surf = 1; this.hand = false; this.skid = 0;
+    this.heave = 0; this.heaveV = 0; // the body settling after a drop
+    this.jolt = 0; this.hitSeq = 0; this.hitSpeed = 0; this.hitCool = 0; // knocks, for the camera and the sound
     this.grounded = true; this.awake = false; this.sink = 0;
     this.visY = 0; this.pitch = 0; this.roll = 0; this.leanP = 0; this.leanR = 0; this.spin = 0; this.rotorSpeed = 0; this.rotorA = 0;
     this.groundPitch = 0; this.groundRoll = 0; this.bumpT = 0;
@@ -725,6 +728,9 @@ export class Vehicles {
     this._updateWake(dt);
 
     const v = this.current;
+    this.fx ??= new CarFx(g.scene);
+    const skid = this.fx.update(dt, v && !player?.traveling ? v : null);
+    if (v) { v.skid = skid; v.jolt *= Math.exp(-7 * dt); v.hitCool -= dt; }
     if (v && player) {
       player.pos.copy(v.pos); player.vel.copy(v.vel); player.yaw = v.yaw; player.speed = v.speed;
       player.focus.set(v.pos.x, v.pos.y + v.visY, v.pos.z);
@@ -761,6 +767,7 @@ export class Vehicles {
       pitch = v.pitch; roll = v.roll;
       if (v.occupied || v.awake) {
         v.body.rotation.set(v.leanP, 0, -v.leanR);
+        v.body.position.y = v.heave;
         this._lamps(v, v.occupied ? (v.braking || (this.game.input?.down('Space') && v.speed > 0.5) ? 1 : 0) | (v.reversing ? 2 : 0) : 0);
         v.spin -= vf * dt / CAR_SHAPES[v.kind].R;
         for (let i = 0; i < 4; i++) {
@@ -804,7 +811,7 @@ export class Vehicles {
     if (v.p.y < -30) this.reset(v);
     // go to sleep once nobody is in it and nothing moves
     if (!v.occupied && v.grounded && v.sink <= 0 && v.vel.x ** 2 + v.vel.z ** 2 < 0.02 && (v.type !== 'heli' || v.rotorSpeed < 1)) {
-      if (v.type === 'car') { this._lamps(v, 0); v.rpm = 0.2; v.gear = 0; v.leanP = v.leanR = v.pitchV = v.rollV = v.ax = v.ay = v.driftK = 0; v.body.rotation.set(0, 0, 0); }
+      if (v.type === 'car') { this._lamps(v, 0); v.rpm = 0.2; v.gear = 0; v.heave = v.heaveV = v.jolt = v.leanP = v.leanR = v.pitchV = v.rollV = v.ax = v.ay = v.driftK = 0; v.body.rotation.set(0, 0, 0); v.body.position.y = 0; }
       v.vel.set(0, 0, 0); v.awake = false; v.prev.copy(v.p); v.pos.copy(v.p); v.speed = 0; v.yawRate = 0;
       this._detailed(v, false);
     }
@@ -837,10 +844,18 @@ export class Vehicles {
     });
   }
 
+  // a knock of this many m/s: the camera shakes and it is heard
+  _knock(v, speed) {
+    if (speed < 3) return;
+    v.jolt = Math.max(v.jolt, Math.min(1, speed / 16));
+    if (v.hitCool <= 0) { v.hitSeq++; v.hitSpeed = speed; v.hitCool = 0.35; }
+  }
+
   // n = wall normal, (rx,rz) = contact relative to the middle
   _impact(v, nx, nz, rx, rz, bounce) {
     const vn = v.vel.x * nx + v.vel.z * nz;
     if (vn >= 0) return;
+    this._knock(v, -vn);
     const j = -vn * (vn < -4 ? 1 + bounce : 1);
     v.vel.x += nx * j; v.vel.z += nz * j;
     const scrub = 1 - Math.min(0.12, -vn * 0.008);
@@ -960,6 +975,7 @@ export class Vehicles {
     const T = typeOf(v), vel = v.vel;
     const throttle = input ? input.moveY : 0, steerIn = input ? input.moveX : 0;
     const hand = input ? input.down('Space') : false;
+    v.hand = hand;
     v.throttle = throttle;
     v.steer += (steerIn - v.steer) * damp(steerIn * v.steer < 0 || !steerIn ? 14 : Math.max(4, Math.min(12, 130 / (Math.hypot(vel.x, vel.z) + 1))), h);
     // a flick: hard over one way, then hard over the other at once
@@ -1096,6 +1112,7 @@ export class Vehicles {
   // the body pitches and rolls on a damped spring
   _lean(v, h, T) {
     const pitch = clamp(v.ax * 0.0042, -0.06, 0.05) * T.soft, roll = clamp(-v.ay * 0.0046, -0.07, 0.07) * T.soft;
+    v.heaveV += (-v.heave * 150 - v.heaveV * 13) * h; v.heave = clamp(v.heave + v.heaveV * h, -0.13, 0.08);
     v.pitchV += ((pitch - v.leanP) * 110 - v.pitchV * 12) * h; v.leanP += v.pitchV * h;
     v.rollV += ((roll - v.leanR) * 110 - v.rollV * 12) * h; v.leanR += v.rollV * h;
   }
@@ -1144,7 +1161,10 @@ export class Vehicles {
         if (Math.abs(rise) > 0.055) v.visY = clamp(v.visY - rise, -0.3, 0.3);
         vel.y = clamp(rise / h, -6, 6); // what it leaves a ledge with
       } else {
-        if (vel.y < -7) v.visY = -Math.min(0.2, -vel.y * 0.01);
+        if (vel.y < -4) { // the body drops on its springs and the camera feels it
+          v.heaveV = Math.max(-2.2, vel.y * 0.16);
+          this._knock(v, -vel.y * 0.6);
+        }
         vel.y = 0;
       }
       p.y = ground; v.grounded = true;

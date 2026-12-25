@@ -316,7 +316,11 @@ export class CameraRig {
       }
     }
     cam.position.set(px, py, pz);
-    cam.rotation.set(this.pitch + Math.atan(low), this.yaw, 0, 'YXZ'); // still looking at the same spot
+    // a small shake: a knock, rough ground and great speed; turning the view only, so nothing is clipped by it
+    this.shakeT = (this.shakeT ?? 0) + dt;
+    const shake = mode === 'car' && v ? (v.jolt ?? 0) * 0.014 + (v.surf > 1 && v.grounded ? Math.min(v.speed, 30) * 0.00016 : 0) + Math.max(0, v.speed - 38) * 0.00004 : 0;
+    cam.rotation.set(this.pitch + Math.atan(low) + shake * Math.sin(this.shakeT * 47), this.yaw + shake * 0.5 * Math.sin(this.shakeT * 31),
+      shake * 0.6 * Math.sin(this.shakeT * 61), 'YXZ'); // still looking at the same spot
 
     if (Math.abs(cam.fov - fov) > 0.01 || cam.near !== near) { cam.fov = fov; cam.near = near; cam.updateProjectionMatrix(); }
 
