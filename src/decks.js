@@ -10,7 +10,7 @@ const LIFT = 0.008; // the deck's asphalt over ground asphalt at a ramp's foot
 const SAME = 2.2; // heights closer than this are one level: the roads join
 const WALLED = 2.5; // a ramp lower than this stands on a wall, not on air
 const OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
-const TAPER = 16, STUB = 12, AROUND = [-65537, -65536, -65535, -1, 0, 1, 65535, 65536, 65537];
+const CLEAR = 1.1, TAPER = 16;
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
 
 const models = new WeakMap();
@@ -70,6 +70,19 @@ export function deckModel(city) {
     const o = at(g, x, z);
     return o.d < g.e.w / 2 + SHOULDER && o.y > y + 1 && o.y - THICK < y + h;
   });
+  // is (x, z) within r of the middle of a lane of a road other than e, at a height h with ok(h)? Where it is, a car of
+  // that road would meet whatever is stood there
+  const inLane = (e, x, z, r, ok) => near(x, z).some((g) => {
+    const o = g.e;
+    if (o === e || o.cls > 6) return false;
+    const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
+    if (u < -r || u > g.l + r) return false;
+    const v = Math.max(0, Math.min(g.l, u)), lat = (z - g.az) * g.tx - (x - g.ax) * g.tz, n = Math.max(1, Math.round(o.w / 3.6));
+    for (let j = 0; j < n; j++) {
+      if (Math.hypot(u - v, lat - ((j + 0.5) * o.w / n - o.w / 2)) < r) return ok(heightAt(o, g.s0 + v));
+    }
+    return false;
+  });
   // is a road passing under (x, z), lower than y?
   const passes = (e, x, z, y, room = 0) => near(x, z).some((g) => {
     if (g.e === e) return false;
@@ -81,28 +94,6 @@ export function deckModel(city) {
     if (!g.e.lv) return false;
     const h = at(g, x, z);
     return h.d < g.e.w / 2 + SHOULDER + room && h.y > 0.15 && h.y - THICK < height;
-  });
-  // where a road goes straight on over a node, its lanes run on a little way into what comes after: a narrower road
-  // there (or a turning one) must not put its parapet across them. [x, z, direction, length, height, road]
-  const stubs = new Map();
-  for (const [node, arms] of ends) {
-    const y = city.graph.ny[node];
-    if (!(y > 0.15) || arms.length < 2) continue;
-    for (const { e, end } of arms) {
-      const [dx, dz] = away(e, end);
-      if (!arms.some((o) => { const [ox, oz] = away(o.e, o.end); return o.e !== e && dx * ox + dz * oz < -0.87; })) continue;
-      const n = Math.max(1, Math.round(e.w / 3.6)), x = city.graph.nx[node], z = city.graph.nz[node];
-      for (let j = 0; j < n; j++) {
-        const off = (j + 0.5) * e.w / n - e.w / 2, g = { e, x: x - dz * off, z: z + dx * off, tx: -dx, tz: -dz, y };
-        const key = Math.floor(x / CELL) * 65536 + Math.floor(z / CELL);
-        for (const k of AROUND) (stubs.get(key + k) ?? stubs.set(key + k, []).get(key + k)).push(g);
-      }
-    }
-  }
-  const inLane = (e, x, z, y) => (stubs.get(Math.floor(x / CELL) * 65536 + Math.floor(z / CELL)) ?? []).some((g) => {
-    if (g.e === e || Math.abs(g.y - y) > 1) return false;
-    const u = (x - g.x) * g.tx + (z - g.z) * g.tz;
-    return u > 0.5 && u < STUB && Math.abs((x - g.x) * g.tz - (z - g.z) * g.tx) < 1;
   });
   models.set(city, m = { edges, ends, near, surface, covered, passes, pierces, blocks, inLane });
   return m;
@@ -325,6 +316,14 @@ function railRuns(D, e, rows, side) {
       const h = heightAt(e, s);
       // the parapet line itself in another carriageway, or asphalt going on beyond it. The road that carries on past a
       // fork at a slight angle touches the line without either, and the parapet must not break off there
+      // no wall within CLEAR of the middle of another road's lane, where it would reach up into or down onto a car
+      if (D.inLane(e, x + rx * hw * side, z + rz * hw * side, CLEAR, (v) => h - v > -0.55 && h - v < WALLED)) return null;
+      // on the inside of a sharp bend the line can fold back into the road it belongs to
+      const px = x + rx * hw * side, pz = z + rz * hw * side;
+      if (D.near(px, pz).some((g) => {
+        const u = (px - g.ax) * g.tx + (pz - g.az) * g.tz;
+        return g.e === e && u > 0 && u < g.l && Math.abs((px - g.ax) * g.tz - (pz - g.az) * g.tx) < e.w / 2 - 0.1;
+      })) return null;
       return PROBES.some(([o, on]) => taken(x + rx * (hw + o) * side, z + rz * (hw + o) * side, y, h, on)) ? null : y;
     };
     let before = free(0);
