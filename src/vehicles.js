@@ -161,6 +161,8 @@ class Vehicle {
     this.transient = false; this.anchor = null;
     this.group = null; this.body = null; this.wheels = null; this.merged = null; this.rotor = null; this.tail = null;
   }
+
+  get mass() { return this.type === 'car' ? typeOf(this).mass : this.type === 'boat' ? 2500 : 2000; } // kg
 }
 
 export class Vehicles {
@@ -246,7 +248,7 @@ export class Vehicles {
     Object.assign(v, new Vehicle(v.type, x, y, z, yaw, color), { group, body, wheels, merged, rotor, tail });
     const mat = this._material(color);
     group.traverse((o) => { if (o.isMesh) o.material = mat; });
-    body.rotation.set(0, 0, 0);
+    body.rotation.set(0, 0, 0); body.position.y = 0;
     this._detailed(v, false);
     group.position.set(x, y, z); group.rotation.set(0, yaw, 0); group.visible = true;
     this.game.scene?.add(group);
@@ -857,11 +859,30 @@ export class Vehicles {
     if (vn >= 0) return;
     this._knock(v, -vn);
     const j = -vn * (vn < -4 ? 1 + bounce : 1);
+    // how square it was: a scrape keeps its speed, a hit head on loses far more
+    const square = Math.min(1, -vn / (Math.hypot(v.vel.x, v.vel.z) + 1e-6));
     v.vel.x += nx * j; v.vel.z += nz * j;
-    const scrub = 1 - Math.min(0.12, -vn * 0.008);
+    const scrub = 1 - Math.min(0.3, -vn * 0.008 * (0.6 + square * square * 1.6));
     v.vel.x *= scrub; v.vel.z *= scrub;
-    // an off centre hit swings the nose away
-    v.yawRate = clamp(v.yawRate + (rz * nx - rx * nz) * -vn * 0.045, -2.5, 2.5);
+    // an off centre hit swings the nose away, a long heavy car less than a short light one
+    const turn = v.type === 'car' ? 2.2 / typeOf(v).inertia : 1;
+    v.yawRate = clamp(v.yawRate + (rz * nx - rx * nz) * -vn * 0.045 * turn, -2.5, 2.5);
+  }
+
+  // another of the cars was hit: both give way by their weights
+  _shove(v, b, nx, nz, over) {
+    const ma = typeOf(v).mass, mb = typeOf(b).mass, share = mb / (ma + mb);
+    v.p.x += nx * over * share; v.p.z += nz * over * share;
+    b.p.x -= nx * over * (1 - share); b.p.z -= nz * over * (1 - share);
+    const rel = (v.vel.x - b.vel.x) * nx + (v.vel.z - b.vel.z) * nz;
+    if (rel < 0) {
+      const j = -rel * 1.25; // a little of it comes back
+      v.vel.x += nx * j * share; v.vel.z += nz * j * share;
+      b.vel.x -= nx * j * (1 - share); b.vel.z -= nz * j * (1 - share);
+      b.yawRate = clamp(b.yawRate - rel * 0.05 * (share - 0.2), -2, 2);
+      this._knock(v, -rel);
+    }
+    if (!b.awake) { b.awake = true; b.prev.copy(b.p); b.prevYaw = b.pyaw = b.yaw; this._detailed(b, true); }
   }
 
   // other vehicles (moving traffic pushes the driven car itself, in traffic.js)
@@ -872,8 +893,19 @@ export class Vehicles {
       if (Math.abs(b.p.x - v.p.x) > 8 || Math.abs(b.p.z - v.p.z) > 8) continue;
       const bx = -Math.sin(b.pyaw), bz = -Math.cos(b.pyaw), bh = hullOf(b);
       for (let j = 0; j < bh.length; j++) {
-        this._circle(v, b.p.x + bx * bh[j][0] - bz * bh[j][1], b.p.z + bz * bh[j][0] + bx * bh[j][1], bh[j][2]);
+        const ox = b.p.x + bx * bh[j][0] - bz * bh[j][1], oz = b.p.z + bz * bh[j][0] + bx * bh[j][1];
+        if (v.type === 'car' && b.type === 'car') this._meet(v, b, ox, oz, bh[j][2]);
+        else this._circle(v, ox, oz, bh[j][2]);
       }
+    }
+  }
+
+  _meet(v, b, ox, oz, or) {
+    const fx = -Math.sin(v.pyaw), fz = -Math.cos(v.pyaw), h = hullOf(v);
+    for (let i = 0; i < h.length; i++) {
+      const dx = v.p.x + fx * h[i][0] - fz * h[i][1] - ox, dz = v.p.z + fz * h[i][0] + fx * h[i][1] - oz;
+      const d = Math.hypot(dx, dz), m = h[i][2] + or;
+      if (d < m && d >= 1e-4) { this._shove(v, b, dx / d, dz / d, m - d); return; }
     }
   }
 

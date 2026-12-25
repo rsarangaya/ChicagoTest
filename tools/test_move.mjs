@@ -138,6 +138,23 @@ compare('car turn + handbrake', 5, (t, g) => {
   if (t > 2.499 && t < 2.999) g.input.held.add('Space'); else g.input.held.delete('Space');
 }, car, carPos);
 
+/* ---- crashes between cars: both give way by weight, and nobody is stuck */
+{
+  const hit = (mine, other) => {
+    const g = world([]), v = car(g, mine);
+    const b = g.vehicles.spawn('car', 0.5, -12, 0, undefined, other);
+    v.vel.set(0, 0, -15);
+    let top = 0;
+    run(g, 60, 0.7, (i, t) => { top = Math.max(top, b.vel.length()); });
+    const moved = -12 - b.p.z;
+    run(g, 60, 5, null);
+    return { moved, top, rest: b.vel.length(), gap: Math.hypot(v.p.x - b.p.x, v.p.z - b.p.z), finite: Number.isFinite(v.p.x + v.p.z + b.p.x) };
+  };
+  const heavy = hit('suv', 'compact'), light = hit('compact', 'suv');
+  check('a heavy car pushes a light one further than the other way round', heavy.top > light.top + 2 && light.top > 2, `${heavy.top.toFixed(1)} and ${light.top.toFixed(1)} m/s`);
+  check('after a crash the pushed car comes to rest, clear of yours', heavy.rest < 0.3 && light.rest < 0.3 && heavy.gap > 2 && heavy.finite && light.finite, `${heavy.gap.toFixed(1)} m apart`);
+}
+
 /* ---- car numbers, per type */
 {
   const wrapZ = (v) => { if (v.p.z < -1500) v.p.z += 3000, v.prev.z += 3000; };
