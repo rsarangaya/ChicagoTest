@@ -203,6 +203,19 @@ Dry run of `tools/levels.py` on the live city: 1,460 road crossings without a ju
 - **Budget:** at most +6 draw calls, +5 % triangles, tile building at most +10 %, and nothing on the first screen's download beyond the heights.
 - **Test places:** Circle Interchange, Lake Shore Drive at Wacker/Grand and at the Museum Campus, the Ohio St ramps, Kennedy at Belmont, Dan Ryan at 63rd, Skyway, a street under the L and a street under a railway viaduct.
 
+## Driving upgrade (owner's request, 2026-12-25; MOVE)
+Today: one kind of car, one top speed (53 m/s) and one grip for all, no gears, no wheelspin, no surfaces, no damage, no boost. Keep what works: arcade handling, easy to catch, camera that yields to the mouse. In this order:
+1. **Weight and grip.** Front and rear axle with their own slip: understeer when too fast into a corner, a tail that steps out on throttle or handbrake and can be held and caught; weight moves under braking, throttle and in corners
+   and changes grip; body pitch and roll come from that, with spring and damper. Steering lock falls with speed and helps counter-steer. A drift is started by handbrake or a flick and kept with throttle.
+2. **Gears and engine.** Automatic 5 or 6 speeds: pull falls in each gear, a short dip on the shift, engine sound follows the revs. Reverse as now. Brake lights and reversing lights.
+3. **Car types.** The shapes traffic already drives get their own mass, power, top speed, grip and brakes: compact, sedan, SUV or van, taxi, sports car. Taking a car from traffic gives that car. One table, no new code paths.
+4. **Surfaces.** Grass, sand and dirt: less grip, drag, dust; asphalt full grip. From the ground type already under the car, read once per step for the car, not per wheel.
+5. **Feel.** Tyre marks (one ring buffer, one draw call), smoke from spinning or sliding tyres and dust (one instanced mesh), sound of tyres, wind and impacts, a small camera shake and widening of view with speed, landing squash after a jump.
+6. **Crashes.** Speed lost and spin by where and how hard the car is hit; cars hit are pushed by mass. Visible damage only if it costs nothing: darker, bent panels by a vertex offset. A car never explodes or strands the player.
+7. **Controls.** Gamepad triggers and stick are proportional; keyboard steering eases in as now. Horn on H if the key is free. The help page lists the keys.
+- **Checks:** 0-100 km/h, braking distance from 100, top speed and corner speed per type printed by `test_move`; same result at 30, 60 and 144 Hz; every level case of phase 5 still passes; a drift can be held 5 s and ended straight by the test driver;
+  no more than +2 draw calls, no allocation per frame, physics step cost at most +30 %.
+
 ## Later: Godot version (owner's request, once the browser game is done)
 - Reused as is: `tools/*.py`, the region files and their format, CTA lines and stations data, station notes, tuning numbers, budgets, missions and dialogue text.
 - Rewritten: everything in `src/` (rendering, shaders, streaming, movement, traffic, HUD, audio).
