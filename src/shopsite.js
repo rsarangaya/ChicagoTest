@@ -3,11 +3,24 @@
 // Lengths are whole centimetres from the tile's corner, angles millionths of a radian.
 export const SIGN = 8, BUILDING = 10, RECT = 8;
 export const BOX = 0, QUAD = 1, LOT = 2;
+// what is done to a mapped building (8 numbers: its first corner x, z, what, colour, height, 3 spare)
+export const EDIT = 5, DROP = 0, FRONT = 1;
+
+/** The mapped buildings of a tile with the baked changes: canopies taken out, stores given a plain front. */
+export function editBuildings(buildings, edits) {
+  const out = [];
+  for (const b of buildings) {
+    const e = edits.find((e) => Math.abs(e.x - b.ring[0]) < 0.02 && Math.abs(e.z - b.ring[1]) < 0.02);
+    if (!e) out.push(b);
+    else if (e.what === FRONT) out.push({ ...b, hi: e.hi, apex: 0, front: e.colour });
+  }
+  return out;
+}
 const CM = 0.01, A = 1e-6;
 
 /**
  * file: a region's data or null. t: the tile. At lod 1 only what goes into the mesh is wanted: buildings and shapes.
- * Returns null, or {items, labels, keep, added, site} for tileJob.
+ * Returns null, or {items, labels, keep, added, edits, site} for tileJob.
  */
 export function decodeShops(file, t, lod) {
   // by the tile's corner: the t.tx that tileJob works with is local
@@ -22,7 +35,9 @@ export function decodeShops(file, t, lod) {
     added.push({ lo: 0, hi: b[o + 9] * CM, apex: 0, r, g, b: bl, style: 1, ring });
   }
   const site = shapes(tile.q ?? [], x0, z0, colour);
-  if (lod > 0) return { added, site };
+  const edits = [], f = tile.f ?? [];
+  for (let o = 0; o < f.length; o += EDIT) edits.push({ x: x0 + f[o] * CM, z: z0 + f[o + 1] * CM, what: f[o + 2], colour: colour[f[o + 3]], hi: f[o + 4] * CM });
+  if (lod > 0) return { added, edits, site };
   const s = tile.s ?? [], items = new Float32Array(s.length);
   for (let o = 0; o < s.length; o += SIGN) {
     items[o] = x0 + s[o] * CM;
@@ -43,7 +58,7 @@ export function decodeShops(file, t, lod) {
   }
   const p = tile.p ?? [];
   for (let i = 0; i < p.length; i += 2) keep.push(x0 + p[i] * CM, z0 + p[i + 1] * CM);
-  return { items, labels: tile.l, keep, added, site };
+  return { items, labels: tile.l ?? [], keep, added, edits, site };
 }
 
 function shapes(q, x0, z0, colour) {

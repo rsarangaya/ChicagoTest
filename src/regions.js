@@ -3,7 +3,7 @@
 import {
   decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, roadSigns, meshFar, shortName,
 } from './city.worker.js';
-import { decodeShops } from './shopsite.js';
+import { decodeShops, editBuildings } from './shopsite.js';
 
 export const REGION = 2048, TILE = 512;
 const MARGIN = 128; // m of neighbouring roads a tile needs to lay out its intersections
@@ -169,6 +169,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   const roads = prepareRoads(city);
   const shops = decodeShops(places, t, lod); // baked by tools/bake_shops.mjs
   if (shops) {
+    if (shops.edits.length) t.buildings = editBuildings(t.buildings, shops.edits);
     if (shops.added.length) t.buildings = t.buildings.concat(shops.added);
     t.site = shops.site;
   }

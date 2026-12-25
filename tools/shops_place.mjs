@@ -81,13 +81,18 @@ function distance(ring, x, z) {
   return Math.sqrt(best);
 }
 
+// MAP builds a mapped canopy as a thin grey slab overhead (tools/region.py)
+export const isCanopy = (b) => b.style === 0 && b.lo >= 2.2 && b.hi - b.lo <= 0.75 && b.r === 138 && b.g === 140 && b.b === 142;
+
 /**
+ * opts: canopy(p) -> the mapped canopy of the gas station at place p, as {x, z, ux, uz, hx, hz} with ux along its long side;
+ * hung, if given, collects {b, key} for every brand sign put on a mapped building.
  * t: the tile, city: the 3 x 3 context, roads: prepareRoads(city),
  * places: the region's {b, s} or null, (rox, roz): the region's corner.
  * Returns {items: x, y, z, yaw, width, height, depth, label per sign, labels: [brand, text], rects: forecourts and
  * lots, points: flat x, z of posts, added: buildings, site: shapes to draw} or null.
  */
-export function placeShops(t, city, roads, places, rox, roz) {
+export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   if (!places) return null;
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const brands = [], shops = [];
@@ -272,7 +277,7 @@ export function placeShops(t, city, roads, places, rox, roz) {
     quad(r, a - half, -r.front - 0.8, a + half, -r.front, 0.012, DECK, ASPHALT, S.asphalt);
   };
   const pole = (x, z, yaw, key, height) => {
-    if (around.road(x, z) || around.filled(x, z, 1, null) || onCta(x, z)) return false;
+    if ([-0.2, 0, 0.2].some((i) => [-0.2, 0, 0.2].some((j) => around.road(x + i, z + j) || around.filled(x + i, z + j, 1, null))) || onCta(x, z)) return false;
     const ux = Math.cos(yaw), uz = -Math.sin(yaw);
     site.push({ x, z, y0: 0, y1: height - 0.7, hx: 0.14, hz: 0.14, ux, uz, c: [110, 112, 116], st: S.metal, solid: true });
     sign(x, height, z, yaw, 3.0, 1.4, 0.3, label(key, ''));
@@ -281,12 +286,12 @@ export function placeShops(t, city, roads, places, rox, roz) {
   };
 
   // ---- a sign on the wall of b that faces the street, beside what already hangs there
-  const hung = new Map();
+  const hung = new Map(), doors = new Set(); // plain fronts that have their glass
   let lots = null; // parking lots of this tile and its neighbours
   const onWall = (b, p, key, text) => {
-    const info = BRAND.get(key);
+    const info = BRAND.get(key), front = b.front;
     // big boxes and supermarkets; a drugstore only when it is a building of its own
-    const store = b.hi - b.lo >= 3.6 && (BIG_BOX.has(key) || SUPERMARKET.has(key) || ((key === 'walgreens' || key === 'cvs') && alone(b)));
+    const store = front ? front.big : b.hi - b.lo >= 3.6 && (BIG_BOX.has(key) || SUPERMARKET.has(key) || ((key === 'walgreens' || key === 'cvs') && alone(b)));
     const r = b.ring, n = r.length / 2;
     const near = streets(p.x, p.z, 60, 4);
     const toStreet = (x, z) => {
@@ -331,9 +336,18 @@ export function placeShops(t, city, roads, places, rox, roz) {
         taken.push({ i: wall.i, at, w });
         // over the shop windows where the wall has them (materials.js), else at head height
         // a big store's name stands high, over its entrance
-        const y = wall.big ? Math.max(Math.min(b.hi - h / 2 - 0.3, 6.5), Math.min(3.5 + h / 2, b.hi - h / 2 - 0.05)) : Math.min(b.lo + 0.825 * storey, b.hi - h / 2 - 0.1);
+        // on a plain front (building(), city.worker.js) the name stands on the brand's band under the parapet
+        const y = wall.big ? Math.max(Math.min(b.hi - h / 2 - 0.3, 6.5), Math.min(3.5 + h / 2, b.hi - h / 2 - 0.05)) : front ? b.hi - 0.55 : Math.min(b.lo + 0.825 * storey, b.hi - h / 2 - 0.1);
         sign(x, y, z, Math.atan2(wall.ox, wall.oz), w, h, 0.1, label(key, text));
-        if (wall.big && b.lo < 0.5) entrance(x - wall.ox * 0.09, z - wall.oz * 0.09, wall, info, Math.min(3.1, y - h / 2 - 0.1));
+        if (info && !added.includes(b)) opts.hung?.push({ b, key });
+        if (info && (wall.big || front) && b.lo < 0.5) {
+          // the glass of a plain front is all it has, so it is as wide as the wall allows
+          const half = wall.big ? 1.9 : Math.max(1.2, Math.min(3, wall.l / 2 - 0.9));
+          const mid = wall.big ? (x - wall.ox * 0.09 - wall.ax) * wall.ux + (z - wall.oz * 0.09 - wall.az) * wall.uz
+            : Math.max(half + 0.2, Math.min(wall.l - half - 0.2, (x - wall.ax) * wall.ux + (z - wall.az) * wall.uz));
+          if (front && !doors.has(b)) { if (entrance(wall.ax + wall.ux * mid, wall.az + wall.uz * mid, wall, info, Math.min(3.1, y - h / 2 - 0.1), half)) doors.add(b); }
+          else if (!front) entrance(x - wall.ox * 0.09, z - wall.oz * 0.09, wall, info, Math.min(3.1, y - h / 2 - 0.1), half);
+        }
         return { x, z, street: toStreet(x, z) };
       }
     }
@@ -341,17 +355,79 @@ export function placeShops(t, city, roads, places, rox, roz) {
   };
 
   // doors and a canopy over them, under a big store's name; (x, z) is on the wall
-  const entrance = (x, z, wall, info, top) => {
+  const entrance = (x, z, wall, info, top, half = 1.9) => {
     const part = (out, along, y0, y1, hx, hz, c, bottom = false, solid = false) => site.push({
       x: x + wall.ox * out + wall.ux * along, z: z + wall.oz * out + wall.uz * along, y0, y1, hx, hz, ux: wall.ux, uz: wall.uz, c, st: S.plain, solid, bottom });
-    if (top < 2.6 || [-2.6, 0, 2.6].some((a) => [0.2, 1.1].some((out) => {
+    if (top < 2.6 || [-half - 0.7, 0, half + 0.7].some((a) => [0.2, 1.1].some((out) => {
       const qx = x + wall.ox * out + wall.ux * a, qz = z + wall.oz * out + wall.uz * a;
       return around.road(qx, qz) || around.filled(qx, qz, 2, null);
-    }))) return;
-    part(0.04, 0, DECK - 0.02, top - 0.35, 1.9, 0.03, [40, 52, 64], false, true); // solid: its wall may be in the next tile
-    for (const a of [-1.9, -0.95, 0, 0.95, 1.9]) part(0.07, a, DECK - 0.02, top - 0.35, 0.05, 0.04, [198, 198, 192]);
+    }))) return false;
+    part(0.04, 0, DECK - 0.02, top - 0.35, half, 0.03, [40, 52, 64], false, true); // solid: its wall may be in the next tile
+    for (let i = 0, n = Math.max(2, Math.round(half * 2 / 0.95)); i <= n; i++) part(0.07, half * (2 * i / n - 1), DECK - 0.02, top - 0.35, 0.05, 0.04, [198, 198, 192]);
     const bg = rgb(info.bg), tone = bg[0] + bg[1] + bg[2] > 600 ? rgb(info.fg) : bg;
-    part(0.5, 0, top - 0.35, top - 0.1, 2.5, 0.5, tone, true);
+    part(0.5, 0, top - 0.35, top - 0.1, half + 0.6, 0.5, tone, true);
+    return true;
+  };
+
+  // a footprint half ha x hb round (a, b) of r, clear of every paving and building: what may stand there
+  const stand = (r, a, b, ha, hb) => [-1, 0, 1].every((i) => [-1, 0, 1].every((j) => {
+    const [x, z] = P(r, a + i * ha, b + j * hb);
+    return !around.road(x, z) && !around.filled(x, z, 1, null) && !onCta(x, z);
+  }));
+  // canopy, pump islands and posts, cw x cd with the middle cb back from the front of r
+  const canopy = (r, cw, cd, cb, key, accent) => {
+    box(r, 0, cb, 4.7, 5.5, cw / 2, cd / 2, WHITE, false, true);
+    box(r, 0, cb, 4.95, 5.2, cw / 2 + 0.04, cd / 2 + 0.04, accent);
+    const rows = cd >= 7 ? [cb - 2.3, cb + 2.3] : [cb], islands = cw >= 22 ? [-cw / 4, cw / 4] : [0];
+    for (const b of rows) {
+      for (const m of islands) {
+        if (!stand(r, m, b, Math.min(3, cw / 2 - 0.8), 0.45)) continue; // a drive runs through here
+        box(r, m, b, 0, DECK + 0.16, Math.min(3, cw / 2 - 0.8), 0.45, [178, 174, 166], true);
+        for (const a of [-1.3, 1.3]) {
+          box(r, m + a, b, DECK + 0.16, 1.75, 0.34, 0.26, accent, true);
+          box(r, m + a, b, 1.05, 1.5, 0.35, 0.27, [30, 34, 40]);
+        }
+        for (const a of [-1, 1]) box(r, m + a * Math.min(2.75, cw / 2 - 1), b, 0, 4.7, 0.14, 0.14, WHITE, true);
+      }
+    }
+    // where no island could stand, the canopy still needs its legs
+    if (!site.some((q) => q.solid && q.y1 === 4.7)) {
+      for (const a of [-1, 1]) for (const b of [-1, 1]) if (stand(r, a * (cw / 2 - 0.3), cb + b * (cd / 2 - 0.3), 0.14, 0.14)) box(r, a * (cw / 2 - 0.3), cb + b * (cd / 2 - 0.3), 0, 4.7, 0.14, 0.14, WHITE, true);
+    }
+    const front = Math.atan2(-r.vx, -r.vz), [fx, fz] = P(r, 0, cb - cd / 2 - 0.1);
+    sign(fx, 5.1, fz, front, Math.min(4.2, cw - 1), 0.72, 0.1, label(key, ''));
+  };
+  const inStreet = (x, z) => streets(x, z, 40, 6).some(({ g, d }) => d < g.half - 0.3);
+  // the forecourt round a mapped canopy c, facing its street, or null when the canopy itself stands in a road or a wall
+  const onOutline = (c) => {
+    const [s] = streets(c.x, c.z, 70, 1);
+    let ux = c.ux, uz = c.uz, vx = -uz, vz = ux;
+    if (s && vx * (c.x - s.g.ax - s.g.ux * s.s) + vz * (c.z - s.g.az - s.g.uz * s.s) < 0) { ux = -ux; uz = -uz; vx = -vx; vz = -vz; }
+    const cw = Math.max(4, Math.min(34, c.hx * 2)), cd = Math.max(3.5, Math.min(24, c.hz * 2));
+    const clear = (w, d) => {
+      for (let i = 0, n = Math.ceil(w / 1.5); i <= n; i++) {
+        for (let j = 0, m = Math.ceil(d / 1.5); j <= m; j++) {
+          const a = w * (i / n - 0.5), b = d * (j / m - 0.5), x = c.x + ux * a + vx * b, z = c.z + uz * a + vz * b;
+          // overhead it may cover a forecourt drive, not a street, and not a building that reaches up into it
+          if (inStreet(x, z) || around.filled(x, z, 4.6, null) || onCta(x, z)) return false;
+        }
+      }
+      return true;
+    };
+    if (!clear(cw, cd)) return null;
+    // the forecourt's own asphalt only where nothing else is paved or built
+    const paved = (w, d) => {
+      for (let i = 0, n = Math.ceil(w / 1.5); i <= n; i++) {
+        for (let j = 0, k = Math.ceil(d / 1.5); j <= k; j++) {
+          const a = w * (i / n - 0.5), b = d * (j / k - 0.5), x = c.x + ux * a + vx * b, z = c.z + uz * a + vz * b;
+          if (around.road(x, z) || around.filled(x, z, 1, null) || onCta(x, z)) return false;
+        }
+      }
+      return true;
+    };
+    const m = [5, 3, 1.5, 0].find((m) => paved(cw + 2 * m, cd + 2 * m));
+    const W = cw + 2 * (m ?? 0), D = cd + 2 * (m ?? 0);
+    return { x: c.x - vx * D / 2, z: c.z - vz * D / 2, ux, uz, vx, vz, W, D, front: 0, cw, cd, cb: D / 2, bare: m === undefined };
   };
 
   // ---- gas stations first: they need the most room
@@ -359,35 +435,30 @@ export function placeShops(t, city, roads, places, rox, roz) {
   for (const p of brands) {
     const info = BRAND.get(p.key), gas = p.key === 'gas' || info?.kind === 'gas';
     const colour = rgb(info?.bg ?? '#2f5d50'), accent = colour[0] + colour[1] + colour[2] > 600 ? rgb(info.fg) : colour;
+    let mapped = null;
     if (gas) {
-      const r = fit(p.x, p.z, [[24, 20], [18, 14], [13, 11], [10, 8]], 65, true);
+      // where the map has its canopy, ours takes that outline; else one is fitted beside the pumps' place
+      mapped = opts.canopy?.(p) ?? null;
+      const own = mapped && onOutline(mapped);
+      const r = own ?? fit(p.x, p.z, [[24, 20], [18, 14], [13, 11], [10, 8]], 65, true);
       if (r) {
         const existing = buildingAt(p.x, p.z, 30, true);
         claim(r);
-        quad(r, -r.W / 2, 0, r.W / 2, r.D, DECK, DECK, ASPHALT, S.asphalt);
-        for (const a of r.W >= 18 ? [-r.W / 2 + 3.2, r.W / 2 - 3.2] : [0]) driveway(r, a, r.W >= 18 ? 3 : 3.5);
-        const kiosk = !existing && r.D >= 16;
-        const cw = Math.min(13, r.W - 2), cd = Math.min(9, r.D - (kiosk ? 8 : 2)), cb = (r.D >= 10 ? 1.5 : 1) + cd / 2;
-        box(r, 0, cb, 4.7, 5.5, cw / 2, cd / 2, WHITE, false, true);
-        box(r, 0, cb, 4.95, 5.2, cw / 2 + 0.04, cd / 2 + 0.04, accent);
-        for (const b of cd >= 7 ? [cb - 2.3, cb + 2.3] : [cb]) {
-          box(r, 0, b, 0, DECK + 0.16, Math.min(3, cw / 2 - 0.8), 0.45, [178, 174, 166], true);
-          for (const a of [-1.3, 1.3]) {
-            box(r, a, b, DECK + 0.16, 1.75, 0.34, 0.26, accent, true);
-            box(r, a, b, 1.05, 1.5, 0.35, 0.27, [30, 34, 40]);
-          }
-          for (const a of [-1, 1]) box(r, a * Math.min(2.75, cw / 2 - 1), b, 0, 4.7, 0.14, 0.14, WHITE, true);
+        if (!r.bare) quad(r, -r.W / 2, 0, r.W / 2, r.D, DECK, DECK, ASPHALT, S.asphalt);
+        if (!own) for (const a of r.W >= 18 ? [-r.W / 2 + 3.2, r.W / 2 - 3.2] : [0]) driveway(r, a, r.W >= 18 ? 3 : 3.5);
+        const kiosk = !own && !existing && r.D >= 16;
+        const cw = own ? r.cw : Math.min(13, r.W - 2), cd = own ? r.cd : Math.min(9, r.D - (kiosk ? 8 : 2)), cb = own ? r.cb : (r.D >= 10 ? 1.5 : 1) + cd / 2;
+        canopy(r, cw, cd, cb, p.key, accent);
+        const along = Math.atan2(r.ux, r.uz);
+        for (const [a, b] of [[r.W / 2 - 0.6, 0.6], [-r.W / 2 + 0.6, 0.6], [r.W / 2 - 0.6, r.D - 0.6], [-r.W / 2 + 0.6, r.D - 0.6]]) {
+          const [px, pz] = P(r, a, b);
+          if (pole(px, pz, along, p.key, 5.6)) { sign(px, 4.1, pz, along, 2.4, 1.5, 0.24, label(p.key, '$')); break; }
         }
-        const front = Math.atan2(-r.vx, -r.vz), along = Math.atan2(r.ux, r.uz);
-        const [fx, fz] = P(r, 0, cb - cd / 2 - 0.1);
-        sign(fx, 5.1, fz, front, Math.min(4.2, cw - 1), 0.72, 0.1, label(p.key, ''));
-        const [px, pz] = P(r, r.W / 2 - 0.6, 0.6);
-        if (pole(px, pz, along, p.key, 5.6)) sign(px, 4.1, pz, along, 2.4, 1.5, 0.24, label(p.key, '$'));
         if (kiosk) {
           const half = Math.min(6, r.W / 2 - 1);
           onWall(building(r, -half, r.D - 5.5, half, r.D - 0.8, [206, 200, 188]), { x: P(r, 0, r.D - 5.5)[0], z: P(r, 0, r.D - 5.5)[1] }, p.key, '');
         } else if (existing) onWall(existing, p, p.key, '');
-        count('gas: forecourt');
+        count(own ? 'gas: forecourt on the mapped canopy' : mapped ? 'gas: forecourt, mapped canopy dropped' : 'gas: forecourt');
         continue;
       }
     }
@@ -398,7 +469,7 @@ export function placeShops(t, city, roads, places, rox, roz) {
     b ??= buildingAt(p.x, p.z, 30, true);
     if (!b) { count('brand: nowhere to build'); continue; }
     const at = onWall(b, p, p.key, '');
-    count(at ? (gas ? 'gas: sign only' : 'brand: on its building') : 'brand: no free wall');
+    count(at ? (gas ? (mapped ? 'gas: sign only, mapped canopy dropped' : 'gas: sign only') : 'brand: on its building') : 'brand: no free wall');
     // alone in its own lot, set back from the street: a tall sign by the road
     if (at && at.street > 14 && (gas || info.kind === 'food') && alone(b)) {
       const [s] = streets(at.x, at.z, 70, 1);

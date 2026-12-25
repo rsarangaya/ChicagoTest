@@ -419,11 +419,34 @@ export function surroundings(t, city) {
 }
 
 // ---------------------------------------------------------------- buildings
+// a store that stands by itself (tools/bake_shops.mjs): one tall storey of plain wall, a parapet and a band in the
+// brand's colour under it; the glass round its entrance is part of the tile's shop shapes
+function bigFront(m, col, b, rnd) {
+  const { hi, r, g, ring, front } = b, bl = b.b, n = ring.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.05) continue;
+    m.wall(ax, az, bx, bz, 0, hi, 0, 0, 0, 0, r, g, bl, S.plain);
+    col.wall(ax, az, bx, bz, 0, hi);
+    m.wall(ax, az, bx, bz, hi, hi + 0.5, 0, 0, 0, 0, r * 0.88, g * 0.88, bl * 0.88, S.plain);
+    const ix = -(bz - az) / len * 0.015, iz = (bx - ax) / len * 0.015;
+    m.wall(bx + ix, bz + iz, ax + ix, az + iz, hi - 0.015, hi + 0.5, 0, 0, 0, 0, r * 0.7, g * 0.7, bl * 0.7, S.plain);
+    if (len < 2) continue;
+    // 5 cm proud of the wall, a little long at both ends to meet its neighbour
+    const ux = (bx - ax) / len, uz = (bz - az) / len, ox = uz * 0.05, oz = -ux * 0.05;
+    m.wall(ax + ox - ux * 0.05, az + oz - uz * 0.05, bx + ox + ux * 0.05, bz + oz + uz * 0.05, hi - 1, hi - 0.1, 0, 0, 0, 0, ...front, S.plain);
+  }
+  const grey = 110 + rnd() * 60;
+  m.flat(ring, null, roofY(b), 1, grey, grey - 2, grey - 5, S.roof, col);
+}
+
 function building(m, col, b, rnd, details) {
   const { lo, hi, apex, r, g, style, ring } = b;
   const bl = b.b, n = ring.length / 2;
   const h = hi - lo;
   if (h <= 0.05 && apex <= 0) return;
+  if (b.front) return bigFront(m, col, b, rnd);
   const floors = Math.max(1, Math.round(h / FLOOR[style] || 1));
   const v0 = lo > 0.5 ? 1 : 0; // ground-floor shop fronts only on the ground
   for (let i = 0; i < n; i++) {
@@ -1068,7 +1091,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
   const shaped = separate(t.buildings, city.tiles.map((o) => o.buildings));
   for (let i = 0; i < shaped.length; i++) {
     const b = shaped[i], seed = seedOf(t.buildings[i]); // colours and roof boxes come from the mapped footprint
-    if (b.style === HOUSE || b.style === INDUSTRIAL) {
+    if (!b.front && (b.style === HOUSE || b.style === INDUSTRIAL)) {
       if (b.style === HOUSE) house(m, col, b, rand(seed), simple, city, poles, t);
       else industrial(m, col, b, rand(seed), simple, city);
     } else building(m, col, b, rand(seed), !simple);
