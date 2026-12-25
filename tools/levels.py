@@ -342,6 +342,12 @@ def clashes(edges, y):
 # decks over a stretch where the train is on its way down to the ground (x, z, deck height)
 CLEAR = [(-432, 5068, 8.9)]
 
+# (x0, x1, z0, z1). S Michigan Ave and the streets west of it lie on the ground there
+GROUND = [(-100, 160, 900, 2050)]
+# the Grant Park bridges over the Metra tracks: no trains run on them in the game, so the decks are lower than a real
+# railway bridge and Michigan Ave is not pulled up to meet them; (x0, x1, z0, z1, deck height)
+LOW_DECKS = [(160, 420, 850, 2100, 5.5)]
+
 
 # ---------------------------------------------------------------- solve
 def solve(D, city, root):
@@ -402,7 +408,8 @@ def solve(D, city, root):
         e = edges[i]
         if e.level < 1: stat["rail crossings at grade (left)" if e.level == 0 else "road under rail"] += 1; continue
         stat["road over rail"] += 1
-        reqs.append((footprint(e, s, 5 / max(sine, 0.25)), None, OVER_RAIL, len(X) + len(reqs), "rail", x, z))
+        high_enough = next((h for x0, x1, z0, z1, h in LOW_DECKS if x0 < x < x1 and z0 < z < z1), OVER_RAIL)
+        reqs.append((footprint(e, s, 5 / max(sine, 0.25)), None, high_enough, len(X) + len(reqs), "rail", x, z))
     for i, x, z, s, sine in strip_crossings(edges, lines_of_the_L(root)):
         e = edges[i]
         if e.level >= 2:
@@ -442,6 +449,11 @@ def solve(D, city, root):
     # the river bridges downtown stay where they are (expressway bridges are part of the expressway's height)
     for e in edges:
         if e.cls not in MOTOR and DT[0] < e.pts[0][0] < DT[2] and DT[1] < e.pts[0][1] < DT[3]: pin([e.idx[m] for m in over_water(e)[0]], 0.0)
+
+    for e in edges:
+        p = over_water(e)[1]
+        for x0, x1, z0, z1 in GROUND:
+            pin([e.idx[m] for m in range(len(e.s)) if x0 <= p[m][0] <= x1 and z0 <= p[m][1] <= z1], 0.0)
 
     # one surface, one height: overlapping carriageways are tied together like a stretch of road
     pairs = overlaps(edges, apart)

@@ -19,6 +19,8 @@ const MOST = 1.5; // m: no road is lifted further than this, so that no chain of
 const DECK_UNDER = 1.0; // m: the L's deck reaches this far under its rails (src/city.worker.js)
 const HEAD = 4.3; // m: the room every road under the L is to have to its deck
 const APART_UP = 3.5; // m: a road this far above another in plan is a bridge over it, and is not let down
+// as GROUND in tools/levels.py (x0, x1, z0, z1): what lies on the ground there is not lifted
+const GROUND = [[-100, 160, 900, 2050]];
 const STEP = 2, CELL = 32;
 
 const regions = [], edges = [], nodes = new Map();
@@ -105,6 +107,9 @@ for (const L of LINES) {
       }
     }
   }
+}
+for (const t of stations) {
+  if (GROUND.some(([x0, x1, z0, z1]) => t.x >= x0 && t.x <= x1 && t.z >= z0 && t.z <= z1)) cap[t.id] = Math.min(cap[t.id], first[t.id]);
 }
 {
   const queue = stations.filter((t) => cap[t.id] < Infinity);
