@@ -414,9 +414,9 @@ export function stationSigns(scene) {
 }
 
 // ---------------------------------------------------------------- road signs: STOP, ONE WAY, DO NOT ENTER, SPEED LIMIT
-const RS = 256, RW = 1024, RH = 768; // atlas cell and size
+const RS = 256, RW = 1024, RH = 1024; // atlas cell and size
 const ROAD_FONT = '"Overpass", "Highway Gothic", "Roboto Condensed", "Liberation Sans Narrow", "Arial Narrow", Arial, sans-serif';
-const FACES = ROAD.speed + SPEEDS.length;
+const FACES = ROAD.hospital + 1;
 // each face fills its cell, stretched to the sign's shape by the quad it is shown on
 const faceRect = (i) => [(i % 4 * RS + 1) / RW, 1 - (Math.floor(i / 4) * RS + RS - 1) / RH, (i % 4 * RS + RS - 1) / RW, 1 - (Math.floor(i / 4) * RS + 1) / RH];
 
@@ -495,6 +495,14 @@ function paintRoadFaces(ctx) {
     fill(WHITE, 50, 110, 156, 36);
     text('DO NOT', 68, 38, WHITE, 1, 150);
     text('ENTER', 188, 38, WHITE, 1, 150);
+  });
+  at(ROAD.hospital, () => {
+    fill('#1f4f9c', 0, 0, RS, RS);
+    ctx.strokeStyle = WHITE;
+    ctx.lineWidth = 8;
+    ctx.strokeRect(10, 10, RS - 20, RS - 20);
+    text('H', 108, 150, WHITE, 1.1);
+    text('HOSPITAL', 212, 40, WHITE, 1, 200);
   });
   SPEEDS.forEach((v, i) => at(ROAD.speed + i, () => {
     fill(WHITE, 0, 0, RS, RS);

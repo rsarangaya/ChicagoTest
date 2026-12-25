@@ -9,8 +9,8 @@ import { pool, serve } from './pool.mjs';
 import { gzipSync } from 'node:zlib';
 import { context, regionFromData, regionsFor, regionKey } from '../src/regions.js';
 import { unpackCity, prepareRoads } from '../src/city.worker.js';
-import { BOX, QUAD, LOT, DROP, FRONT } from '../src/shopsite.js';
-import { placeShops, TALLY, isCanopy, onCta } from './shops_place.mjs';
+import { BOX, QUAD, LOT, DROP, FRONT, WARD, WARD_STYLE } from '../src/shopsite.js';
+import { placeShops, TALLY, isCanopy, onCta, hospitalBuildings } from './shops_place.mjs';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { inRing } from '../src/city.worker.js';
 
@@ -45,6 +45,7 @@ function encode(made, x0, z0, colour) {
     // +1: (vx, vz) is (-uz, ux), else its opposite
     out.r.push(X(r.x), Z(r.z), angle(r.ux, r.uz), r.vx * -r.uz + r.vz * r.ux > 0 ? 1 : -1, cm(r.W), cm(r.D), cm(r.front), 0);
   }
+  out.h = made.hsigns.flatMap((s) => [X(s.x), Z(s.z), angle(s.tx, s.tz)]);
   for (let i = 0; i < made.points.length; i += 2) out.p.push(X(made.points[i]), Z(made.points[i + 1]));
   for (const q of made.site) {
     if (q.quad) {
@@ -151,7 +152,7 @@ const where = (p) => `${p.x},${p.z}`;
 /** The tiles of one region that have businesses, each with the 3 x 3 grid round it. */
 async function* grids(key, list) {
   const [rx, rz] = key.split('_').map(Number);
-  const own = new Set([...list.b.map((p) => `${p[1] >> 9},${p[2] >> 9}`), ...list.s.map((p) => `${p[0] >> 9},${p[1] >> 9}`)]);
+  const own = new Set([...(list.h ?? []).map((p) => `${p[0] >> 9},${p[1] >> 9}`), ...list.b.map((p) => `${p[1] >> 9},${p[2] >> 9}`), ...list.s.map((p) => `${p[0] >> 9},${p[1] >> 9}`)]);
   for (const at of [...own].sort()) {
     const [i, j] = at.split(',').map(Number), tx = rx * 4 + i, tz = rz * 4 + j, near = new Map();
     for (const [a, b] of regionsFor(tx, tz)) { const r = await region(a, b); if (r) near.set(regionKey(a, b), r); }
@@ -165,7 +166,8 @@ function change(grid) {
     t.buildings = t.buildings.filter((b) => edits.get(id(b))?.what !== DROP);
     for (const b of t.buildings) {
       const e = edits.get(id(b));
-      if (e) { b.hi = e.hi; b.apex = 0; b.front = Object.assign([...e.colour], { big: e.big, brand: e.brand }); }
+      if (e?.what === WARD) { b.style = WARD_STYLE(b.style); b.ward = true; b.apex = 0; }
+      else if (e) { b.hi = e.hi; b.apex = 0; b.front = Object.assign([...e.colour], { big: e.big, brand: e.brand }); }
     }
   }
 }
@@ -180,6 +182,18 @@ const PASS = {
         const wx = rx * 2048 + x, wz = rz * 2048 + z;
         const slabs = grid.tiles.flatMap((t) => t.buildings).filter((b) => isCanopy(b) && area(b.ring) >= 40 && toRing(b.ring, wx, wz) < 30 && !onCta(b.ring[0], b.ring[1])); // not a station's
         found.push({ at: `${wx},${wz}`, slabs: slabs.map((b) => ({ id: id(b), area: area(b.ring), rect: rectOf(b.ring) })) });
+      }
+    }
+    return found;
+  },
+  // the hospitals' own buildings
+  async wards(key) {
+    const found = [], [rx, rz] = key.split('_').map(Number);
+    for await (const { i, j, grid } of grids(key, places[key])) {
+      for (const [x, z] of places[key].h ?? []) {
+        if (x >> 9 !== i || z >> 9 !== j) continue;
+        const at = hospitalBuildings(grid, rx * 2048 + x, rz * 2048 + z);
+        if (at) for (const b of [at.main, ...at.parts]) found.push(id(b));
       }
     }
     return found;
@@ -210,6 +224,7 @@ const PASS = {
   // everything placed on the changed map; with each tile, the changed buildings of the grid round it and who owns them
   async place(key) {
     TALLY.on = {};
+    TALLY.hospitals = [];
     const out = [], [rx, rz] = key.split('_').map(Number);
     for await (const { at, grid } of grids(key, places[key])) {
       const changed = [];
@@ -221,7 +236,7 @@ const PASS = {
       const made = placeShops(t, grid, prepareRoads(grid), places[key], rx * 2048, rz * 2048, { canopy: (p) => canopies.get(where(p)) });
       out.push({ at, x0: t.x0, z0: t.z0, changed, made });
     }
-    return { tiles: out, tally: TALLY.on };
+    return { tiles: out, tally: TALLY.on, hospitals: TALLY.hospitals };
   },
 };
 
@@ -247,6 +262,7 @@ if (!isMainThread) {
       canopies.set(at, free.reduce((a, b) => (b.area > a.area ? b : a)).rect);
     }
   }
+  for (const list of await run('wards')) for (const w of list) if (!edits.has(w)) edits.set(w, { what: WARD });
   for (const list of await run('fronts')) {
     for (const e of list) {
       if (edits.has(e.id)) continue;
@@ -306,5 +322,6 @@ if (!isMainThread) {
   }
   console.log(JSON.stringify(stats));
   console.log(`${files} regions, ${tiles} tiles, ${(bytes / 1e6).toFixed(2)} MB (${(gzipped / 1e6).toFixed(2)} MB gzipped), ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  if (process.argv.includes('--hospitals')) writeFileSync(arg('hospitals'), JSON.stringify(placed.flatMap((p) => p.hospitals)));
   if (process.argv.includes('--list')) writeFileSync(arg('list'), JSON.stringify(fronts.map(({ brand, big, hi, x, z, area }) => ({ brand, big, hi, x, z, area }))));
 }

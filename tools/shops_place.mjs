@@ -61,6 +61,21 @@ export function onCta(x, z) {
   return false;
 }
 
+// the buildings of a hospital: the biggest at the given point (or the nearest to it) and what stands on or in it
+export function hospitalBuildings(city, x, z) {
+  const all = city.tiles.flatMap((o) => o.buildings).filter((b) => b.hi - b.lo >= 2.5);
+  const size = (b) => { const [ax, az, bx, bz] = bounds(b.ring); return (bx - ax) * (bz - az); };
+  const ground = all.filter((b) => b.lo <= 0.5 && size(b) >= 250);
+  const at = ground.filter((b) => distance(b.ring, x, z) < 25);
+  const pool = at.length ? at : ground.filter((b) => distance(b.ring, x, z) < 90);
+  const score = (b) => size(b) * Math.min(b.hi, 60) / (1 + distance(b.ring, x, z) / 15);
+  const main = pool.sort((a, b) => score(b) - score(a))[0];
+  if (!main) return null;
+  const centre = (r) => { const [ax, az, bx, bz] = bounds(r); return [(ax + bx) / 2, (az + bz) / 2]; };
+  const parts = all.filter((b) => b !== main && (inRing(main.ring, ...centre(b.ring)) || inRing(b.ring, ...centre(main.ring))));
+  return { main, parts };
+}
+
 export const TALLY = { on: null }; // audits set .on = {} to count what became of the places
 
 function bounds(ring) {
@@ -98,7 +113,11 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   const brands = [], shops = [];
   for (const [key, x, z] of places.b) if (own(x + rox, z + roz)) brands.push({ key, x: x + rox, z: z + roz });
   for (const [x, z, name] of places.s) if (own(x + rox, z + roz)) shops.push({ key: '', name, x: x + rox, z: z + roz });
-  if (!brands.length && !shops.length) return null;
+  const hospitals = [];
+  for (const [x, z, name, ex, ez, signed] of places.h ?? []) {
+    if (own(x + rox, z + roz)) hospitals.push({ name, x: x + rox, z: z + roz, er: ex === null ? null : [ex + rox, ez + roz], signed });
+  }
+  if (!brands.length && !shops.length && !hospitals.length) return null;
   const count = (k) => { if (TALLY.on) TALLY.on[k] = (TALLY.on[k] || 0) + 1; };
 
   const around = surroundings(t, city);
@@ -433,6 +452,97 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     return { x: c.x - vx * D / 2, z: c.z - vz * D / 2, ux, uz, vx, vz, W, D, front: 0, cw, cd, cb: D / 2, bare: m === undefined };
   };
 
+  // ---- hospitals first: the name high on the main building's street front, a red EMERGENCY sign and a canopy at
+  // the emergency entrance (else the front nearest a street), and blue H signs on the main streets leading there
+  const hsigns = [];
+  const roadOff = (near, x, z) => near.reduce((best, { g }) => {
+    const s = Math.max(0, Math.min(g.l, (x - g.ax) * g.ux + (z - g.az) * g.uz));
+    return Math.min(best, Math.hypot(x - g.ax - g.ux * s, z - g.az - g.uz * s) - g.half);
+  }, 90);
+  const sides = (b) => {
+    const r = b.ring, n = r.length / 2, out = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, ax = r[i * 2], az = r[i * 2 + 1], dx = r[j * 2] - ax, dz = r[j * 2 + 1] - az, l = Math.hypot(dx, dz);
+      if (l >= 5) out.push({ b, ax, az, ux: dx / l, uz: dz / l, ox: dz / l, oz: -dx / l, l, mx: ax + dx / 2, mz: az + dz / 2 });
+    }
+    return out;
+  };
+  const unshut = (b, x, z, y) => !around.road(x, z) && !around.filled(x, z, y, b) && !added.some((o) => inRing(o.ring, x, z));
+  for (const h of hospitals) {
+    const found = hospitalBuildings(city, h.x, h.z);
+    if (!found) { count('hospital: no building'); continue; }
+    const { main, parts } = found, near = streets(h.x, h.z, 150, 24);
+    // the name, on the longest front toward a street, as high as the wall is bare
+    let named = false;
+    const fronts = [main, ...parts].filter((b) => b.lo <= 0.5 || b.hi > main.hi).flatMap(sides).filter((w) => w.l >= 7)
+      .map((w) => ({ ...w, score: roadOff(near, w.mx + w.ox * 6, w.mz + w.oz * 6) - Math.min(w.l, 70) * 0.5 - Math.min(w.b.hi, 50) * 0.3 }))
+      .sort((a, b) => a.score - b.score);
+    for (const wall of fronts) {
+      const b = wall.b, big = b.hi >= 40 ? 22 : b.hi >= 30 ? 16 : b.hi >= 14 ? 11 : 8;
+      const w = Math.min(big, wall.l - 0.4), height = Math.max(0.95, w / 6);
+      if (w < 6 || b.hi - b.lo < 3.6) continue;
+      for (const y of [Math.min(b.hi - height / 2 - 0.4, 45), Math.min(b.hi - height / 2 - 0.3, 24), b.hi - height / 2 - 0.15]) {
+        const at = [0.5, 0.35, 0.65, 0.2, 0.8].map((k) => Math.max(w / 2 + 0.1, Math.min(wall.l - w / 2 - 0.1, wall.l * k)))
+          .find((a) => [-0.45, 0, 0.45].every((k) => [0.5, 5].every((out) => unshut(b, wall.ax + wall.ux * (a + w * k) + wall.ox * out, wall.az + wall.uz * (a + w * k) + wall.oz * out, y))));
+        if (at === undefined || y < 3) continue;
+        const x = wall.ax + wall.ux * at + wall.ox * 0.09, z = wall.az + wall.uz * at + wall.oz * 0.09;
+        sign(x, y, z, Math.atan2(wall.ox, wall.oz), w, height, 0.1, label('hosp', h.name));
+        named = { x, y, z };
+        break;
+      }
+      if (named) break;
+    }
+    // the emergency entrance: on the wall nearest the mapped one, else on the front nearest a street
+    const [ex, ez] = h.er ?? [h.x, h.z];
+    const beyond = city.tiles.flatMap((o) => o.buildings).filter((b) => b.lo <= 0.5 && b.hi >= 4.3 && b !== main && !parts.includes(b) && h.er && distance(b.ring, ex, ez) < 25);
+    const doorsAt = [main, ...parts, ...beyond].filter((b) => b.lo <= 0.5 && b.hi >= 4.3).flatMap(sides).filter((w) => w.l >= 7);
+    const spots = [];
+    for (const wall of doorsAt) {
+      for (let a = 3.2; a <= wall.l - 3.2; a += 4) {
+        const x = wall.ax + wall.ux * a, z = wall.az + wall.uz * a, off = roadOff(near, x + wall.ox * 2, z + wall.oz * 2);
+        spots.push({ wall, x, z, score: h.er ? Math.hypot(x - ex, z - ez) + Math.min(off, 40) * 0.3 : off + Math.hypot(x - ex, z - ez) * 0.05 });
+      }
+    }
+    spots.sort((a, b) => a.score - b.score);
+    const door = spots.find((s) => entrance(s.x, s.z, s.wall, { bg: '#b3202a', fg: '#ffffff' }, 3.3, 1.9));
+    if (door) {
+      const x = door.x + door.wall.ox * 0.09, z = door.z + door.wall.oz * 0.09;
+      sign(x, 3.75, z, Math.atan2(door.wall.ox, door.wall.oz), 4.2, 0.75, 0.1, label('er', ''));
+    }
+    // blue H signs: one per side the hospital is come at from, on the most main street passing 90 to 320 m out
+    let posts = 0;
+    if (h.signed) {
+      const best = [null, null, null, null];
+      for (const e of city.graph.edges) {
+        if (!e || e.cls < 1 || e.cls > 4) continue;
+        const p = e.pts;
+        for (let i = 0; i + 3 < p.length; i += 2) {
+          const l = Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]);
+          if (l < 1) continue;
+          const ux = (p[i + 2] - p[i]) / l, uz = (p[i + 3] - p[i + 1]) / l;
+          for (let s = 3; s < l; s += 12) {
+            for (const k of e.oneway ? [1] : [1, -1]) {
+              const tx = ux * k, tz = uz * k;
+              const x = p[i] + ux * s - tz * (e.w / 2 + 0.9), z = p[i + 1] + uz * s + tx * (e.w / 2 + 0.9);
+              const d = Math.hypot(h.x - x, h.z - z);
+              if (d < 90 || d > 320 || (tx * (h.x - x) + tz * (h.z - z)) / d < 0.85) continue;
+              const score = e.cls * 200 + Math.abs(d - 180), q = Math.abs(tx) > Math.abs(tz) ? (tx > 0 ? 0 : 1) : (tz > 0 ? 2 : 3);
+              if (best[q] && best[q].score <= score) continue;
+              if ([-0.3, 0, 0.3].some((a) => [-0.3, 0, 0.3].some((c) => around.road(x + a, z + c) || around.filled(x + a, z + c, 2, null) || around.filled(x + a, z + c, 0.8, null))) || onCta(x, z)) continue;
+              best[q] = { x, z, tx, tz, score };
+            }
+          }
+        }
+      }
+      for (const s of best.filter(Boolean).sort((a, b) => a.score - b.score).slice(0, 3)) {
+        hsigns.push(s);
+        posts++;
+      }
+    }
+    count(`hospital: ${named ? 'named' : 'NOT named'}, ${door ? 'entrance' : 'NO entrance'}`);
+    (TALLY.hospitals ??= []).push({ name: h.name, building: [Math.round(main.ring[0]), Math.round(main.ring[1])], hi: main.hi, style: main.style, sign: named, door: door && { x: door.x, z: door.z, ox: door.wall.ox, oz: door.wall.oz, mapped: !!h.er }, posts: hsigns.slice(hsigns.length - posts) });
+  }
+
   // ---- gas stations first: they need the most room
   brands.sort((a, b) => Number(BRAND.get(b.key)?.kind === 'gas' || b.key === 'gas') - Number(BRAND.get(a.key)?.kind === 'gas' || a.key === 'gas'));
   for (const p of brands) {
@@ -516,5 +626,5 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   }
 
   if (TALLY.on) TALLY.site = site;
-  return items.length || site.length ? { items, labels, rects, points, added, site } : null;
+  return items.length || site.length || hsigns.length ? { items, labels, rects, points, hsigns, added, site } : null;
 }

@@ -4,19 +4,22 @@
 export const SIGN = 8, BUILDING = 10, RECT = 8;
 export const BOX = 0, QUAD = 1, LOT = 2;
 // what is done to a mapped building (8 numbers: its first corner x, z, what, colour, height, 3 spare)
-export const EDIT = 5, DROP = 0, FRONT = 1;
+export const EDIT = 5, DROP = 0, FRONT = 1, WARD = 2;
 
-/** The mapped buildings of a tile with the baked changes: canopies taken out, stores given a plain front. */
+/** The mapped buildings of a tile with the baked changes: canopies taken out, stores given a plain front,
+ * hospitals without shop windows and, where they looked like flats or houses, with an office wall. */
 export function editBuildings(buildings, edits) {
   const out = [];
   for (const b of buildings) {
     const e = edits.find((e) => Math.abs(e.x - b.ring[0]) < 0.02 && Math.abs(e.z - b.ring[1]) < 0.02);
     if (!e) out.push(b);
+    else if (e.what === WARD) out.push({ ...b, style: WARD_STYLE(b.style), ward: true, apex: 0 });
     else if (e.what === FRONT) out.push({ ...b, hi: e.hi, apex: 0, front: e.colour });
   }
   return out;
 }
 const CM = 0.01, A = 1e-6;
+export const WARD_STYLE = (style) => (style === 1 || style === 6 || style === 7 ? 4 : style);
 
 /**
  * file: a region's data or null. t: the tile. At lod 1 only what goes into the mesh is wanted: buildings and shapes.
@@ -58,7 +61,10 @@ export function decodeShops(file, t, lod) {
   }
   const p = tile.p ?? [];
   for (let i = 0; i < p.length; i += 2) keep.push(x0 + p[i] * CM, z0 + p[i + 1] * CM);
-  return { items, labels: tile.l ?? [], keep, added, edits, site };
+  // blue H road signs: where the post stands and the way its drivers travel
+  const hsigns = [], h = tile.h ?? [];
+  for (let i = 0; i < h.length; i += 3) hsigns.push({ x: x0 + h[i] * CM, z: z0 + h[i + 1] * CM, tx: Math.cos(h[i + 2] * A), tz: Math.sin(h[i + 2] * A) });
+  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns };
 }
 
 function shapes(q, x0, z0, colour) {

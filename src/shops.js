@@ -6,14 +6,17 @@ import BRANDS from './brands.json' with { type: 'json' };
 
 const BRAND = new Map(BRANDS.map(([key, name, sub, bg, fg]) => [key, { name, sub, bg, fg }]));
 const GAS = { name: 'GAS', sub: 'food mart', bg: '#2f5d50', fg: '#ffffff' };
+// a hospital's name in plain lettering (its own text), and the red sign over its emergency entrance
+const HOSPITAL = { bg: '#e9e6de', fg: '#17324f' };
+const EMERGENCY = { name: 'EMERGENCY', bg: '#b3202a', fg: '#ffffff' };
 const AW = 1024, AH = 2048;
 // atlas block per kind of sign: cells across, cell height, rows, and how far off it is drawn (m)
 const KINDS = [
-  { cols: 4, h: 40, rows: 27, range: 90 },  // 0 shop names
+  { cols: 4, h: 40, rows: 25, range: 90 },  // 0 shop names
   { cols: 4, h: 40, rows: 6, range: 220 },  // 1 brand, on a wall or canopy
   { cols: 4, h: 120, rows: 3, range: 400 }, // 2 brand, tall roadside sign
   { cols: 4, h: 160, rows: 1, range: 250 }, // 3 gas prices
-  { cols: 2, h: 88, rows: 2, range: 400 },  // 4 brand, across the front of a big store
+  { cols: 2, h: 88, rows: 3, range: 400 },  // 4 brand or hospital, across the front of a big building
 ];
 const NEUTRAL = ['#2c333a', '#3b2f2a', '#23403a', '#40282c', '#2a3048', '#4a4438'];
 const FONT = '"Arial Narrow", "Roboto Condensed", "Liberation Sans Narrow", Arial, Helvetica, sans-serif';
@@ -36,7 +39,7 @@ function line(ctx, text, x, y, size, maxW) {
 }
 
 function draw(ctx, kind, key, text, x, y, w, h) {
-  const b = BRAND.get(key) ?? (key === 'gas' ? GAS : null);
+  const b = key === 'hosp' ? { ...HOSPITAL, name: text } : key === 'er' ? EMERGENCY : BRAND.get(key) ?? (key === 'gas' ? GAS : null);
   ctx.fillStyle = b ? b.bg : NEUTRAL[hash(text) % NEUTRAL.length];
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = b ? b.fg : '#f1ead8';
@@ -116,7 +119,7 @@ export class ShopSigns {
     this.shown = [];
     for (const s of near) {
       if (this.shown.length >= CAPACITY) break;
-      const id = `${s.kind}|${s.key}|${s.kind === 3 ? '' : s.key ? '' : s.text}`;
+      const id = `${s.kind}|${s.key}|${s.kind === 3 ? '' : s.key && s.key !== 'hosp' ? '' : s.text}`;
       let slot = this.byKey.get(id);
       if (!slot) {
         for (const c of this.slots[s.kind]) if (!slot || c.used < slot.used) slot = c;

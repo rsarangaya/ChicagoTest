@@ -171,6 +171,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     if (shops.edits.length) t.buildings = editBuildings(t.buildings, shops.edits);
     if (shops.added.length) t.buildings = t.buildings.concat(shops.added);
     t.site = shops.site;
+    t.hsigns = shops.hsigns;
   }
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const roads = prepareRoads(city, t); // only for full detail: a distant tile draws no markings, signals or signs

@@ -448,7 +448,7 @@ function building(m, col, b, rnd, details) {
   if (h <= 0.05 && apex <= 0) return;
   if (b.front) return bigFront(m, col, b, rnd);
   const floors = Math.max(1, Math.round(h / FLOOR[style] || 1));
-  const v0 = lo > 0.5 ? 1 : 0; // ground-floor shop fronts only on the ground
+  const v0 = lo > 0.5 || b.ward ? 1 : 0; // ground-floor shop fronts only on the ground
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
     const ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
@@ -1852,6 +1852,12 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
       s += l;
     }
   });
+  // blue H signs on the ways to a hospital (baked, tools/shops_place.mjs)
+  for (const s of t.hsigns ?? []) {
+    if (!onWalk(s.x, s.z) || walled(s.x, s.z) || crossing(s.x, s.z) || !clear(s.x, s.z)) continue;
+    post(s.x, s.z, 2.9);
+    card(s.x, s.z, s.tx, s.tz, 2.55, 0.8, 0.8, ROAD.hospital);
+  }
   return { cards: new Float32Array(cards), posts };
 }
 

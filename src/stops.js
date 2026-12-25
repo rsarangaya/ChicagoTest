@@ -112,5 +112,5 @@ export function stopSigns(graph) {
 }
 
 // The road sign faces, in atlas order (signs.js paints them, city.worker.js places them).
-export const ROAD = { stop: 0, allWay: 1, oneLeft: 2, oneRight: 3, noEntry: 4, speed: 5 };
+export const ROAD = { stop: 0, allWay: 1, oneLeft: 2, oneRight: 3, noEntry: 4, speed: 5, hospital: 12 }; // speed takes 5..11
 export const SPEEDS = [20, 25, 30, 35, 40, 45, 55]; // face = ROAD.speed + index

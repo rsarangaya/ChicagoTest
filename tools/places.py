@@ -29,6 +29,56 @@ def clean(name):
     name = re.split(r" [-|@] |, | \(", name.strip())[0]
     return name if len(name) <= 24 else name[:24].rsplit(" ", 1)[0].rstrip(" &-")
 
+# Hospitals with inpatient or emergency care in and just around the city, one per campus: the name on the sign,
+# a point in the main building (x east, z south, m), the mapped emergency entrance if there is one, and whether blue
+# H road signs lead to it (not to the second of two neighbours). Curated from Overture places (hospital categories)
+# and the mapped hospital buildings and grounds; closed ones are left out (Weiss, West Suburban, St. Elizabeth,
+# Chicago Lakeshore, Kindred Lakeshore). Institutions only: never a person's practice.
+HOSPITALS = [
+    ("Northwestern Memorial Hospital", (397, -623), None, True),
+    ("Lurie Children's Hospital", (342, -807), None, False),
+    ("Shirley Ryan AbilityLab", (649, -717), None, False),
+    ("Insight Hospital", (389, 4682), (316, 4679), True),
+    ("Rush University Medical Center", (-3448, 1587), None, True),
+    ("Stroger Hospital of Cook County", (-3968, 1864), None, False),
+    ("UI Health", (-3690, 2143), None, True),
+    ("Jesse Brown VA Medical Center", (-4290, 2078), None, False),
+    ("Mount Sinai Hospital", (-5602, 3022), None, True),
+    ("Schwab Rehabilitation Hospital", (-5730, 2970), None, False),
+    ("Saint Anthony Hospital", (-5956, 3760), None, True),
+    ("Advocate Illinois Masonic", (-2186, -5216), (-2166, -5267), True),
+    ("Saint Joseph Hospital", (-945, -4986), None, True),
+    ("Thorek Memorial Hospital", (-2125, -7331), None, True),
+    ("Thorek Andersonville", (-3697, -9325), None, True),
+    ("Swedish Hospital", (-5982, -9566), (-5959, -9592), True),
+    ("Kindred Hospital North", (-5550, -8059), None, True),
+    ("Kindred Hospital Central", (-8479, -5692), None, True),
+    ("Community First Medical Center", (-11747, -6271), None, True),
+    ("Chicago-Read Mental Health Center", (-14397, -7341), None, True),
+    ("Resurrection Medical Center", (-15507, -10948), None, True),
+    ("Shriners Children's Chicago", (-13840, -3440), None, True),
+    ("Saint Mary of Nazareth Hospital", (-4742, -1491), (-4748, -1521), True),
+    ("Humboldt Park Health", (-6075, -1308), None, True),
+    ("Garfield Park Behavioral Hospital", (-7806, -213), None, True),
+    ("Hartgrove Behavioral Health", (-11720, 2532), None, True),
+    ("Loretto Hospital", (-11398, 1877), None, True),
+    ("RML Specialty Hospital", (-7150, 1558), None, True),
+    ("Rush Oak Park Hospital", (-14674, 1120), None, True),
+    ("Saint Francis Hospital", (-4755, -15078), None, True),
+    ("University of Chicago Medical Center", (1746, 10883), None, True),
+    ("Comer Children's Hospital", (1775, 10965), None, False),
+    ("Provident Hospital of Cook County", (1048, 9586), None, True),
+    ("Saint Bernard Hospital", (-584, 12264), None, True),
+    ("La Rabida Children's Hospital", (4531, 12395), None, True),
+    ("Holy Cross Hospital", (-5524, 13330), None, True),
+    ("Jackson Park Hospital", (3384, 14588), None, True),
+    ("South Shore Hospital", (4706, 15500), None, True),
+    ("Trinity Hospital", (4877, 18039), None, True),
+    ("Little Company of Mary Hospital", (-5544, 18474), None, True),
+    ("Roseland Community Hospital", (39, 21848), None, True),
+]
+
+
 def main(data):
     brands = [(b[0], re.compile(b[5], re.I), CATEGORIES[b[6]]) for b in json.load(open(os.path.join(ROOT, "src/brands.json")))]
     index = json.load(open(os.path.join(ROOT, "public/city/index.json")))
@@ -58,6 +108,13 @@ def main(data):
     found.sort(key=lambda f: -f[0])
     seen = collections.defaultdict(list)   # 40 m cells
     out = {r: {"b": [], "s": []} for r in regions}
+    for name, (x, z), er, signed in HOSPITALS:
+        r = math.floor(x / REGION), math.floor(z / REGION)
+        if r not in regions:
+            print("hospital off the map:", name)
+            continue
+        ox, oz = r[0] * REGION, r[1] * REGION
+        out[r].setdefault("h", []).append([x - ox, z - oz, name, er[0] - ox if er else None, er[1] - oz if er else None, int(signed)])
     counts = collections.Counter()
     gas_keys = {b[0] for b in json.load(open(os.path.join(ROOT, "src/brands.json"))) if b[6] == "gas"} | {"gas"}
     for _, key, name, x, z in found:
@@ -74,7 +131,7 @@ def main(data):
         elif name: out[rx, rz]["s"].append([lx, lz, name])
         counts[key or "(shop)"] += 1
     for d in out.values():
-        for k in d: d[k].sort(key=lambda v: (v[-1] if k == "s" else v[2], v[1]))
+        for k in ("b", "s"): d[k].sort(key=lambda v: (v[-1] if k == "s" else v[2], v[1]))
     path = os.path.join(ROOT, "tools/places.json")
     with open(path, "w") as f:
         f.write("{\n" + ",\n".join(f'"{rx}_{rz}":' + json.dumps(out[rx, rz], separators=(",", ":"), ensure_ascii=False) for rx, rz in sorted(out)) + "\n}\n")
