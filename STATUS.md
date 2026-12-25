@@ -3,18 +3,21 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next release:** overpasses, ramps and highway exits; station details (done, waiting: real-size station houses, open steel under the L, roofed Loop stairs). Then landmarks.
+**Next release:** overpasses, ramps and exit signs; new driving; train tracks; station details (real-size station houses, open steel under the L, roofed Loop stairs). Then landmarks.
 
-## In progress: road levels and driving (on the development branch, NOT ready for release)
-Done: heights for 4,800 road stretches (`tools/levels.py`, written into the region files), decks, ramps, parapets and piers (`src/decks.js`), traffic, driving, camera, street names and missions on levels, station details.
-First whole-city test with real decks, 2026-12-25:
-- test_save, test_move, test_collision pass. test_cta: only its frame time fails (p99.9 4.35 ms, 2.3 before; repeat on a quiet machine, then look for the cause).
-- test_life, 4 failures: cars over kerbs in 330 of 9,526 looks (limit 4 in 1,000), traffic at the start slower (6.3 -> 4.8 m/s), `takeNearest` in one of 20 seeded runs, frame time p99.9 3.5 ms (limit 3).
-  First guess for the kerbs, not checked: the test compares cars on a deck with the pavement below it.
-- `tools/audit_shops.mjs` crashes: `inRoad is not defined`, line 85.
-- 87 of 2,460 clearances not fully met (71 not separated, 16 low; list from `levels.py --report`); 9 road stretches steeper than 9 %.
-To do: these, look at every unmet crossing, exit signs (`tools/exits.json`; labels known for 1,184 of 1,286 ramps), heights in `far.json`, speed comparison with the live game, then the driving upgrade (PLAN.md).
-`levels.py` needs region files without heights: take them from commit 450dc31.
+## In progress: road levels, exit signs, train tracks and driving (on the development branch, NOT live yet)
+Done and merged:
+- **Road levels.** Heights for about 5,200 road stretches (`tools/levels.py`), overlapping roads eased to one height (`tools/slope.mjs`), decks, ramps, parapets and piers (`src/decks.js`); traffic, driving, camera, missions and street names follow them.
+- **Trains clear of the streets.** 48 real level crossings are left (Brown, Yellow, Purple, Pink). Rosemont is drawn as a raised station so that the Blue Line clears N River Rd; the real one is at grade.
+- **Exit signs** from `tools/exits.json` (244 ramps have two, 35 one; 96 others lie outside the map). No exit numbers: the data has none.
+- **Tracks** (`src/tracks.js`, `tools/tracks.py`): rails, ties, ballast, third rail on CTA lines.
+- **Driving** (PLAN.md, "Driving upgrade"): grip per axle, weight, gears, five car types, surfaces, tyre marks, smoke, crashes that push cars, cruise control on C. Not done: visible damage. Not tried: sounds by ear, a real gamepad, a real graphics card.
+
+To do before release: S Michigan Ave and the streets west of it back on the ground, last steps and walls in lanes, the Old Post Office opening, five tests, automatic drive, train ride, comparison with the live game.
+Left for later: Roosevelt Rd viaduct dips over the yard (-784, 2404); overlapping roads at Touhy Ave (-25022, -13185) and S Stony Island Ave (3319, 15169); freight tracks through roads at (-3563, 5751) and (-1450, 4470), no trains run there;
+West Loop tracks that the data puts on the ground stop at each street (-1600, 100).
+
+City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `slope.mjs` (once only) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs`.
 
 ## Owner's notes, second round (released 2026-12-25)
 - Mouse: locked before fullscreen can use up the click; a lost lock is taken back silently, never a pause or prompt; F3 ends with the lock state and the build id. Not confirmed on the owner's computer.
@@ -27,7 +30,7 @@ To do: these, look at every unmet crossing, exit signs (`tools/exits.json`; labe
 - Traffic changes lanes round a parked car. Credits page in the menus.
 - Measured against the previous release (software renderer): playable 1.67 -> 1.69 s, draw calls downtown 103 -> 105, triangles +4%, city files 31.6 -> 32.4 MB gzipped, tile building level;
   after fast travel the city filled in somewhat slower in this test (about 45 against 58 tiles after 7 s, runs vary by half). test_life p99.9 2.5 ms, test_cta 2.3 ms.
-- Known gaps: rail beds at ground level are plain brown strips; at 9 hospitals the emergency entrance does not use the mapped position (Northwestern, Rush, UI Health, Rush Oak Park, Saint Francis,
+- Known gaps: at 9 hospitals the emergency entrance does not use the mapped position (Northwestern, Rush, UI Health, Rush Oak Park, Saint Francis,
   University of Chicago, Trinity, Resurrection, Saint Joseph); about a dozen smaller hospitals not confirmed as open in 2026.
 
 ## Released: full map and start menu
