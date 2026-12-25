@@ -107,11 +107,11 @@ Jefferson Park	Blue	canopy	shelter	Comfort Zone	99	0
 Jefferson Park	Blue	canopy	shelter		393	0
 Montrose	Blue	drop	shelter		1237	0.99
 Montrose	Blue	house	train_station	Montrose CTA Station	393	0.48
-Irving Park	Blue	house	train_station	Irving Park CTA Station	461	0.61
+Irving Park	Blue	house	train_station	Irving Park CTA Station	461	0.68
 Irving Park	Blue	drop	shelter		1173	1.0
 Irving Park	Blue	canopy	shelter		18	0
 Irving Park	Blue	canopy	shelter		22	0
-Irving Park	Blue	house	train_station	Irving Park CTA Polaski Entrance	393	0.58
+Irving Park	Blue	house	train_station	Irving Park CTA Polaski Entrance	393	0.64
 Addison	Blue	house	train_station	Addison CTA Station	266	0.74
 Addison	Blue	drop	shelter		953	0.96
 California	Blue	drop	shelter		7	0.97
@@ -131,7 +131,7 @@ Damen	Blue	drop	shelter		6	0.83
 Damen	Blue	drop	shelter		97	0.85
 Damen	Blue	house	transportation	Damen CTA Station	176	0.98
 Damen	Blue	drop	shelter		91	0.92
-Damen	Blue	drop	shelter		6	0.73
+Damen	Blue	drop	shelter		6	0.74
 Damen	Blue	drop	shelter		6	0.75
 UIC-Halsted	Blue	house	train_station	Peoria CTA Entrance	299	0.77
 UIC-Halsted	Blue	drop	roof		348	0.24
