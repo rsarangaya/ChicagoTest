@@ -3,7 +3,13 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next release:** only what is in sight is drawn (triangles). Then landmarks, Wrigley Field first.
+**Next:** landmarks, Wrigley Field first.
+
+## Only what is in sight is drawn (released 2026-12-25)
+- src/cull.js: props, signs, trains, cars, buses and people are drawn only in the camera's view, and cast only near the shadow box.
+- WebGPU, 640x360, triangles before -> after: start 1.77 -> 0.55 M (82 -> 51 draw calls), downtown street 1.23 -> 0.67 M, Belmont 0.95 -> 0.62 M.
+  Same picture (0 to 19 pixels differ). Culling costs about 0.2 ms a frame here. Playable 1.93 -> 1.82 s (local, software renderer).
+- A resolution step that gains under 8% is taken back (not yet tried in a browser).
 
 ## Railings (released 2026-12-25)
 - Stair handrails and porch rails hold the player (before: walked through in 1,639 of 2,160 and 96 of 144 tries); platform rails are
