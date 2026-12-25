@@ -9,7 +9,7 @@ import {
 } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
-import { putMatrix, addInteract, ready, clock } from './traffic.js';
+import { putMatrix, addInteract, ready, clock, APART } from './traffic.js';
 import { Npc } from './npc.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
@@ -244,7 +244,7 @@ export class People {
       if (g.edges[i] !== e) continue;
       this._removeEdge(i);
       this.E[i] = e;
-      if (e.cls === 0 || e.cls === 1 || e.len < 8) continue; // no pavements on motorways
+      if (e.cls === 0 || e.cls === 1 || e.lv || e.len < 8) continue; // no pavements on motorways, ramps or decks
       for (const n of [e.a, e.b]) { let list = this.at.get(n); if (!list) this.at.set(n, list = []); list.push(i); }
       const cells = new Set();
       for (let k = 0; k + 3 < e.pts.length; k += 2) {
@@ -349,6 +349,7 @@ export class People {
         for (let cz = Math.floor((z - 7) / cs), z1 = Math.floor((z + 7) / cs); cz <= z1; cz++)
           for (let id = h.head[h.key(cx, cz)]; id >= 0; id = h.next[id]) {
             const c = tr._ent(id), w = (c.type === 1 ? 1.3 : 0.93) + 0.26;
+            if (Math.abs(c.y - p.y) >= APART) continue;
             const along = (x - c.x) * c.hx + (z - c.z) * c.hz, right = (z - c.z) * c.hx - (x - c.x) * c.hz;
             const inA = c.half + 0.26 - Math.abs(along), inR = w - Math.abs(right);
             if (inA <= 0 || inR <= 0) continue;
@@ -792,12 +793,12 @@ export class People {
           for (let id = h.head[h.key(ix, iz)]; id >= 0; id = h.next[id]) {
             if (id >= tr.total) continue;
             const c = tr.cars[id];
-            if (c.active) test(c.x, c.z, c.vx, c.vz, c.half + 0.2);
+            if (c.active && Math.abs(c.y - p.y) < APART) test(c.x, c.z, c.vx, c.vz, c.half + 0.2);
           }
     }
     if (P) {
       const v = P.mode === 'car' ? P.vehicle : null;
-      if (v) test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6);
+      if (v) { if (Math.abs(v.pos.y - p.y) < APART) test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6); }
       else if (P.mode === 'foot' && Math.abs(P.pos.y - p.y) < 1.5 && Math.hypot(P.vel.x, P.vel.z) > 8) {
         const dx = p.x - P.pos.x, dz = p.z - P.pos.z, d = Math.hypot(dx, dz);
         if (d < 2.2 && dx * P.vel.x + dz * P.vel.z > 0) { ax = dx / (d || 1); az = dz / (d || 1); }

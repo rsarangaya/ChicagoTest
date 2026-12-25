@@ -8,7 +8,7 @@ import { Vector3, Scene, PerspectiveCamera } from 'three/webgpu';
 import { openSource, regionJob, tileJob, regionsFor, REGION, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { City } from '../src/city.js';
-import { Traffic, CARS, clock } from '../src/traffic.js';
+import { Traffic, CARS, clock, level } from '../src/traffic.js';
 import { People } from '../src/people.js';
 import { Missions, MISSIONS } from '../src/missions.js';
 import { LINES, STATIONS } from '../src/cta.js';
@@ -37,7 +37,7 @@ class Stream {
       _freeNodes: [], _nodeTop: 0, _freeEdges: [], _listeners: { region: new Set(), tile: new Set() }, _wantRegions: { has: () => true },
       _has: { has: k => source.has(...k.split('_').map(Number)) }, bounds: source.bounds,
       graph: {
-        nx: new Float32Array(N).fill(1e9), nz: new Float32Array(N).fill(1e9), sig: new Uint8Array(N), offset: new Float32Array(N),
+        nx: new Float32Array(N).fill(1e9), nz: new Float32Array(N).fill(1e9), ny: new Float32Array(N), sig: new Uint8Array(N), offset: new Float32Array(N),
         owner: new Int32Array(N).fill(-1), out: Array.from({ length: N }, () => []), edges: [],
         nodeGen: new Uint32Array(N), edgeGen: new Uint32Array(N * 2), version: 0,
       },
@@ -893,6 +893,47 @@ async function streaming() {
   check(buses.length === tr.buses.count && together === 0, 'buses resume after being far away', `${buses.length}/${tr.buses.count} on the road, ${together} pairs on top of each other`);
 }
 
+/**
+ * Road levels. One car's road is lifted 8 m by standing in for heightAt, and something is put in its lane 25 m ahead: on
+ * the street, up on a deck, or on the car's own level.
+ */
+function levels() {
+  console.log('--- road levels ---');
+  const flat = level.at;
+  for (const [label, mine, theirs] of [
+    ['on one level a car stops for what stands in its lane', 0, 0],
+    ['a car on a deck drives over one standing on the street, and over a person', 8, 0],
+    ['a car on the street drives under one standing on a deck, and under a person', 0, 8],
+  ]) {
+    level.at = flat;
+    const game = makeGame(), tr = game.traffic = new Traffic(game), P = game.player;
+    P.pos.set(120, 30, 60);
+    for (let f = 0; f < 30 * 20; f++) { game.time += 1 / 30; tr.update(1 / 30); }
+    const clear = c => [6, 12, 18, 24, 30, 36, 42].every(k => { const q = tr.ahead(c, k, { x: 0, z: 0 }); return tr.cars.every(o => o === c || !o.active || Math.hypot(o.x - q.x, o.z - q.z) > 8); });
+    const c = tr.cars.find((c, i) => i < CARS && c.active && !c.conn && c.v > 4 && tr.lanes(c.d) === 1 && tr.path(c.d, c.lane).len - c.s > 45
+      && tr._toLine(c) > 60 && tr._toSign(c, tr.path(c.d, c.lane).len - c.s) < 0 && clear(c));
+    if (!c) { check(false, label, 'no car with open road to try it on'); continue; }
+    const own = tr.graph.edges[c.d >> 1], q = tr.ahead(c, 25, { x: 0, z: 0 }), from = c.odo;
+    if (mine) level.at = e => e === own ? mine : 0;
+    const before = game.vehicles;
+    game.vehicles = { list: [{ pos: new Vector3(q.x, theirs, q.z), yaw: Math.atan2(c.hx, -c.hz) }] };
+    P.hits = 0;
+    P.focus = P.pos.clone();   // the world stays centred where it was while the person is put down in the road
+    if (mine !== theirs) P.pos.set(q.x, theirs + 0.12, q.z);
+    let high = 0, slowest = 99;
+    for (let f = 0; f < 210 && c.active && c.odo - from < 40; f++) {
+      game.time += 1 / 30; tr.update(1 / 30);
+      high = Math.max(high, c.y);
+      if (c.odo - from > 10) slowest = Math.min(slowest, c.v);
+    }
+    game.vehicles = before;
+    const went = c.odo - from;
+    check(mine !== theirs ? went >= 40 && slowest > 2 && !P.hits && Math.abs(high - mine) < 0.01 : went < 25 && c.v < 1, label,
+      `went ${went.toFixed(0)} m, slowest ${slowest.toFixed(1)} m/s, height ${high.toFixed(1)}`);
+  }
+  level.at = flat;
+}
+
 /** Every stop of every bus route (the routes are all there are in the city): before and after it is stood properly. */
 function busStops() {
   console.log('--- bus stops ---');
@@ -930,6 +971,7 @@ if (process.env.STAND || process.env.SEEDS) { // a worker
   for (const seed of process.env.SEEDS?.split(',') ?? []) { SEED = +seed; clock.now = () => 0; await traffic(); }
   process.exit(0);
 }
+if (process.env.LEVELS) { levels(); process.exit(failed ? 1 : 0); }
 // two processes at most: one worker runs beside the checks here, and a second once they are done
 const first = worker({ STAND: Object.keys(SPOTS).join(), SEEDS: range(1, FIRST) });
 await traffic();
@@ -937,6 +979,7 @@ cta();
 crowd();
 places();
 busStops();
+levels();
 const second = worker({ SEEDS: range(FIRST + 1, SEEDS) });
 clock.now = real;
 await apart([first, second]);

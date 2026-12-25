@@ -6,7 +6,7 @@ import {
 } from 'three/webgpu';
 import { attribute, texture, uv, mix } from 'three/tsl';
 import { makeTextAtlas } from './signs.js';
-import { putMatrix, FORWARD, yawOf, addInteract, nodeKey } from './traffic.js';
+import { putMatrix, putSloped, FORWARD, yawOf, addInteract, nodeKey } from './traffic.js';
 
 /** Merged geometry from coloured boxes: [cx,cy,cz, sx,sy,sz, hex]. */
 export function boxes(list) {
@@ -157,7 +157,7 @@ export class Buses {
     let best = -1, bd = Infinity, k = 0;
     for (const n of this.traffic.nodeAt.values()) {
       if ((++k & 511) === 0) yield;
-      if (!g.out[n].length) continue;
+      if (!g.out[n].length || (g.ny && g.ny[n] > 0.5)) continue; // a route is not pinned to a deck
       const d = (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2;
       // only nodes on a real street, so routes can pass through
       if (d < bd && g.out[n].some(o => this.traffic.good[o] && g.edges[o >> 1].cls >= 2 && g.edges[o >> 1].cls <= 5)) { bd = d; best = n; }
@@ -214,7 +214,7 @@ export class Buses {
       if (!T.known(d >> 1)) return [];
       const lane = T.lanes(d) - 1, P = T.path(d, lane);
       since += P.len;
-      if (since < 260 || P.len - P.t0 - P.t1 < 22) continue;
+      if (since < 260 || P.len - P.t0 - P.t1 < 22 || T.graph.edges[d >> 1].lv) continue; // no stops on ramps or decks
       // short of the stop line, never on a crosswalk or inside a junction
       // (far from the player the crossing is not painted yet, so leave room for one anyway)
       const owner = T.graph.owner, line = owner[T.endNode(d)] >= 0 ? Math.max(T.stopLine(d), T.trim[T.endNode(d)] + 9) : T.stopLine(d);
@@ -567,8 +567,9 @@ export class Buses {
   }
 
   /** World position of a point given in bus space (side: + right of travel, along: + forward). */
+  /** A point by the bus; y is measured from the road under it. */
   _local(c, side, along, y, out) {
-    return out.set(c.x + c.hx * along - c.hz * side, y, c.z + c.hz * along + c.hx * side);
+    return out.set(c.x + c.hx * along - c.hz * side, c.y + c.slope * along + y, c.z + c.hz * along + c.hx * side);
   }
 
   update(dt) {
@@ -582,11 +583,11 @@ export class Buses {
     for (let i = 0; i < a.length; i++) {
       const c = a[i];
       if (!c.line.live) continue;
-      putMatrix(this.mesh.instanceMatrix.array, i, c.x, 0, c.z, c.hx * FORWARD, c.hz * FORWARD);
+      putSloped(this.mesh.instanceMatrix.array, i, c.x, c.y, c.z, c.hx * FORWARD, c.hz * FORWARD, c.slope * FORWARD);
       for (let k = 0; k < 4; k++) {
         const along = (k < 2 ? 4.6 : -0.2) + (k & 1 ? 1 : -1) * (0.34 + c.doors * 0.62);
         const v = this._local(c, 1.3, along, 0, this._v);
-        putMatrix(this.door.instanceMatrix.array, i * 4 + k, v.x, 0, v.z, c.hx, c.hz);
+        putSloped(this.door.instanceMatrix.array, i * 4 + k, v.x, v.y, v.z, c.hx, c.hz, c.slope);
       }
       this._signs(c, i * BUS_PANELS);
     }
@@ -595,10 +596,10 @@ export class Buses {
     this.signs.dirty();
     this._ride();
     this.near = null;
-    if (!this.riding && P.mode === 'foot' && !P.sitting && P.pos.y < 2) {
+    if (!this.riding && P.mode === 'foot' && !P.sitting) {
       for (let i = 0; i < a.length; i++) {
         const c = a[i];
-        if (!c.line.live || c.doors < 0.8) continue;
+        if (!c.line.live || c.doors < 0.8 || Math.abs(P.pos.y - c.y) >= 2) continue;
         const v = this._local(c, 2.0, 4.6, 0, this._v);
         const d = Math.min(Math.hypot(P.pos.x - v.x, P.pos.z - v.z), Math.hypot(P.pos.x - v.x + c.hx * 4.8, P.pos.z - v.z + c.hz * 4.8));
         if (d > 3) continue;

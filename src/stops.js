@@ -80,7 +80,7 @@ export function stopSigns(graph) {
       const e = graph.edges[h >> 1], end = h & 1;
       return { h, e, end, cls: e.cls, dir: armDir(e, end), in: !e.oneway || end === 1 };
     });
-    if (at.some((a) => a.cls === 0) || signalled(n)) return out;
+    if (at.some((a) => a.cls === 0) || (graph.ny && graph.ny[n] > 0.5) || signalled(n)) return out; // nor up on a deck or ramp
     const dot = (a, b) => a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1];
     const major = Math.min(...at.map((a) => a.cls));
     // the two arms of a street that runs through
