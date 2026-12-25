@@ -23,6 +23,9 @@ const HIP = 0.95, FLOOR = 7.6, SPOTS = [...SEATS, ...STAND];
 const STREET = 135;                                   // most people on the pavements around the player
 const FOOT = [0, 0, 1, 1, 0.75, 0.28, 0.16, 0.3];     // how busy a metre of pavement is, by road class
 const PER_METRE = 0.093;                              // people per weighted metre of street within 130 m
+const GOES = 256;                                     // places looked at for one try that first lands on a raised stretch
+const FAR = 150;                                      // and how far out they may be put (they are dropped beyond 160)
+const FULL = 30, PER_STREET = 0.18;                   // most walkers one street gets: in all, and per metre
 const BODY = 0.48;                                    // how near two people's middles may come
 const poleKey = (x, z) => (Math.floor(x / 8) + 8192) * 16384 + Math.floor(z / 8) + 8192;
 const bucket = (ix, iz) => ((ix * 73856093) ^ (iz * 19349663)) & 511;
@@ -590,15 +593,27 @@ export class People {
   }
 
   _spawnStreet(fx, fz, cx, cz, anywhere) {
-    const rx = fx + (this.rand() - 0.5) * 240, rz = fz + (this.rand() - 0.5) * 240;
-    const cell = this.cells.get(key(rx, rz));
-    if (!cell) return;
-    const ei = cell.list[(this.rand() * cell.list.length) | 0], g = this.game.city.graph, e = g.edges[ei];
-    if (!this.known(ei) || this.rand() * 200 > Math.min(e.len, 200) * FOOT[e.cls] * (e.w < 6 ? 0.15 : 1)) return;
-    const s = this.rand() * e.len, side = this.rand() < 0.5 ? -1 : 1;
-    const q = this._walkPoint(e, s, side, this._q);
-    const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
-    if (d > 125 || d < 9 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d)))) return;
+    const g = this.game.city.graph;
+    let ei, e, s, side, q, up = false;
+    // A try that lands up on a ramp or a deck, where nobody walks, goes on until it finds a place down on the ground
+    // around: the people those stretches would have had are on the pavements nearby instead.
+    for (let go = 0; ; go++) {
+      if (go === GOES) return;
+      const cell = this.cells.get(key(fx + (this.rand() - 0.5) * (up ? FAR * 2 : 240), fz + (this.rand() - 0.5) * (up ? FAR * 2 : 240)));
+      if (cell) {
+        ei = cell.list[(this.rand() * cell.list.length) | 0]; e = g.edges[ei];
+        if (this.known(ei) && this.rand() * 200 <= Math.min(e.len, 200) * FOOT[e.cls] * (e.w < 6 ? 0.15 : 1)) {
+          s = this.rand() * e.len; side = this.rand() < 0.5 ? -1 : 1;
+          q = this._walkPoint(e, s, side, this._q);
+          const dx = q.x - fx, dz = q.z - fz, d = Math.hypot(dx, dz);
+          if (!(d > (up ? FAR : 125) || d < 9 || (!anywhere && (d < 30 || (d < 80 && dx * cx + dz * cz > -0.2 * d))))) {
+            if (!q.high && !this._full(ei, e)) break;
+            up = true;
+          }
+        }
+      }
+      if (!up) return;
+    }
     if (!ready(this.game, q.x, q.z) || !this._fair(e, side)) return;
     const y = this._ground(this._walkPoint(e, s, side, q));
     if (y === null || this._crowded(q.x, q.z, 3.5)) return;
@@ -626,6 +641,13 @@ export class People {
       p.buddy = o; o.buddy = p;
       p.t = o.t = 8 + this.rand() * 25;
     }
+  }
+
+  /** Whether street ei has as many walkers as one gets, so that those sent on from raised stretches do not pile onto it. */
+  _full(ei, e) {
+    let n = 0;
+    for (const o of this.list) if (o.state && !o.plat && o.e === ei) n++;
+    return n >= Math.min(FULL, Math.ceil(e.len * PER_STREET));
   }
 
   /** Up to `tries` attempts at filling the pavements; returns how many are still wanted. */
