@@ -3,19 +3,26 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next release:** overpasses, ramps and exit signs; new driving; train tracks; station details (real-size station houses, open steel under the L, roofed Loop stairs). Then landmarks.
+**Next release:** third-person train view. Then landmarks.
 
-## In progress: road levels, exit signs, train tracks and driving (on the development branch, NOT live yet)
-Done and merged:
-- **Road levels.** Heights for about 5,200 road stretches (`tools/levels.py`), overlapping roads eased to one height (`tools/slope.mjs`), decks, ramps, parapets and piers (`src/decks.js`); traffic, driving, camera, missions and street names follow them.
+## Next: third-person view of the train (V while riding), PLAN.md. Then the landmarks, Wrigley Field first.
+
+## Road levels, exit signs, train tracks and driving (released 2026-12-25)
+- **Road levels.** Heights for about 5,200 road stretches (`tools/levels.py`), overlapping roads eased to one height (`tools/slope.mjs` and the drape in `src/decks.js`), decks, ramps, parapets, piers, barriers where a deck ends;
+  traffic, driving, camera, missions and street names follow them. Roads run through the Old Post Office, at Wells St, in Hubbard's Cave, on W Randolph and others that used to stop.
 - **Trains clear of the streets.** 48 real level crossings are left (Brown, Yellow, Purple, Pink). Rosemont is drawn as a raised station so that the Blue Line clears N River Rd; the real one is at grade.
-- **Exit signs** from `tools/exits.json` (244 ramps have two, 35 one; 96 others lie outside the map). No exit numbers: the data has none.
+- **Exit signs** from `tools/exits.json`; 11 ramps have no room for one, 96 lie outside the map. No exit numbers: the data has none.
 - **Tracks** (`src/tracks.js`, `tools/tracks.py`): rails, ties, ballast, third rail on CTA lines.
 - **Driving** (PLAN.md, "Driving upgrade"): grip per axle, weight, gears, five car types, surfaces, tyre marks, smoke, crashes that push cars, cruise control on C. Not done: visible damage. Not tried: sounds by ear, a real gamepad, a real graphics card.
+- Measured against the previous release (software renderer): playable 1.92-2.01 -> 1.99-2.14 s, draw calls downtown 91 -> 95, triangles +6% there and +39% at the Circle Interchange, city files 32.5 -> 32.8 MB gzipped.
+  test_cta p99.9 1.8 ms, test_life 2.4 ms on a quiet machine. An autopilot drove over 110 km of motorways, ramps and main roads: no wall hit, no fall, no step over 12 cm.
 
-To do before release: S Michigan Ave and the streets west of it back on the ground, last steps and walls in lanes, the road openings through buildings, five tests, automatic drive, train ride, comparison with the live game.
-Left for later: Roosevelt Rd viaduct dips over the yard (-784, 2404); overlapping roads at Touhy Ave (-25022, -13185) and S Stony Island Ave (3319, 15169); freight tracks through roads at (-3563, 5751) and (-1450, 4470), no trains run there;
-West Loop tracks that the data puts on the ground stop at each street (-1600, 100).
+Known gaps:
+- About 50 places in the whole city where overlapping lanes differ by more than 30 cm, 5 of them over 50 cm: (976,-198) Lake Shore Drive, (3355,15100), (-1673,1702), (-1621,1196), (-24970,-13183).
+- Traffic can float or sink by more than 30 cm at some 200 points where roads overlap.
+- The Old Post Office is split in two over the expressway (landmark job); E Hubbard crosses N Wabash at its height, really it passes below; S Clark and others that go underground end in barriers.
+- Roosevelt Rd viaduct dips over the yard (-784, 2404); freight tracks go through roads at (-3563, 5751) and (-1450, 4470), no trains run there; West Loop tracks that the data puts on the ground stop at each street (-1600, 100);
+  railway land without mapped tracks is plain paving (Grant Park).
 
 City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `slope.mjs` (once only) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs`.
 
