@@ -304,6 +304,33 @@ def mismatch(edges, y, pairs):
     return dict(samples=n, off=off, worst=round(worst, 2), at=at)
 
 
+def clashes(edges, y):
+    """Raised places where two carriageways' footprints overlap with one LEVEL to 3.5 m above the other, however the
+    data has them: ((edge, sample), (edge, place along it)). Edges that share a node are one road there."""
+    lines = np.array([LineString(e.pts) for e in edges], dtype=object)
+    tree = STRtree(lines)
+    ks, who, pts = [], [], []
+    for i, e in enumerate(edges):
+        v = [y.get(k, 0.0) for k in e.idx]
+        if max(v) <= LEVEL: continue
+        for m, h in enumerate(v):
+            if h > LEVEL: who.append((i, m, h)); pts.append(e.s[m])
+    if not who: return []
+    p = shapely.line_interpolate_point(lines[[w[0] for w in who]], np.array(pts))
+    half = np.array([e.w / 2 for e in edges])
+    q, hit = tree.query(p, predicate="dwithin", distance=float(2 * half.max()))
+    mine = np.array([w[0] for w in who])
+    ok = (mine[q] != hit) & (shapely.distance(p[q], lines[hit]) <= half[mine[q]] + half[hit] - 1.5)
+    q, hit = q[ok], hit[ok]
+    out = []
+    for n, j, s in zip(q.tolist(), hit.tolist(), shapely.line_locate_point(lines[hit], p[q]).tolist()):
+        i, m, h = who[n]
+        e, f = edges[i], edges[j]
+        if {e.a, e.b} & {f.a, f.b}: continue
+        if LEVEL < h - float(np.interp(s, f.s, [y.get(k, 0.0) for k in f.idx])) < 3.5: out.append(((i, m), (j, s)))
+    return out
+
+
 # ---------------------------------------------------------------- solve
 def solve(D, city, root):
     t0 = time.time()
@@ -440,7 +467,7 @@ def solve(D, city, root):
     for i, j, si, sj in same_level:
         for p in around(edges[i], si):
             for q in around(edges[j], sj): tie(p, q)
-    while True:
+    for turn_out in range(12):
         held = set()
         for turn in range(6):
             U = cone(bare, pins, STEEP, True)
@@ -528,10 +555,14 @@ def solve(D, city, root):
                 if not LEVEL < got < LOW_RAIL: continue
                 pin(top, 0.0)
             made.append(n)
-        if not made: break
+        clash = clashes(edges, y) if turn_out < 8 else []
+        if not made and not clash: break
         flat.extend(made)
         reqs[:] = [r for r in reqs if r[3] not in made]
-        say("made level", len(made))
+        for (i, m), (j, s) in clash:
+            for q in around(edges[j], s):
+                if q != edges[i].idx[m]: tie(edges[i].idx[m], q)
+        say("made level", len(made), "overlaps pulled together", len(clash))
 
     # what a player sees where two roads, or a road and a track, cross without a junction
     cuts = []
