@@ -109,9 +109,10 @@ function away(e, end) {
 }
 // the road that carries straight on from this end of e, and the direction it leaves in
 function partner(m, e, end) {
-  const [dx, dz] = away(e, end);
+  const [dx, dz] = away(e, end), arms = m.ends.get(end ? e.b : e.a);
   let best = -0.7, found = null;
-  for (const o of m.ends.get(end ? e.b : e.a)) {
+  if (arms.length > 2) return null; // a fork: square ends and a round fill, so that no sliver opens beside them
+  for (const o of arms) {
     if (o.e === e) continue;
     const [ox, oz] = away(o.e, o.end), dot = dx * ox + dz * oz;
     if (dot < best) { best = dot; found = [ox, oz]; }
@@ -262,20 +263,23 @@ export function meshDecks(m, col, t, city, simple) {
         }
       }
     }
-    // where the road turns sharply or ends at a raised node, a round end closes the gap
+    // at a raised fork or sharp turn a round fill closes the gap, as wide as the second widest road there
     for (const [node, end] of [[e.a, 0], [e.b, 1]]) {
-      if (city.graph.ny[node] > 0.15 && D.ends.get(node).length > 1 && !partner(D, e, end)) {
-        const q = end ? e.pts.length - 2 : 0, had = nodes.get(node);
-        if (own(e.pts[q], e.pts[q + 1])) nodes.set(node, { x: e.pts[q], z: e.pts[q + 1], r: Math.min(hw, had?.r ?? hw) });
+      if (city.graph.ny[node] > 0.15 && D.ends.get(node).length > 1 && !partner(D, e, end) && !nodes.has(node)) {
+        const q = end ? e.pts.length - 2 : 0;
+        const widths = D.ends.get(node).map((o) => o.e.w / 2).sort((a, b) => b - a);
+        if (own(e.pts[q], e.pts[q + 1])) nodes.set(node, { x: e.pts[q], z: e.pts[q + 1], r: widths[1] + SHOULDER });
       }
     }
     if (!simple) piers(m, col, D, t, city, e, own, ballast);
   }
   for (const [node, { x, z, r }] of nodes) {
     const y = city.graph.ny[node] + LIFT - 0.001;
-    for (let k = 0; k < 12; k++) {
-      const a = k * Math.PI / 6, b = (k + 1) * Math.PI / 6;
-      m.tri([x, y, z], [x + Math.cos(a) * r, y, z + Math.sin(a) * r], [x + Math.cos(b) * r, y, z + Math.sin(b) * r], ...ASPHALT, S.asphalt);
+    for (let k = 0; k < 10; k++) {
+      const a = k * Math.PI / 5, b = (k + 1) * Math.PI / 5;
+      const u = [x + Math.cos(a) * r, y, z + Math.sin(a) * r], v = [x + Math.cos(b) * r, y, z + Math.sin(b) * r];
+      m.tri([x, y, z], u, v, ...ASPHALT, S.asphalt);
+      col.tri(x, y, z, ...v, ...u);
     }
   }
 }
