@@ -4,7 +4,7 @@
 import { heightAt } from '../src/regions.js';
 import { inRing } from '../src/city.worker.js';
 
-export const BOARD = 3.6; // width of a board, as in regions.js
+export const BOARD = 6.1; // width of a board, as in regions.js
 const AHEAD = 300;
 
 const toSeg = (x, z, ax, az, bx, bz) => {
