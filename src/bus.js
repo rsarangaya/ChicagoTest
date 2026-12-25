@@ -133,8 +133,10 @@ const ROUTES = [
   { name: '20 Madison', per: 3, dest: ['Austin', 'Columbus/Randolph'], far: x => -x, on: /Madison|Washington/,
     via: [at(-87.6255, 41.8820), at(-87.6335, 41.8821), at(-87.6335, 41.8832), at(-87.6255, 41.8833)] },
 ];
-// the shelter's bench in model space
+// the shelter's bench and the stop sign's pole in model space; signs are drawn this near, the nearest this many
 export const BENCH_X = -0.27;
+const SIGN_X = 0.5, SIGN_Z = 2.4, SIGN_RANGE = 150, SIGNS = 40, SIGN_PANELS = 14;
+const compass = (hx, hz) => (Math.abs(hx) > Math.abs(hz) ? (hx > 0 ? 'Eastbound' : 'Westbound') : hz > 0 ? 'Southbound' : 'Northbound');
 const HALF = 6, DWELL = 9, BUS_PANELS = 24, SHELTERS = 96, ASLEEP = 6.5; // m/s a bus makes while its streets are unloaded
 // where a shelter may stand, tried from its own spot outwards: along the street, then across the pavement
 const ALONG = [0, 3, -3, 6, -6, 9, -9, 13, -13, 18, -18, 24, -24], OUT = [0, -0.6, 0.7, -1.2, 1.4, 2.2, 3.2, 4.4, 5.6, 7, 8.5];
@@ -148,6 +150,7 @@ export class Buses {
     this.routes = ROUTES.map(r => ({ ...r, edges: null, stops: [], keys: null, cum: null, busy: false, token: 0, total: 0, turn: 0, live: false, prog: null, version: -1 }));
     this.count = this.routes.reduce((n, r) => n + r.per, 0);
     this.shown = 0;
+    this.flags = []; this.flagT = 0; // stop signs: {x, y, z, hx, hz, lines: [name label, direction label]}
     this.pending = []; this.placed = []; this.placing = false; this.placeT = 0;   // shelters still to be stood
     this.riding = null;
     this.near = null;
@@ -370,8 +373,9 @@ export class Buses {
   /** A shelter for every stop, stood where it belongs once the ground there is loaded. */
   _shelters(r) {
     for (const s of r.stops) {
-      if (this.shown >= SHELTERS) return;
-      s.shelter = this.shown++; s.placed = null;
+      s.shelter = this.shown < SHELTERS ? this.shown++ : -1; s.placed = null;
+      s.line = r.ways + (s.ri < r.turn ? 0 : 1) * 4 + 'NESW'.indexOf(compass(s.hx, s.hz)[0]);
+      s.route = r.number;
       this.pending.push(s);
     }
   }
@@ -385,7 +389,7 @@ export class Buses {
       if (city.ready && !(city.ready(s.x - 30, s.z - 30) && city.ready(s.x + 30, s.z + 30) && city.ready(s.x - 30, s.z + 30) && city.ready(s.x + 30, s.z - 30))) continue;
       const props = this.propsNear(s.x, s.z, 34);
       let found = null;
-      for (let a = 0; a < ALONG.length && !found; a++) {
+      for (let a = 0; a < ALONG.length && !found && s.shelter >= 0; a++) {
         for (const out of OUT) {
           const x = s.x + s.hx * ALONG[a] - s.hz * out, z = s.z + s.hz * ALONG[a] + s.hx * out;
           if (!this.stopFault(s, x, z, props)) { found = { x, z }; break; }
@@ -393,16 +397,76 @@ export class Buses {
         yield;
       }
       this.pending.splice(i--, 1);
-      // two routes calling at one place share its shelter
-      if (found && !this.placed.some(o => Math.hypot(o.x - found.x, o.z - found.z) < 5)) {
+      // two routes calling at one place share its shelter and its sign
+      const near = this.placed.find(o => Math.hypot(o.x - (found ?? s).x, o.z - (found ?? s).z) < (found ? 5 : 12));
+      if (near) { this._flag(near.flag, s); continue; }
+      if (found) {
         found.y = this.game.col?.floor(found.x, found.z, 0.6) ?? 0.12;
         s.placed = found;
         this.placed.push(found);
         putMatrix(this.shelters.instanceMatrix.array, s.shelter, found.x, found.y, found.z, s.hx, s.hz);
         this.shelters.instanceMatrix.needsUpdate = true;
+        found.flag = { x: found.x + s.hz * SIGN_X + s.hx * SIGN_Z, z: found.z - s.hx * SIGN_X + s.hz * SIGN_Z, hx: s.hx, hz: s.hz, y: found.y, lines: [] };
+      } else {
+        // no room for a shelter: the sign alone
+        const at = this._poleSpot(s, props);
+        if (!at) continue;
+        const flag = { ...at, hx: s.hx, hz: s.hz, lines: [] };
+        this.placed.push(found = { x: at.x, z: at.z, y: at.y, flag });
       }
+      this.flags.push(found.flag);
+      this._flag(found.flag, s);
+      yield;
     }
     this.placing = false;
+  }
+
+  /** Adds stop s's route and direction to a sign. */
+  _flag(flag, s) {
+    if (!flag || flag.lines.length >= 3 || flag.lines.some(([n, d]) => n === s.route && d === s.line)) return;
+    flag.lines.push([s.route, s.line]);
+    this.flagT = 0;
+  }
+
+  /** Where a sign's pole can stand by stop s: on the pavement, in nothing. */
+  _poleSpot(s, props) {
+    const col = this.game.col;
+    if (!col) return { x: s.x, z: s.z, y: 0.12 };
+    for (const along of ALONG) for (const out of OUT) {
+      const x = s.x + s.hx * along - s.hz * out, z = s.z + s.hz * along + s.hx * out, y = col.floor(x, z, 0.6);
+      if (!(y > 0.08 && y < 0.3) || col.push(this._v.set(x, y, z), 0.3, 0.55, 2.6) && Math.hypot(this._v.x - x, this._v.z - z) > 0.01) continue;
+      let free = true;
+      for (let i = 0; i < props.length && free; i += 3) free = Math.hypot(props[i] - x, props[i + 1] - z) > props[i + 2];
+      if (free) return { x, y, z };
+    }
+    return null;
+  }
+
+  /** The signs near the player: a pole, and on both faces of the flag BUS STOP, then each route and where it goes. */
+  _drawFlags() {
+    const P = this.game.player?.pos;
+    if (!P) return;
+    const B = this.boards, poles = this.poles.instanceMatrix.array;
+    let n = 0;
+    for (let i = 0; i < this.flags.length && n < SIGNS; i++) {
+      const f = this.flags[i];
+      if (Math.abs(f.x - P.x) > SIGN_RANGE || Math.abs(f.z - P.z) > SIGN_RANGE) continue;
+      putMatrix(poles, n, f.x, f.y, f.z, f.hx, f.hz);
+      let k = n * SIGN_PANELS;
+      for (const side of [1, -1]) {
+        const x = f.x + f.hx * side * 0.035, z = f.z + f.hz * side * 0.035;
+        let top = f.y + 3.05;
+        const board = (label, h) => { B.label(k, label); B.place(k++, x, top - h / 2, z, f.hx * side, f.hz * side, 0.64, h); top -= h; };
+        board(this.header, 0.2);
+        for (const [name, dir] of f.lines) { board(name, 0.17); board(dir, 0.11); }
+      }
+      B.hide(k, (n + 1) * SIGN_PANELS - k);
+      n++;
+    }
+    if (n < this.flagsShown) { B.hide(n * SIGN_PANELS, (this.flagsShown - n) * SIGN_PANELS); poles.fill(0, n * 16, this.flagsShown * 16); }
+    this.flagsShown = n;
+    B.dirty();
+    this.poles.instanceMatrix.needsUpdate = true;
   }
 
   /** Trees, lamps and signal poles round (x, z), as [x, z, clearance, ...]. */
@@ -555,9 +619,22 @@ export class Buses {
       [-0.05, 2.65, 0, 1.4, 0.12, 3.6, dark], [-0.57, 1.5, 0, 0.04, 1.6, 3.1, 0x8fb0bf],
       [BENCH_X, 0.43, 0, 0.42, 0.05, 2.4, 0x6b4a32], [-0.5, 0.82, 0, 0.04, 0.15, 2.4, 0x6b4a32],
       ...[-1.1, 0, 1.1].map((z) => [BENCH_X, 0.205, z, 0.36, 0.41, 0.07, dark]),
-      [0.5, 1.4, 2.4, 0.08, 2.6, 0.08, 0x777b80], [0.5, 2.75, 2.4, 0.06, 0.55, 0.55, blue], [0.54, 2.75, 2.4, 0.06, 0.16, 0.5, 0xffffff],
     ]);
     this.shelters = instanced(this.game.scene, sh, SHELTERS);
+    // stop signs: a slim pole and a blue and white flag, plain lettering
+    const blueBg = '#1b3f8f', signs = [{ text: 'BUS STOP', fg: '#ffffff', bg: blueBg, w: 320, h: 100 }];
+    this.header = 0;
+    for (const r of this.routes) {
+      r.number = signs.length;
+      signs.push({ text: r.name, fg: blueBg, bg: '#ffffff', w: 320, h: 85 });
+    }
+    for (const r of this.routes) {
+      r.ways = signs.length;
+      for (const d of r.dest) for (const way of ['Northbound', 'Eastbound', 'Southbound', 'Westbound']) signs.push({ text: `${way} to ${d}`, fg: '#1a1a1a', bg: '#ffffff', w: 320, h: 55 });
+    }
+    this.boards = signBoards(this.game.scene, signs, SIGNS * SIGN_PANELS);
+    this.poles = instanced(this.game.scene, boxes([[0, 1.45, 0, 0.07, 2.9, 0.05, 0x777b80]]), SIGNS);
+    this.flagsShown = 0;
   }
 
   stopGap(c, i, dt) {
@@ -583,6 +660,7 @@ export class Buses {
     if (!this.mesh) return;
     const P = this.game.player, a = this.agents;
     this._routes(dt);
+    if ((this.flagT -= dt) <= 0) { this.flagT = 0.5; this._drawFlags(); }
     if (this.pending.length && !this.placing && (this.placeT -= dt) <= 0) {
       this.placeT = 1; this.placing = true;
       this.traffic.jobs.add(this._placeJob());

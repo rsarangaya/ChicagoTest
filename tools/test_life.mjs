@@ -969,6 +969,11 @@ function busStops() {
   const faults = o => Object.entries(o).map(([k, n]) => `${n} ${k}`).join(', ') || 'none';
   check(stops.length > 20 && !bad.length && !buses.pending.length, 'every bus stop stands on the pavement, clear of everything',
     `${stops.length} stops, ${shown} shelters (${shared} shared); faults at the plain spots: ${faults(before)}; after: ${bad.length}${bad.length ? ' ' + bad.slice(0, 5).join('; ') : ''}`);
+  // a sign at every stop, naming its route and way; shelters and signs stand at the height of the ground under them
+  const signed = stops.filter((s) => buses.flags.some((f) => Math.hypot(f.x - s.x, f.z - s.z) < 40 && f.lines.some(([n, d]) => n === s.route && d === s.line)));
+  check(signed.length === stops.length, 'every bus stop has a sign with its route and way', `${signed.length}/${stops.length} stops, ${buses.flags.length} signs`);
+  const off = buses.flags.filter((f) => Math.abs(f.y - game.col.floor(f.x, f.z, 0.6)) > 0.03);
+  check(!off.length, 'signs stand on the ground', `${off.length} off, heights ${[...new Set(buses.flags.map((f) => f.y.toFixed(2)))].join(' ')}`);
 }
 
 // behaviour is tested with the time slicing's clock stopped (the same run on any machine); streaming() runs it for real
