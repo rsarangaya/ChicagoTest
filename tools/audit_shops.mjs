@@ -82,7 +82,7 @@ async function check({ rx, rz, f, own }) {
       if (pts.some(([x, z]) => onCta(x, z))) { n.shapesOnStations++; if (where) console.log("cta", tx, tz, q.quad ? "quad" : q.lot ? "lot" : `box ${q.y0} ${q.y1} ${q.hx.toFixed(2)} ${q.hz.toFixed(2)} s${q.solid}`, pts.find(([x, z]) => onCta(x, z)).map((v) => v.toFixed(1)).join(), JSON.stringify(pts.map((p) => onCta(...p)))); }
     }
     const it = msg.shops?.items ?? [];
-    for (let q = 0; q < it.length; q += 8) { n.signs++; if ((it[q + 1] > 4.5 ? street : road)(it[q], it[q + 2])) { inRoad++; where && console.log("in road", tx, tz, it[q].toFixed(2), it[q + 1].toFixed(2), it[q + 2].toFixed(2), it[q + 4].toFixed(2), JSON.stringify(msg.shops.labels[it[q + 7]])); } }
+    for (let q = 0; q < it.length; q += 8) { n.signs++; if ((it[q + 1] > 4.5 ? street : road)(it[q], it[q + 2])) { n.signsInRoad++; where && console.log("in road", tx, tz, it[q].toFixed(2), it[q + 1].toFixed(2), it[q + 2].toFixed(2), it[q + 4].toFixed(2), JSON.stringify(msg.shops.labels[it[q + 7]])); } }
     // a wall sign hangs on a wall (of the map as the bake changed it, or of a building put up for it) or on a canopy
     const grid = R.context(regions, tx, tz).city;
     const walls = [...grid.tiles.flatMap((t) => editBuildings(t.buildings, edits.get(`${t.x0},${t.z0}`) ?? [])), ...(baked?.added ?? [])];

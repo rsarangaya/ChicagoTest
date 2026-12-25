@@ -3,6 +3,7 @@
 // free land; gas stations get a forecourt, canopy, pumps and price sign. Nothing here is put into a road, a building,
 // a park or a station.
 import { S, inRing, insideOf, parkland, surroundings } from '../src/city.worker.js';
+import { deckModel } from '../src/decks.js';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { STATIONS, LINES } from '../src/cta.js';
 import { TWO_LINES } from '../src/shopsite.js';
@@ -121,7 +122,9 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   if (!brands.length && !shops.length && !hospitals.length) return null;
   const count = (k) => { if (TALLY.on) TALLY.on[k] = (TALLY.on[k] || 0) + 1; };
 
-  const around = surroundings(t, city);
+  // a raised road's footprint is no free land either: the ground under it reads as pavement
+  const mapped = surroundings(t, city), decks = deckModel(city);
+  const around = decks ? { ...mapped, road: (x, z) => mapped.road(x, z) || decks.blocks(x, z, Infinity, 0.5) } : mapped;
   let park = null, ground = null, green = null; // only worked out when something has to be built
   const items = [], labels = [], ids = new Map(), points = [], site = [], added = [], rects = [];
   const label = (key, text) => {
