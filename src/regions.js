@@ -3,6 +3,7 @@
 import {
   decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, roadSigns, meshFar, shortName,
 } from './city.worker.js';
+import { decodeShops } from './shopsite.js';
 
 export const REGION = 2048, TILE = 512;
 const MARGIN = 128; // m of neighbouring roads a tile needs to lay out its intersections
@@ -66,7 +67,14 @@ export async function openSource(base) {
   const index = await res.json();
   const have = new Set(index.regions.map(([rx, rz]) => regionKey(rx, rz)));
   const b = index.bounds;
+  const shops = new Map(); // key -> promise of a region's baked businesses (tools/bake_shops.mjs)
   return {
+    places(rx, rz) {
+      const key = regionKey(rx, rz);
+      let p = shops.get(key);
+      if (!p) shops.set(key, p = have.has(key) ? fetch(url(`city/p_${key}.json`)).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null));
+      return p;
+    },
     bounds: Array.isArray(b) ? { x0: b[0], z0: b[1], x1: b[2], z1: b[3] } : b,
     has: (rx, rz) => have.has(regionKey(rx, rz)),
     async get(rx, rz) {
@@ -96,7 +104,7 @@ export function regionsFor(tx, tz) {
 }
 
 // the 3 x 3 tiles around (tx, tz) and the roads near the middle one, shaped like a decoded city
-function context(regions, tx, tz) {
+export function context(regions, tx, tz) {
   const tiles = [];
   for (let z = 0; z < 3; z++) for (let x = 0; x < 3; x++) {
     const gx = tx + x - 1, gz = tz + z - 1;
@@ -152,15 +160,21 @@ function context(regions, tx, tz) {
 /** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz).
  * spots: flat x, z of station stairs and subway entrances (they get a trash can).
  * bare: without road signs, cans and benches, for the tiles the first frame waits for; asked for again later.
- * avoid: flat x, z of spots already taken (bus shelters and their signs). */
-export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = []) {
+ * avoid: flat x, z of spots already taken (bus shelters and their signs).
+ * places: the businesses of the tile's region, or null. */
+export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = [], places = null) {
   const { city, names, edgeName } = context(regions, tx, tz);
   const t = city.tiles[4];
   const ox = t.x0, oz = t.z0;
   const roads = prepareRoads(city);
+  const shops = decodeShops(places, t, lod); // baked by tools/bake_shops.mjs
+  if (shops) {
+    if (shops.added.length) t.buildings = t.buildings.concat(shops.added);
+    t.site = shops.site;
+  }
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
-  const msg = { tx, tz, lod, ox, oz, bare };
+  const msg = { tx, tz, lod, ox, oz, bare, shops: shops && { items: shops.items, labels: shops.labels } };
   const posts = [];
   for (let i = 0; i < roads.posts.length; i += 4) {
     if (!own(roads.posts[i], roads.posts[i + 1])) continue;
@@ -172,7 +186,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   msg.signs = names.length ? streetSigns(city, roads, names, edgeName, own) : null;
   // the ground furniture goes into the collision with the buildings
   const furnish = (col, poles) => {
-    const standing = [...avoid, ...poles.flat()];
+    const standing = [...avoid, ...poles.flat(), ...(shops?.keep ?? [])];
     for (let i = 0; i < roads.posts.length; i += 4) standing.push(roads.posts[i], roads.posts[i + 1]);
     // posts of the street name signs: thin, tall boxes standing on the pavement
     const named = msg.signs?.boxes ?? [];

@@ -1,0 +1,67 @@
+// The businesses of one tile, as tools/bake_shops.mjs stored them in public/city/p_<rx>_<rz>.json:
+// signs, the shapes of forecourts, canopies and lots, the buildings put up for them, and ground to leave free.
+// Lengths are whole centimetres from the tile's corner, angles millionths of a radian.
+export const SIGN = 8, BUILDING = 10, RECT = 8;
+export const BOX = 0, QUAD = 1, LOT = 2;
+const CM = 0.01, A = 1e-6;
+
+/**
+ * file: a region's data or null. t: the tile. At lod 1 only what goes into the mesh is wanted: buildings and shapes.
+ * Returns null, or {items, labels, keep, added, site} for tileJob.
+ */
+export function decodeShops(file, t, lod) {
+  // by the tile's corner: the t.tx that tileJob works with is local
+  const tile = file?.T?.[`${((t.x0 / 512) % 4 + 4) % 4},${((t.z0 / 512) % 4 + 4) % 4}`];
+  if (!tile) return null;
+  const x0 = t.x0, z0 = t.z0, colour = file.c;
+  const added = [];
+  const b = tile.b ?? [];
+  for (let o = 0; o < b.length; o += BUILDING) {
+    const ring = new Float32Array(8), [r, g, bl] = colour[b[o + 8]];
+    for (let i = 0; i < 8; i++) ring[i] = (i & 1 ? z0 : x0) + b[o + i] * CM;
+    added.push({ lo: 0, hi: b[o + 9] * CM, apex: 0, r, g, b: bl, style: 1, ring });
+  }
+  const site = shapes(tile.q ?? [], x0, z0, colour);
+  if (lod > 0) return { added, site };
+  const s = tile.s ?? [], items = new Float32Array(s.length);
+  for (let o = 0; o < s.length; o += SIGN) {
+    items[o] = x0 + s[o] * CM;
+    items[o + 1] = s[o + 1] * CM;
+    items[o + 2] = z0 + s[o + 2] * CM;
+    items[o + 3] = s[o + 3] * A;
+    for (let i = 4; i < 7; i++) items[o + i] = s[o + i] * CM;
+    items[o + 7] = s[o + 7];
+  }
+  const keep = [], rects = tile.r ?? [];
+  for (let o = 0; o < rects.length; o += RECT) {
+    // x, z of the middle of the front edge, the way it runs, which side of that is back, width, depth, apron in front
+    const x = x0 + rects[o] * CM, z = z0 + rects[o + 1] * CM, angle = rects[o + 2] * A, side = rects[o + 3];
+    const ux = Math.cos(angle), uz = Math.sin(angle), W = rects[o + 4] * CM, D = rects[o + 5] * CM, front = rects[o + 6] * CM;
+    for (let a = -W / 2; a <= W / 2 + 0.01; a += 1.1) {
+      for (let back = -front; back <= D; back += 1.1) keep.push(x + ux * a - uz * side * back, z + uz * a + ux * side * back);
+    }
+  }
+  const p = tile.p ?? [];
+  for (let i = 0; i < p.length; i += 2) keep.push(x0 + p[i] * CM, z0 + p[i + 1] * CM);
+  return { items, labels: tile.l, keep, added, site };
+}
+
+function shapes(q, x0, z0, colour) {
+  const site = [];
+  for (let o = 0; o < q.length;) {
+    const type = q[o++];
+    if (type === BOX) {
+      const [x, z, y0, y1, hx, hz, angle, c, st, flags] = q.slice(o, o += 10);
+      site.push({ x: x0 + x * CM, z: z0 + z * CM, y0: y0 * CM, y1: y1 * CM, hx: hx * CM, hz: hz * CM, ux: Math.cos(angle * A), uz: Math.sin(angle * A), c: colour[c], st, solid: (flags & 1) > 0, bottom: (flags & 2) > 0 });
+    } else if (type === QUAD) {
+      const quad = [];
+      for (let i = 0; i < 4; i++, o += 3) quad.push([x0 + q[o] * CM, z0 + q[o + 1] * CM, q[o + 2] * CM]);
+      site.push({ quad, c: colour[q[o++]], st: q[o++] });
+    } else {
+      const angle = q[o++] * A, lot = [];
+      for (let i = 0; i < 8; i++) lot.push((i & 1 ? z0 : x0) + q[o++] * CM);
+      site.push({ lot, along: { ux: Math.cos(angle), uz: Math.sin(angle) } });
+    }
+  }
+  return site;
+}

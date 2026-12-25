@@ -281,7 +281,7 @@ const onBorder = (ax, az, bx, bz) => (Math.abs(ax - bx) < 0.05 && onGrid(ax)) ||
 
 // ---------------------------------------------------------------- what stands around a tile
 // point-in-polygons with the edges bucketed in 8 m strips, so thousands of tests stay cheap
-function insideOf(polys, from = -Infinity, to = Infinity) {
+export function insideOf(polys, from = -Infinity, to = Infinity) {
   const strips = new Map();
   polys.forEach((p, id) => {
     for (const r of p) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
@@ -318,7 +318,7 @@ function nearPolys(polys, t, by) {
 }
 // open parkland: grass with no building for some 20 m around (lawns and parkways between houses do not count)
 const parks = new WeakMap();
-function parkland(t, city) {
+export function parkland(t, city) {
   let park = parks.get(t);
   if (park) return park;
   const built = new Set(), cell = (x, z) => Math.floor(x / 24) * 65536 + Math.floor(z / 24);
@@ -357,32 +357,35 @@ function ringDistance(r, x, z) {
 }
 const near = new WeakMap();
 /** Buildings and roads on and just around tile t, so nothing generated is put into them. */
-function surroundings(t, city) {
+export function surroundings(t, city) {
   let s = near.get(t);
   if (s) return s;
   const x0 = (t.x0 ?? -Infinity) - 24, z0 = (t.z0 ?? -Infinity) - 24, x1 = (t.x1 ?? Infinity) + 24, z1 = (t.z1 ?? Infinity) + 24;
   const cells = new Map(), roads = [];
+  const add = (b) => {
+    let ax = Infinity, az = Infinity, bx = -Infinity, bz = -Infinity;
+    for (let i = 0; i < b.ring.length; i += 2) {
+      ax = Math.min(ax, b.ring[i]); bx = Math.max(bx, b.ring[i]); az = Math.min(az, b.ring[i + 1]); bz = Math.max(bz, b.ring[i + 1]);
+    }
+    if (ax > x1 || bx < x0 || az > z1 || bz < z0) return;
+    for (let cz = Math.floor((az - 4) / 16); cz <= Math.floor((bz + 4) / 16); cz++) {
+      for (let cx = Math.floor((ax - 4) / 16); cx <= Math.floor((bx + 4) / 16); cx++) {
+        const k = cx * 65536 + cz;
+        let list = cells.get(k);
+        if (!list) cells.set(k, list = []);
+        list.push(b);
+      }
+    }
+  };
   for (const o of city.tiles) {
     if (o.x0 > x1 || o.x1 < x0 || o.z0 > z1 || o.z1 < z0) continue;
     roads.push(...o.layers[0]);
-    for (const b of o.buildings) {
-      let ax = Infinity, az = Infinity, bx = -Infinity, bz = -Infinity;
-      for (let i = 0; i < b.ring.length; i += 2) {
-        ax = Math.min(ax, b.ring[i]); bx = Math.max(bx, b.ring[i]); az = Math.min(az, b.ring[i + 1]); bz = Math.max(bz, b.ring[i + 1]);
-      }
-      if (ax > x1 || bx < x0 || az > z1 || bz < z0) continue;
-      for (let cz = Math.floor((az - 4) / 16); cz <= Math.floor((bz + 4) / 16); cz++) {
-        for (let cx = Math.floor((ax - 4) / 16); cx <= Math.floor((bx + 4) / 16); cx++) {
-          const k = cx * 65536 + cz;
-          let list = cells.get(k);
-          if (!list) cells.set(k, list = []);
-          list.push(b);
-        }
-      }
-    }
+    for (const b of o.buildings) add(b);
   }
   const at = (x, z) => cells.get(Math.floor(x / 16) * 65536 + Math.floor(z / 16)) || [];
   s = {
+    add, // a building made after the map: shopsite.js
+    at, // the buildings of the 16 m cell round (x, z), for the tile and 24 m about it
     road: insideOf(roads, z0 - 24, z1 + 24),
     // a building other than own that fills (x, y, z)
     filled: (x, z, y, own) => at(x, z).some((b) => b !== own && b.lo < y && b.hi > y && inRing(b.ring, x, z)),
@@ -667,7 +670,7 @@ function house(m, col, b, rnd, simple, city, poles, t) {
     for (const out of [0.25, reach / 2, reach]) {
       for (const k of [-1, 0, 1]) {
         const qx = x + dx * out - dz * k * half, qz = z + dz * out + dx * k * half;
-        if (around.filled(qx, qz, y, b) || around.road(qx, qz)) return false;
+        if (around.filled(qx, qz, y, b) || around.road(qx, qz) || inRing(b.ring, qx, qz)) return false;
       }
     }
     return true;
@@ -680,8 +683,12 @@ function house(m, col, b, rnd, simple, city, poles, t) {
   const width = end ? f.hw : f.hl, px = -nz, pz = nx;
   // the footprint is not its box: doors and porches go on a stretch of wall that is really there and straight
   const facade = (dir, side, half) => {
-    const d = [-half, 0, half].map((k) => wallAt(b.ring, f.cx + px * (side + k), f.cz + pz * (side + k), nx * dir, nz * dir));
-    const lo = Math.min(...d), hi = Math.max(...d);
+    let lo = Infinity, hi = -Infinity;
+    // close samples: a notch cut into the outline can be narrower than the thing on it
+    for (let i = 0, n = Math.ceil(half * 10); i <= n; i++) {
+      const k = side + half * (2 * i / n - 1), d = wallAt(b.ring, f.cx + px * k, f.cz + pz * k, nx * dir, nz * dir);
+      lo = Math.min(lo, d); hi = Math.max(hi, d);
+    }
     return lo > 0 && hi - lo < 0.12 ? hi : null;
   };
   if (garage) {
@@ -793,7 +800,8 @@ function industrial(m, col, b, rnd, simple, city) {
     const x = f.cx + f.ux * a - f.uz * s, z = f.cz + f.uz * a + f.ux * s;
     if (inRing(b.ring, x, z)) m.box(x, z, b.hi, b.hi + 1 + rnd(), 1.5 + rnd() * 2, 1 + rnd(), f.ux, f.uz, 150, 150, 148, S.plain, col, false);
   }
-  // loading doors on the street front
+  // loading doors on the street front; a part that starts overhead has none, or they would hang under it
+  if (b.lo > 0.5) return;
   const [sx, sz] = streetSide(city, f.cx, f.cz), n = b.ring.length / 2;
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n, ax = b.ring[i * 2], az = b.ring[i * 2 + 1], ex = b.ring[j * 2] - ax, ez = b.ring[j * 2 + 1] - az;
@@ -1082,6 +1090,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
       m.uv[k * 2] = x * cos + z * sin; m.uv[k * 2 + 1] = z * cos - x * sin;
     }
   }
+  for (const q of t.site ?? []) siteShape(m, col, q); // forecourts, canopies, lots: shopsite.js
   // curbs: face from the road up to the pavement
   if (!simple) for (const p of t.layers[0]) for (const r of p) {
     const n = r.length / 2;
@@ -1125,6 +1134,25 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
   }
   if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
+}
+
+function siteShape(m, col, q) {
+  if (q.quad) {
+    const [a, b, c, d] = q.quad.map(([x, z, y]) => [x, y, z]);
+    for (const [u, v, w] of [[a, b, c], [a, c, d]]) {
+      m.tri(u, v, w, ...q.c, q.st, 1);
+      const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
+      col.tri(...u, ...(up ? v : w), ...(up ? w : v));
+    }
+  } else if (q.lot) {
+    // stall rows run along the street
+    const from = m.count;
+    m.flat(q.lot, null, WALK_Y + 0.02, 1, 94, 90, 86, S.lot, col);
+    for (let k = from; k < m.count; k++) {
+      const x = m.uv[k * 2], z = m.uv[k * 2 + 1];
+      m.uv[k * 2] = x * q.along.ux + z * q.along.uz; m.uv[k * 2 + 1] = z * q.along.ux - x * q.along.uz;
+    }
+  } else m.box(q.x, q.z, q.y0, q.y1, q.hx, q.hz, q.ux, q.uz, ...q.c, q.st, q.solid ? col : null, q.bottom);
 }
 
 // ---------------------------------------------------------------- road markings and L rails
@@ -1522,13 +1550,16 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
 
   // a street-name blade of height h centred on (x, y, z), running along (ux, uz)
   const blade = (x, y, z, ux, uz, h, street, at, depth) => {
-    if (inBuilding(x, z, y)) return;
     const ns = Math.abs(street.dz) > Math.abs(street.dx);
     const wName = h * 4.4, wNum = h;
     // always read with the name to the left of the number from the south or the east
     if (ux < -0.5 || (Math.abs(ux) <= 0.5 && uz > 0)) { ux = -ux; uz = -uz; }
     const yaw = Math.atan2(-uz, ux);
     const a = -wNum / 2, b = wName / 2;
+    // neither plate inside a wall or a pier: slide along the blade, or leave it out
+    const o = [0, 0.4, -0.4, 0.8, -0.8].find((o) => [a, o ? 0 : a, b].every((k) => !inBuilding(x + ux * (k + o), z + uz * (k + o), y)));
+    if (o === undefined) return;
+    x += ux * o; z += uz * o;
     push(x + ux * a, y, z + uz * a, yaw, wName, h, depth, label(short[street.id], 352));
     push(x + ux * b, y, z + uz * b, yaw, wNum, h, depth, label(gridNumber(short[street.id], at[0], at[1], ns, origin), 80));
   };
@@ -1979,7 +2010,7 @@ const buffers = (o, list = []) => {
 
 // The streaming worker: {type: 'init', base}, then {type: 'region'|'tile'|'far', ...} jobs, answered in order.
 const CACHE = 24; // region files kept decoded
-let source = null, spots = [];
+let source = null, spots = [], places = null; // places(rx, rz) -> Promise
 const cache = new Map(); // key -> promise of a region, oldest first
 
 function region(rx, rz) {
@@ -2000,6 +2031,7 @@ async function handle(msg) {
   if (msg.type === 'init') {
     spots = msg.spots ?? [];
     source = await openSource(msg.base);
+    places = source.places;
     const has = [];
     for (let rz = Math.floor(source.bounds.z0 / 2048); rz * 2048 < source.bounds.z1; rz++) {
       for (let rx = Math.floor(source.bounds.x0 / 2048); rx * 2048 < source.bounds.x1; rx++) if (source.has(rx, rz)) has.push(regionKey(rx, rz));
@@ -2017,7 +2049,9 @@ async function handle(msg) {
     const regions = new Map();
     loaded.forEach((r) => r && regions.set(regionKey(r.rx, r.rz), r));
     const t1 = performance.now();
-    const data = tileJob(regions, msg.tx, msg.tz, msg.lod, spots, msg.bare, msg.avoid);
+    // not for the tiles the first frame waits for: those are asked for again
+    const shops = msg.bare ? null : await places(msg.tx >> 2, msg.tz >> 2);
+    const data = tileJob(regions, msg.tx, msg.tz, msg.lod, spots, msg.bare, msg.avoid, shops);
     self.postMessage({ type: 'tile', key: msg.key, data, ms: performance.now() - t1 }, buffers(data));
   } else if (msg.type === 'far') {
     const far = await source.far();

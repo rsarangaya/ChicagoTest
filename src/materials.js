@@ -321,11 +321,9 @@ const surface = Fn(() => {
       const sign = pulse(v, 0.74, 0.91, wv).mul(pulse(u, 0.03, 0.97, wu));
       const id = floor(u.div(2)).add(id3.z);
       const hue = vec3(hash(vec2(id, 1.3)), hash(vec2(id, 4.7)), hash(vec2(id, 9.1)));
-      // muted awning colours with a row of pale lettering blocks
+      // muted awning colours; the names over them are signs (shops.js)
       const awning = mix(vec3(0.07, 0.065, 0.06), hue.mul(hue).mul(0.4), 0.5);
-      const letters = pulse(v, 0.805, 0.85, wv).mul(pulse(u.mul(11), 0.2, 0.8, wu.mul(11)))
-        .mul(pulse(u.div(2), 0.22, 0.78, wu.div(2)));
-      const front = mix(base.mul(0.55), mix(awning, vec3(0.6, 0.55, 0.42), letters), sign);
+      const front = mix(base.mul(0.55), awning, sign);
       const lamp = hash(vec2(floor(u), id3.x));
       const warm = mix(vec3(0.05, 0.06, 0.07), vec3(0.2, 0.13, 0.06), lamp)
         .mul(fnoise(vec2(u.mul(5), v.mul(6)), max(wu.mul(5), wv.mul(6))).mul(1.1).add(1));

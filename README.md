@@ -39,3 +39,5 @@ Tests: `node tools/test_move.mjs`, `node tools/test_collision.mjs`, `node tools/
 ## Map data
 
 © OpenStreetMap contributors, Overture Maps Foundation. Map data is under the ODbL.
+Businesses come from Overture places (`tools/places.py` writes `tools/places.json`); their sources and licences are in `public/city/PLACES-LICENSE.txt`.
+After every build of the city, place them on it again with `node tools/bake_shops.mjs` (writes `public/city/p_*.json`), then check with `node tools/audit_shops.mjs`.

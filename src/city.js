@@ -5,6 +5,7 @@ import * as THREE from 'three/webgpu';
 import { StreetSigns, stationSigns, RoadSigns } from './signs.js';
 import { STATIONS } from './cta.js';
 import { ColBuilder } from './city.worker.js';
+import { ShopSigns } from './shops.js';
 import { FAR_MASK } from './materials.js';
 
 const SIGNAL_CYCLE = 30; // s: 12 green, 3 yellow, then the other axis
@@ -260,6 +261,7 @@ export class City {
       new Props(scene, benchGeometry(), materials.lamp, 1024, BENCH_RANGE, 'benches', { shadow: false, cull: true }),
     ];
     this.roadSigns = new RoadSigns(scene);
+    this.shops = new ShopSigns(scene);
     this._stops = new Map(); // bus stop -> its furniture
     this._seats = false;
     this.signs = new StreetSigns(scene);
@@ -468,6 +470,7 @@ export class City {
     };
     if (data.signs) this.signs.add(key, data.signs);
     if (data.road.length) this.roadSigns.add(key, data.road);
+    this.shops.add(key, data.shops);
     const cans = data.cans, b = data.benches;
     const canSet = (kind) => {
       const at = [];
@@ -498,7 +501,7 @@ export class City {
     }
     if (tile.caster) this.farShadow.removeCaster(tile.caster);
     if (tile.col) this.game.col.removeTile(tile.col);
-    if (tile.lod === 0) { this.signs.remove(tile.key); this.roadSigns.remove(tile.key); this._propsDirty = true; }
+    if (tile.lod === 0) { this.signs.remove(tile.key); this.roadSigns.remove(tile.key); this.shops.remove(tile.key); this._propsDirty = true; }
     if (!replaced) {
       this.tiles.delete(tile.key);
       this._mask(tile.tx, tile.tz, false);
@@ -726,6 +729,7 @@ export class City {
     this._showDetail(p, !work, now);
     this.signs.update(p);
     this.roadSigns.update(p);
+    this.shops.update(p);
     this._stations(p);
     this._busFurniture(focus);
     if (!this._seats && this.game.player?.seats) {
