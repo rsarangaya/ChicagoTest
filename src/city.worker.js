@@ -892,7 +892,7 @@ function pieces(line, max, fn) {
 
 const NO_COL = { wall() {}, tri() {} };
 /** tools/audit_city.mjs sets .list to collect what the worker itself adds around buildings. */
-export const AUDIT = { list: null, tally: null };
+export const AUDIT = { list: null, tally: null, parapets: null, paint: null };
 // the same building looks the same wherever and whenever it is meshed
 const seedOf = (b) => Math.imul(Math.round(b.ring[0] * 10), 73856093) ^ Math.imul(Math.round(b.ring[1] * 10), 19349663) ^ Math.round(b.hi * 10);
 
@@ -1359,11 +1359,13 @@ function intersections(city, at, tileOf, home) {
         }
       }
       const along = (d, lat) => [c.cx + dx * d + px * lat, c.cz + dz * d + pz * lat];
-      crossings.push({ along, cx: c.cx, cz: c.cz, dx, dz, D, lo, hi, stops, ti: tileOf(...along(D, (lo + hi) / 2)) });
+      crossings.push({ along, up: city.graph.ny?.[c.nodes[0]] ?? 0, cx: c.cx, cz: c.cz, dx, dz, D, lo, hi, stops, ti: tileOf(...along(D, (lo + hi) / 2)) });
       if (inLo === Infinity) continue;
       // one pole, on the pavement at the corner to the right of arriving traffic
       let found = null;
-      for (const [start, dir] of [[lo - 0.7, -1], [hi + 0.7, 1]]) {
+      const up = (city.graph.ny?.[c.nodes[0]] ?? 0) > 0.3; // on a deck there is no pavement, only its edge
+      if (up) { found = along(D + 1, hi + 0.15); found.side = -1; }
+      else for (const [start, dir] of [[lo - 0.7, -1], [hi + 0.7, 1]]) {
         for (let o = 0; o <= 9 && !found; o += 0.5) for (const d of [D + 3.6, D + 1, D + 6]) {
           const [x, z] = along(d, start + dir * o);
           if (onWalk(x, z)) { found = [x, z]; found.side = -dir; break; }
@@ -1440,45 +1442,52 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
     m.tri(a0, b0, b1, c[0], c[1], c[2], S.paint);
     m.tri(a0, b1, a1, c[0], c[1], c[2], S.paint);
   };
-  // which of two overlapping roads keeps its paint
-  const beats = (j, i) => {
-    const a = edges[j], b = edges[i];
-    return a.cls !== b.cls ? a.cls < b.cls : a.w !== b.w ? a.w > b.w : j < i;
-  };
-  // markings of one short piece of edge i, centred on the part of the road that is its own
+  // Where carriageways overlap, one road's lines are drawn: the main road's. A total order, the same in every tile.
+  const beats = (a, b) => (a.cls !== b.cls ? a.cls < b.cls : a.w !== b.w ? a.w > b.w : a.len !== b.len ? a.len > b.len
+    : a.pts[0] !== b.pts[0] ? a.pts[0] < b.pts[0] : a.pts[1] < b.pts[1]);
+  // markings of one short piece of edge i
   const piece = (i, e, ax, az, bx, bz, dash, sa) => {
     const l = Math.hypot(bx - ax, bz - az);
     if (l < 0.1) return;
     const tx = (bx - ax) / l, tz = (bz - az) / l, rx = -tz, rz = tx;
     const mx = (ax + bx) / 2, mz = (az + bz) / 2, half = e.w / 2;
-    let lo = -half, hi = half, oppLo = false, oppHi = false;
-    const crossing = [];
+    let lo = -half, hi = half, gore = false;
+    const near = [], crossing = [];
     for (const g of roads.near(mx, mz)) {
       if (g.i === i) continue;
       const o = edges[g.i], u = (mx - g.ax) * g.tx + (mz - g.az) * g.tz;
       const cos = tx * g.tx + tz * g.tz;
       // a road on another level is no part of this one
       if (decks && Math.abs(heightAt(o, g.s0 + Math.max(0, Math.min(g.l, u))) - heightAt(e, sa + l / 2)) > 2.2) continue;
-      if (Math.abs(cos) < 0.9) { crossing.push(g); continue; }
-      if (u < 0.3 || u > g.l - 0.3) continue;
-      const d = (g.ax + g.tx * u - mx) * rx + (g.az + g.tz * u - mz) * rz, sum = half + o.w / 2;
-      if (Math.abs(d) >= sum - 0.3) continue;
-      if (Math.abs(d) < Math.min(half, o.w / 2) * 0.9) { // the same stretch of road drawn twice
-        if (beats(g.i, i)) return;
-        continue;
-      }
-      const edge = d * half / sum, opposite = !!(e.oneway && o.oneway && cos < 0);
-      if (d > 0 && edge < hi) { hi = edge; oppHi = opposite; }
-      if (d < 0 && edge > lo) { lo = edge; oppLo = opposite; }
+      const wins = beats(o, e);
+      // at street junctions neither road keeps its lines; on expressways the main road runs through
+      if (Math.abs(cos) < 0.9) { if (wins || (e.cls > 1 && o.cls > 1)) crossing.push(g); continue; }
+      near.push({ g, o, wins, same: cos > 0 || !(e.oneway && o.oneway) });
+      if (!wins || u < 0.3 || u > g.l - 0.3) continue;
+      // keep to the part outside the winner
+      const d = (g.ax + g.tx * u - mx) * rx + (g.az + g.tz * u - mz) * rz;
+      if (Math.abs(d) >= half + o.w / 2 - 0.3) continue;
+      if (Math.abs(d) < Math.min(half, o.w / 2) * 0.9) return;
+      if (d > 0) hi = Math.min(hi, d - o.w / 2);
+      else if (d + o.w / 2 > lo) { lo = d + o.w / 2; gore = cos > 0 || !(e.oneway && o.oneway); }
     }
+    // is (x, z) on the carriageway of a road in the list that passes the test?
+    const inside = (x, z, test, margin) => near.some((n) => {
+      if (!test(n)) return false;
+      const u = (x - n.g.ax) * n.g.tx + (z - n.g.az) * n.g.tz;
+      return u >= 0 && u <= n.g.l && Math.abs((x - n.g.ax) * n.g.tz - (z - n.g.az) * n.g.tx) < n.o.w / 2 + margin;
+    });
+    const winner = (n) => n.wins, sameWay = (n) => n.same;
     const paint = (off, w, c) => {
       const qx = mx + rx * off, qz = mz + rz * off;
-      // nothing is painted inside another road that crosses here
+      // nothing is painted inside another road that crosses here, or inside one that wins
       for (const g of crossing) {
         const u = (qx - g.ax) * g.tx + (qz - g.az) * g.tz;
         if (u < -1 || u > g.l + 1) continue;
         if (Math.abs((qx - g.ax) * g.tz - (qz - g.az) * g.tx) < edges[g.i].w / 2 + 0.8) return;
       }
+      for (const k of [-0.45, 0, 0.45]) if (inside(qx + tx * l * k, qz + tz * l * k, winner, w + 0.02)) return;
+      AUDIT.paint?.push(e, qx, qz, sa + l / 2);
       if (!e.lv) { quad(ax, az, bx, bz, off, w, 0.012, c); return; }
       const up = (x, z, s) => { const y = decks.surface(e, s, x + rx * off, z + rz * off); return y > 0.02 ? y + 0.018 : 0.018; };
       quad(ax, az, bx, bz, off, w, up(ax, az, sa), c, up(bx, bz, sa + l));
@@ -1493,9 +1502,11 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
     } else {
       const lanes = Math.max(1, Math.round(W / 3.4));
       if (dash) for (let k = 1; k < lanes; k++) paint(lo + k * W / lanes, 0.06, WHITE);
-      if (oppLo || e.cls <= 1) paint(lo + 0.18, 0.06, YELLOW);
-      if (oppHi) paint(hi - 0.18, 0.06, YELLOW);
-      else if (e.cls <= 1) paint(hi - 0.4, 0.07, WHITE);
+      // yellow only on the left edge, and never where lanes going the same way lie beyond it
+      const beyond = lo - 0.9, left = inside(mx + rx * beyond, mz + rz * beyond, sameWay, 0);
+      if ((e.cls <= 1 || near.some((n) => !n.same)) && !gore && !left) paint(lo + 0.18, 0.06, YELLOW);
+      else if (e.cls <= 1 && gore) paint(lo + 0.18, 0.07, WHITE);
+      if (e.cls <= 1) paint(hi - 0.4, 0.07, WHITE);
     }
   };
   for (const i of roads.edgeTiles[ti]) {
@@ -1531,13 +1542,28 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
   // zebra crossings and stop lines, one set per approach of a real intersection
   for (const c of roads.crossings) {
     if (c.ti !== ti) continue;
+    // on a raised junction the paint lies on the deck: the height of the road under each point, near the node's own
+    const lay = (x0, z0, x1, z1, half, y) => {
+      if (!decks || c.up < 0.05) return quad(x0, z0, x1, z1, 0, half, y, WHITE);
+      const h = (x, z) => {
+        let best = c.up, d = Infinity;
+        for (const g of decks.near(x, z)) {
+          const u = Math.max(0, Math.min(g.l, (x - g.ax) * g.tx + (z - g.az) * g.tz)), a = Math.hypot(x - g.ax - g.tx * u, z - g.az - g.tz * u) - g.e.w / 2;
+          if (a >= d) continue;
+          const v = decks.surface(g.e, g.s0 + u, x, z);
+          if (Math.abs(v - c.up) < 2.2) { d = a; best = v; }
+        }
+        return best + y + 0.008;
+      };
+      quad(x0, z0, x1, z1, 0, half, h(x0, z0), WHITE, h(x1, z1));
+    };
     for (let o = c.lo + 0.6; o < c.hi - 0.4; o += 1.2) {
       const [x0, z0] = c.along(c.D, o), [x1, z1] = c.along(c.D + 2.8, o);
-      if (roads.onRoad(x0, z0) && roads.onRoad(x1, z1)) quad(x0, z0, x1, z1, 0, 0.3, 0.013, WHITE);
+      if (c.up > 0.3 || (roads.onRoad(x0, z0) && roads.onRoad(x1, z1))) lay(x0, z0, x1, z1, 0.3, 0.013);
     }
     for (let k = 0; k < c.stops.length; k += 2) {
       const [x0, z0] = c.along(c.D + 4.4, c.stops[k]), [x1, z1] = c.along(c.D + 4.4, c.stops[k + 1]);
-      if (roads.onRoad((x0 + x1) / 2, (z0 + z1) / 2)) quad(x0, z0, x1, z1, 0, 0.22, 0.013, WHITE);
+      if (c.up > 0.3 || roads.onRoad((x0 + x1) / 2, (z0 + z1) / 2)) lay(x0, z0, x1, z1, 0.22, 0.013);
     }
   }
   // L rails: two steel strips per track on top of the deck
@@ -1625,7 +1651,9 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
   const short = names.map(shortName);
   const boxes = [], report = [];
   const inBuilding = (x, z, y) => cellsOf(city.tiles[roads.tileOf(x, z)].buildings).get(cellKey(x, z))?.some((b) => b.lo < y && b.hi > y && inRing(b.ring, x, z)) ?? false;
-  const push = (x, y, z, yaw, w, h, d, l) => boxes.push(x, y, z, yaw, w, h, d, l);
+  let base = 0; // the height of the junction being signed
+  const push = (x, y, z, yaw, w, h, d, l) => boxes.push(x, y + base, z, yaw, w, h, d, l);
+  const raised = (n) => (city.graph.ny?.[n] > 0.3 ? city.graph.ny[n] : 0);
 
   // a street-name blade of height h centred on (x, y, z), running along (ux, uz)
   const blade = (x, y, z, ux, uz, h, street, at, depth) => {
@@ -1676,6 +1704,7 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
     return streetsAt(members);
   });
   for (const m of roads.mounts) {
+    base = raised(roads.clusters[m.cluster].nodes[0]);
     const c = roads.clusters[m.cluster], list = streets[m.cluster];
     if (!own(c.cx, c.cz)) continue;
     list.forEach((s, j) => {
@@ -1697,6 +1726,7 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
   roads.clusters.forEach((c, k) => own(c.cx, c.cz) && report.push({ x: c.cx, z: c.cz, signal: true, names: streets[k].map((s) => short[s.id]) }));
 
   // other corners of named streets get their own post
+  base = 0;
   const done = roads.clusters.map((c) => [c.cx, c.cz, c.R + 25]);
   for (let n = 0; n < nx.length; n++) {
     if (roads.owner[n] >= 0 || roads.at[n].length < 3 || !own(nx[n], nz[n])) continue;
@@ -1711,11 +1741,12 @@ export function streetSigns(city, roads, names, ids, own = () => true) {
       for (const [sa, sb] of [[1, 1], [-1, -1], [1, -1], [-1, 1]]) {
         const x = nx[n] + a.dx * sa * (b.w / 2 + t) + b.dx * sb * (a.w / 2 + t);
         const z = nz[n] + a.dz * sa * (b.w / 2 + t) + b.dz * sb * (a.w / 2 + t);
-        if (roads.onWalk(x, z)) { spot = [x, z]; break; }
+        if (raised(n) ? !deckModel(city).covered(null, x, z, raised(n)) : roads.onWalk(x, z)) { spot = [x, z]; break; }
       }
     }
     if (!spot) continue;
     done.push([nx[n], nz[n], 40]);
+    base = raised(n);
     push(spot[0], 1.75, spot[1], 0, 0.11, 3.5, 0.11, 0);
     list.forEach((s, j) => {
       const y = 3.05 + j * 0.4;
@@ -1762,7 +1793,8 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
   const post = (x, z, h, base = 0) => { posts.push(x, z, h); bases.push(base); };
   // face a card towards traffic travelling (tx, tz), just in front of its post
   const card = (x, z, tx, tz, y, w, h, face) => cards.push(x - tx * 0.06, y, z - tz * 0.06, Math.atan2(-tx, -tz), w, h, face);
-  // a spot on the pavement right of an approach: s metres back from the node, along edge i
+  const decks = deckModel(city);
+  // a spot on the pavement right of an approach: s metres back from the node, along edge i; on a deck, on its edge
   const beside = (e, end, s0, away) => {
     for (const back of [0, 1.2, 2.4, 3.6, 5]) {
       const s = s0 + back;
@@ -1770,9 +1802,11 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
       const q = sample(e.pts, end ? e.len - s : s);
       // travel: towards the node (away: from it, the wrong way into a one-way street)
       const k = (end ? 1 : -1) * (away ? -1 : 1), tx = q[2] * k, tz = q[3] * k;
-      for (const out of [0.6, 1.2, 2.2]) {
+      const y = heightAt(e, end ? e.len - s : s), up = y > 0.3;
+      for (const out of up ? [0.15] : [0.6, 1.2, 2.2]) {
         const x = q[0] - tz * (e.w / 2 + out), z = q[1] + tx * (e.w / 2 + out);
-        if (onWalk(x, z) && !walled(x, z) && !crossing(x, z) && clear(x, z)) return { x, z, tx, tz };
+        const ok = up ? !decks.covered(e, x, z, y) : onWalk(x, z) && !walled(x, z) && !crossing(x, z) && !decks?.blocks(x, z, 3.2, 0);
+        if (ok && clear(x, z)) return { x, z, tx, tz, base: up ? y : 0 };
       }
     }
     return null;
@@ -1805,7 +1839,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
   };
 
   for (let n = 0; n < nx.length; n++) {
-    if (!own(nx[n], nz[n]) || roads.at[n].length < 3 || city.graph.ny?.[n] > 0.3) continue;
+    if (!own(nx[n], nz[n]) || roads.at[n].length < 3 ) continue;
     const arms = roads.at[n].map(([i, end]) => ({ i, end, e: edges[i], dir: armDir(edges[i], end) }));
     if (arms.some((a) => a.e.cls === 0)) continue;
     const internal = (a) => a.e.len < 18 && roads.at[a.end ? a.e.a : a.e.b].length >= 3;
@@ -1824,16 +1858,16 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
         if (!stop && !way) continue;
         const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), false);
         if (!p) continue;
-        post(p.x, p.z, way ? 3.15 : 2.6);
-        if (stop) card(p.x, p.z, p.tx, p.tz, 2.4, 0.75, 0.75, ROAD.stop);
-        if (stop === ALL_WAY) card(p.x, p.z, p.tx, p.tz, 1.9, 0.5, 0.2, ROAD.allWay);
-        if (way) card(p.x, p.z, p.tx, p.tz, 3.0, 0.9, 0.3, way.ux * -p.tz + way.uz * p.tx > 0 ? ROAD.oneRight : ROAD.oneLeft);
+        post(p.x, p.z, way ? 3.15 : 2.6, p.base);
+        if (stop) card(p.x, p.z, p.tx, p.tz, p.base + 2.4, 0.75, 0.75, ROAD.stop);
+        if (stop === ALL_WAY) card(p.x, p.z, p.tx, p.tz, p.base + 1.9, 0.5, 0.2, ROAD.allWay);
+        if (way) card(p.x, p.z, p.tx, p.tz, p.base + 3.0, 0.9, 0.3, way.ux * -p.tz + way.uz * p.tx > 0 ? ROAD.oneRight : ROAD.oneLeft);
       } else if (a.e.cls > 0 && a.e.len >= 15 && !divided(a.i)) {
         // a one-way street leaving: nobody may drive into its mouth
         const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), true);
         if (!p) continue;
-        post(p.x, p.z, 2.4);
-        card(p.x, p.z, p.tx, p.tz, 2.2, 0.75, 0.75, ROAD.noEntry);
+        post(p.x, p.z, 2.4, p.base);
+        card(p.x, p.z, p.tx, p.tz, p.base + 2.2, 0.75, 0.75, ROAD.noEntry);
       }
     }
   }

@@ -502,7 +502,7 @@ export class City {
         matrices(data.deckLamps, 4, (o) => { const d = data.deckLamps; pos.set(d[o] - ox, d[o + 3], d[o + 1] - oz); quat.setFromAxisAngle(UP, d[o + 2]); scale.set(1, 1, 1); })) },
       signals: {
         e: Float32Array.from({ length: p.length / 4 }, (_, i) => p[i * 4 + 3]),
-        m: matrices(p, 4, (o) => { pos.set(p[o] - ox, 0, p[o + 1] - oz); quat.setFromAxisAngle(UP, p[o + 2]); scale.set(1, 1, 1); }),
+        m: matrices(p, 4, (o) => { pos.set(p[o] - ox, data.postY[o / 4], p[o + 1] - oz); quat.setFromAxisAngle(UP, p[o + 2]); scale.set(1, 1, 1); }),
       },
     };
     if (data.signs) this.signs.add(key, data.signs);

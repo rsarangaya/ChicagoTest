@@ -1,7 +1,7 @@
 // Raised roads (PLAN.md "Phase 5: road levels"): everything is built from the graph edges that carry heights (edge.lv),
 // into the tile's own mesh and collision. Runs in the worker; pure, importable from Node.
 // A tile draws the pieces whose middle lies in it, so neighbours agree without seeing each other.
-import { S, inRing } from './city.worker.js';
+import { S, inRing, AUDIT } from './city.worker.js';
 import { heightAt } from './regions.js';
 
 const THICK = 0.9, PARAPET = 0.85, CAP = 0.25; // deck, parapet, its width
@@ -64,8 +64,11 @@ export function deckModel(city) {
     let best = null, by = 0, bd = 0;
     for (const g of near(x, z)) {
       const o = g.e;
-      if (o === e || !beats(o, e)) continue;
-      const { d, y } = at(g, x, z), reach = o.w / 2 + SHOULDER + BLEND;
+      if (o === e) continue;
+      // cheap first: most segments of the cell are too far to matter
+      const reach = o.w / 2 + SHOULDER + BLEND, u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
+      if (u < -reach || u > g.l + reach || Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx) >= reach || !beats(o, e)) continue;
+      const { d, y } = at(g, x, z);
       if (d >= reach || Math.abs(y - own) >= SAME || (!o.lv && own >= 0.6)) continue;
       const inside = d - o.w / 2 - SHOULDER;
       if (!best || (o !== best ? beats(o, best) && inside < BLEND : d < bd)) { best = o; by = y; bd = d; }
@@ -187,29 +190,11 @@ export function meshDecks(m, col, t, city, simple) {
   if (!D) return;
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const ballast = t.layers[4];
-  // the parts [t0, t1] of a side from P to Q that are not on another carriageway
-  const open = (e, P, Q, a, b, side) => {
-    const dx = Q[0] - P[0], dz = Q[2] - P[2], len = Math.hypot(dx, dz), mx = (P[0] + Q[0]) / 2, mz = (P[2] + Q[2]) / 2;
-    const alone = !D.near(mx, mz).some((g) => {
-      if (g.e === e) return false;
-      const u = Math.max(0, Math.min(g.l, (mx - g.ax) * g.tx + (mz - g.az) * g.tz));
-      return Math.hypot(mx - g.ax - g.tx * u, mz - g.az - g.tz * u) < g.e.w / 2 + len / 2;
-    });
-    if (alone) return WHOLE;
-    const n = Math.max(1, Math.ceil(len / 1.5)), out = [];
-    for (let i = 0; i < n; i++) {
-      const t = (i + 0.5) / n, x = P[0] + dx * t - (a.rx + b.rx) / 2 * 0.1 * side, z = P[2] + dz * t - (a.rz + b.rz) / 2 * 0.1 * side;
-      if (D.covered(e, x, z, P[1] + (Q[1] - P[1]) * t)) continue;
-      const last = out[out.length - 1];
-      if (last && last[1] === i / n) last[1] = (i + 1) / n; else out.push([i / n, (i + 1) / n]);
-    }
-    return out;
-  };
   const nodes = new Map(); // raised nodes where a road turns off or ends: -> [half width]
   for (const e of D.edges) {
     if (!e?.lv) continue;
     const hw = e.w / 2 + SHOULDER, S0 = sections(D, e);
-    let prev = null;
+    let runs = null; // made only if this tile draws some of the edge
     const row = (c) => {
       // left, middle, right of the ribbon, each at the height it is drawn
       const out = [-1, 0, 1].map((k) => {
@@ -218,11 +203,11 @@ export function meshDecks(m, col, t, city, simple) {
       });
       return { c, p: out };
     };
-    for (let i = 0; i + 1 < S0.length; i++) {
-      const a = S0[i], b = S0[i + 1];
-      if (!own((a.x + b.x) / 2, (a.z + b.z) / 2)) { prev = null; continue; }
-      if (Math.max(heightAt(e, a.s), heightAt(e, b.s)) <= 0.02) { prev = null; continue; }
-      const A = prev?.c === a ? prev : row(a), B = prev = row(b);
+    const rows = thin(S0.map(row));
+    for (let i = 0; i + 1 < rows.length; i++) {
+      const A = rows[i], B = rows[i + 1], a = A.c, b = B.c;
+      if (!own((a.x + b.x) / 2, (a.z + b.z) / 2)) continue;
+      if (Math.max(...A.p.map((q) => q[1]), ...B.p.map((q) => q[1])) <= 0.02) continue;
       // the asphalt, two strips so that a gore can twist
       const flat = [A, B].every((r) => Math.abs(r.p[1][1] - (r.p[0][1] + r.p[2][1]) / 2) < 0.02);
       for (let k = 0; k < (flat ? 1 : 2); k++) {
@@ -233,26 +218,38 @@ export function meshDecks(m, col, t, city, simple) {
           col.tri(...u, ...(up ? v : w), ...(up ? w : v));
         }
       }
+      runs ??= [railRuns(D, e, S0, -1), null, railRuns(D, e, S0, 1)];
       const high = Math.max(A.p[0][1], A.p[2][1], B.p[0][1], B.p[2][1]);
       if (high <= 0.15) continue;
       const wall = high < WALLED && !D.passes(e, (a.x + b.x) / 2, (a.z + b.z) / 2, high, hw);
       for (const [k, side] of [[0, -1], [2, 1]]) {
         const P = A.p[k], Q = B.p[k];
         const nx = (a.rx + b.rx) * side, nz = (a.rz + b.rz) * side;
-        for (const [t0, t1] of open(e, P, Q, a, b, side)) {
-          const mix = (u, v, t) => u + (v - u) * t;
-          const at = (t) => [mix(P[0], Q[0], t), mix(P[1], Q[1], t), mix(P[2], Q[2], t)];
-          const p = at(t0), q = at(t1), top = Math.max(p[1], q[1]);
+        const mix = (u, v, t) => u + (v - u) * t, span = b.s - a.s;
+        const at = (t) => [mix(P[0], Q[0], t), mix(P[1], Q[1], t), mix(P[2], Q[2], t)];
+        // the side of the deck wherever no asphalt goes on beyond it, and the parapet on its long runs
+        for (const [s0, s1, rail] of runs[k]) {
+          if (s1 <= a.s || s0 >= b.s) continue;
+          const t0 = Math.max(0, (s0 - a.s) / span), t1 = Math.min(1, (s1 - a.s) / span);
+          const p = at(t0), q = at(t1);
           const foot = (y) => (wall ? 0 : y - THICK);
-          const p1 = p[1] + up(p[1]), q1 = q[1] + up(q[1]);
+          const h0 = rail ? up(p[1]) : 0, h1 = rail ? up(q[1]) : 0;
+          const p1 = p[1] + h0, q1 = q[1] + h1, top = Math.max(p1, q1);
           quad(m, [p[0], foot(p[1]), p[2]], [q[0], foot(q[1]), q[2]], [q[0], q1, q[2]], [p[0], p1, p[2]], nx, 0, nz, CONCRETE, S.plain);
-          if (!simple && top > 0.6) {
+          if (!simple && Math.max(h0, h1) > 0.05) {
             // a sloped inner face meets the outer one at the top, like a concrete barrier
             const pi = [p[0] - mix(a.rx, b.rx, t0) * CAP * side, p[2] - mix(a.rz, b.rz, t0) * CAP * side];
             const qi = [q[0] - mix(a.rx, b.rx, t1) * CAP * side, q[2] - mix(a.rz, b.rz, t1) * CAP * side];
             quad(m, [pi[0], p[1], pi[1]], [qi[0], q[1], qi[1]], [q[0], q1, q[2]], [p[0], p1, p[2]], -nx, 1, -nz, CONCRETE, S.plain);
+            AUDIT.parapets?.push(p[0], p[2], q[0], q[2], p[1], q[1]);
           }
-          if (top > 0.3) col.wall(p[0], p[2], q[0], q[2], wall ? 0 : Math.min(p[1], q[1]) - THICK, top + up(top));
+          // collision walls have one height range each: short pieces, so that a slope does not reach down or up
+          if (top <= 0.3) continue;
+          const n = Math.max(1, Math.ceil(Math.abs(q[1] - p[1]) / 0.3));
+          for (let j = 0; j < n; j++) {
+            const u = j / n, v = (j + 1) / n, y = mix(p[1], q[1], u), z = mix(p[1], q[1], v);
+            col.wall(mix(p[0], q[0], u), mix(p[2], q[2], u), mix(p[0], q[0], v), mix(p[2], q[2], v), wall ? 0 : Math.min(y, z) - THICK, Math.max(mix(p1, q1, u), mix(p1, q1, v)));
+          }
         }
       }
       if (!wall && !simple) {
@@ -284,8 +281,68 @@ export function meshDecks(m, col, t, city, simple) {
 }
 
 // no parapet at the foot of a ramp; full height from 1.1 m
-const up = (y) => PARAPET * Math.max(0, Math.min(1, (y - 0.6) / 0.5));
+const up = (y) => PARAPET * Math.max(0, Math.min(1, (y - 1) / 0.5));
 const WHOLE = [[0, 1]];
+
+// The sides of e as runs [s0, s1, parapet] along it. A side is left open where another road's asphalt goes on beyond
+// it at about the same height; a parapet shorter than RAIL_MIN would be a loose piece in the road, so it is left out.
+const RAIL_MIN = 4;
+function railRuns(D, e, rows, side) {
+  const hw = e.w / 2 + SHOULDER, out = [];
+  const taken = (x, z, y, h) => D.near(x, z).some((g) => {
+    if (g.e === e) return false;
+    const u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
+    if (u < -0.3 || u > g.l + 0.3 || Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx) > g.e.w / 2 + SHOULDER - 0.06) return false;
+    const v = heightAt(g.e, g.s0 + u);
+    return Math.abs(v - y) < SAME || Math.abs(v - h) < SAME;
+  });
+  let run = null, rail = null;
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const a = rows[i], b = rows[i + 1], n = Math.max(1, Math.ceil((b.s - a.s) / 0.6));
+    const free = (t) => {
+      const s = a.s + (b.s - a.s) * t, rx = a.rx + (b.rx - a.rx) * t, rz = a.rz + (b.rz - a.rz) * t;
+      const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+      const y = D.surface(e, s, x + rx * hw * side, z + rz * hw * side);
+      const h = heightAt(e, s);
+      return [-0.5, -0.1, 0.45].some((o) => taken(x + rx * (hw + o) * side, z + rz * (hw + o) * side, y, h)) ? null : y;
+    };
+    let before = free(0);
+    for (let k = 0; k < n; k++) {
+      // a piece stands only if it is clear at both ends and in the middle
+      const after = free((k + 1) / n), y = free((k + 0.5) / n);
+      const open = before !== null && after !== null && y !== null;
+      before = after;
+      const s0 = a.s + (b.s - a.s) * k / n, s1 = a.s + (b.s - a.s) * (k + 1) / n;
+      if (!open) { run = rail = null; continue; }
+      if (run && run[1] === s0) run[1] = s1; else { out.push(run = [s0, s1, false]); rail = null; }
+      if (up(y) > 0) {
+        if (rail === null) rail = s0;
+        if (s1 - rail >= RAIL_MIN) run[2] = true;
+      } else rail = null;
+    }
+  }
+  return out;
+}
+
+// leave out every cross section that its neighbours give to within 2 cm, up to LONG m
+const LONG = 40;
+function thin(rows) {
+  const out = [rows[0]];
+  for (let i = 0, j; i < rows.length - 1; i = j) {
+    const a = rows[i];
+    for (j = i + 1; j + 1 < rows.length; j++) {
+      const b = rows[j + 1], span = b.c.s - a.c.s;
+      if (span > LONG) break;
+      const fits = rows.slice(i + 1, j + 1).every((m) => {
+        const t = (m.c.s - a.c.s) / span;
+        return m.p.every((q, k) => q.every((v, n) => Math.abs(a.p[k][n] + (b.p[k][n] - a.p[k][n]) * t - v) < 0.02));
+      });
+      if (!fits) break;
+    }
+    out.push(rows[j]);
+  }
+  return out;
+}
 
 // one pier or a pair at most PIER_GAP apart, never in a road, on a track or through a lower deck
 function piers(m, col, D, t, city, e, own, ballast) {

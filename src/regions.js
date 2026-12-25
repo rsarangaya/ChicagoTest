@@ -202,6 +202,10 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     posts.push(roads.posts[i], roads.posts[i + 1], roads.posts[i + 2], roads.offsets[roads.posts[i + 3]]);
   }
   msg.posts = Float32Array.from(posts);
+  // the height each signal pole stands on
+  const postY = [];
+  for (let i = 0; i < roads.posts.length; i += 4) if (own(roads.posts[i], roads.posts[i + 1])) { const y = city.graph.ny?.[roads.posts[i + 3]] ?? 0; postY.push(y > 0.3 ? y : 0); }
+  msg.postY = Float32Array.from(postY);
   msg.crossings = roads.crossings.filter((c) => c.ti === 4)
     .map((c) => ({ x: c.cx, z: c.cz, dx: c.dx, dz: c.dz, D: c.D, lo: c.lo, hi: c.hi, stops: c.stops }));
   msg.signs = names.length ? streetSigns(city, roads, names, edgeName, own) : null;
@@ -235,7 +239,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     for (let i = 0; i < msg.deckLamps.length; i += 4) col.post(msg.deckLamps[i], msg.deckLamps[i + 1], 0.1, msg.deckLamps[i + 3] + 6.2, msg.deckLamps[i + 3]);
     for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], Math.min(0.38, 0.17 * trees[i + 2]), 2.6 * trees[i + 2]);
     for (let i = 0; i < lamps.length; i += 3) col.post(lamps[i], lamps[i + 1], 0.1, 6.2);
-    for (let i = 0; i < msg.posts.length; i += 4) col.post(msg.posts[i], msg.posts[i + 1], 0.1, 4.4);
+    for (let i = 0; i < msg.posts.length; i += 4) col.post(msg.posts[i], msg.posts[i + 1], 0.1, msg.postY[i / 4] + 4.4, msg.postY[i / 4]);
     for (let i = 0; i < cans.length; i += 3) col.post(cans[i], cans[i + 1], 0.22, 1.1);
     for (let i = 0; i < benches.length; i += 3) {
       const x = benches[i], z = benches[i + 1], c = Math.cos(benches[i + 2]), s = Math.sin(benches[i + 2]);
