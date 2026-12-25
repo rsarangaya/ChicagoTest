@@ -1407,7 +1407,13 @@ function intersections(city, at, tileOf, home) {
       // one pole, on the pavement at the corner to the right of arriving traffic
       let found = null;
       const up = (city.graph.ny?.[c.nodes[0]] ?? 0) > 0.3; // on a deck there is no pavement, only its edge
-      if (up) { found = along(D + 1, hi + 0.15); found.side = -1; }
+      if (up) {
+        // the first spot on an edge that is in nobody's lane
+        for (const [d, lat, side] of [[D + 1, hi + 0.15, -1], [D + 1, lo - 0.15, 1], [D + 4, hi + 0.15, -1], [D + 4, lo - 0.15, 1]]) {
+          const p = along(d, lat);
+          if (!deckModel(city).covered(null, ...p, city.graph.ny[c.nodes[0]], 0.1)) { found = p; found.side = side; break; }
+        }
+      }
       else for (const [start, dir] of [[lo - 0.7, -1], [hi + 0.7, 1]]) {
         for (let o = 0; o <= 9 && !found; o += 0.5) for (const d of [D + 3.6, D + 1, D + 6]) {
           const [x, z] = along(d, start + dir * o);
@@ -1848,7 +1854,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
       const y = heightAt(e, end ? e.len - s : s), up = y > 0.3;
       for (const out of up ? [0.15] : [0.6, 1.2, 2.2]) {
         const x = q[0] - tz * (e.w / 2 + out), z = q[1] + tx * (e.w / 2 + out);
-        const ok = up ? !decks.covered(e, x, z, y) : onWalk(x, z) && !walled(x, z) && !crossing(x, z) && !decks?.blocks(x, z, 3.2, 0);
+        const ok = up ? !decks.covered(e, x, z, y, 0.1) : onWalk(x, z) && !walled(x, z) && !crossing(x, z) && !decks?.blocks(x, z, 3.2, 0);
         if (ok && clear(x, z)) return { x, z, tx, tz, base: up ? y : 0 };
       }
     }

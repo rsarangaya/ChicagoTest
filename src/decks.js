@@ -8,14 +8,9 @@ const THICK = 0.9, PARAPET = 0.85, CAP = 0.25; // deck, parapet, its width
 const SHOULDER = 0.35; // past the carriageway, as much as the map takes away from the ground under a deck
 const LIFT = 0.008; // the deck's asphalt over ground asphalt at a ramp's foot
 const SAME = 2.2; // heights closer than this are one level: the roads join
-const BLEND = 4; // m in which a joining road eases back to its own height
 const WALLED = 2.5; // a ramp lower than this stands on a wall, not on air
-const STEP = 6, OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
+const OPEN = 18, PIER_GAP = 26, CELL = 32, REACH = 20;
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
-
-// which of two roads that run into each other keeps its height (and the paint, as in meshMarks)
-const beats = (a, b) => (a.cls !== b.cls ? a.cls < b.cls : a.w !== b.w ? a.w > b.w : a.len !== b.len ? a.len > b.len
-  : a.pts[0] !== b.pts[0] ? a.pts[0] < b.pts[0] : a.pts[1] < b.pts[1]);
 
 const models = new WeakMap();
 /** The road levels round one tile, or null where every road is on the ground. */
@@ -57,32 +52,16 @@ export function deckModel(city) {
     hit.y = heightAt(g.e, g.s0 + u);
     return hit;
   };
-  // the height the surface of road e is drawn at, at a point of its own ribbon s metres along it: where it runs into a
-  // road that beats it, that road's height, easing back to its own beside it
-  const surface = (e, s, x, z) => {
-    const own = heightAt(e, s);
-    let best = null, by = 0, bd = 0;
-    for (const g of near(x, z)) {
-      const o = g.e;
-      if (o === e) continue;
-      // cheap first: most segments of the cell are too far to matter
-      const reach = o.w / 2 + SHOULDER + BLEND, u = (x - g.ax) * g.tx + (z - g.az) * g.tz;
-      if (u < -reach || u > g.l + reach || Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx) >= reach || !beats(o, e)) continue;
-      const { d, y } = at(g, x, z);
-      if (d >= reach || Math.abs(y - own) >= SAME || (!o.lv && own >= 0.6)) continue;
-      const inside = d - o.w / 2 - SHOULDER;
-      if (!best || (o !== best ? beats(o, best) && inside < BLEND : d < bd)) { best = o; by = y; bd = d; }
-    }
-    if (!best) return own;
-    const t = Math.max(0, Math.min(1, (bd - best.w / 2 - SHOULDER) / BLEND));
-    return by + (own - by) * t;
-  };
+  // the height the surface of road e is drawn at, s metres along it: the graph's own, which cars follow. Overlapping
+  // carriageways are given one height in the data (tools/levels.py); bending a ribbon onto its neighbour here made
+  // ridges and drops.
+  const surface = (e, s) => heightAt(e, s);
   // is (x, z) at height y on the carriageway of a road other than e, so that nothing may be stood up there?
-  const covered = (e, x, z, y) => near(x, z).some((g) => {
+  const covered = (e, x, z, y, margin = -0.15) => near(x, z).some((g) => {
     const o = g.e;
     if (o === e || (!o.lv && y >= 1)) return false;
     const h = at(g, x, z);
-    return h.d < o.w / 2 - 0.15 && Math.abs(h.y - y) < SAME;
+    return h.d < o.w / 2 + margin && Math.abs(h.y - y) < SAME;
   });
   // is a road passing under (x, z), lower than y?
   const passes = (e, x, z, y, room = 0) => near(x, z).some((g) => {
@@ -132,25 +111,11 @@ function sections(m, e) {
     const dx = p[i * 2 + 2] - p[i * 2], dz = p[i * 2 + 3] - p[i * 2 + 1], l = Math.hypot(dx, dz) || 1;
     return [dx / l, dz / l];
   };
-  // short where another road runs alongside (a gore bends the surface), long on the open deck
-  const busy = (s) => {
-    let i = 0;
-    while (i < n - 2 && s > cum[i + 1]) i++;
-    const u = (s - cum[i]) / (cum[i + 1] - cum[i] || 1), x = p[i * 2] + (p[i * 2 + 2] - p[i * 2]) * u, z = p[i * 2 + 1] + (p[i * 2 + 3] - p[i * 2 + 1]) * u;
-    const [tx, tz] = dir(i);
-    return m.near(x, z).some((g) => {
-      if (g.e === e || Math.abs(tx * g.tx + tz * g.tz) < 0.25) return false;
-      const v = (x - g.ax) * g.tx + (z - g.az) * g.tz;
-      if (v < 0.5 || v > g.l - 0.5) return false;
-      const side = Math.abs((x - g.ax) * g.tz - (z - g.az) * g.tx);
-      return side > 0.6 && side < (e.w + g.e.w) / 2 + BLEND && Math.abs(heightAt(g.e, g.s0 + v) - heightAt(e, s)) < SAME;
-    });
-  };
   const stations = [0];
   for (const s of marks) {
     const last = stations[stations.length - 1];
     if (s - last < 0.4) continue;
-    const step = busy((last + s) / 2) || busy(last + 1) || busy(s - 1) ? STEP : OPEN, k = Math.ceil((s - last) / step);
+    const k = Math.ceil((s - last) / OPEN);
     for (let i = 1; i <= k; i++) stations.push(last + (s - last) * i / k);
   }
   stations[stations.length - 1] = len;
@@ -209,15 +174,12 @@ export function meshDecks(m, col, t, city, simple) {
       const A = rows[i], B = rows[i + 1], a = A.c, b = B.c;
       if (!own((a.x + b.x) / 2, (a.z + b.z) / 2)) continue;
       if (Math.max(...A.p.map((q) => q[1]), ...B.p.map((q) => q[1])) <= 0.02) continue;
-      // the asphalt, two strips so that a gore can twist
-      const flat = [A, B].every((r) => Math.abs(r.p[1][1] - (r.p[0][1] + r.p[2][1]) / 2) < 0.02);
-      for (let k = 0; k < (flat ? 1 : 2); k++) {
-        const q = (flat ? [A.p[0], B.p[0], B.p[2], A.p[2]] : [A.p[k], B.p[k], B.p[k + 1], A.p[k + 1]]).map(([x, y, z]) => [x, y + LIFT, z]);
-        for (const [u, v, w] of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
-          m.tri(u, v, w, ...ASPHALT, S.asphalt);
-          const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
-          col.tri(...u, ...(up ? v : w), ...(up ? w : v));
-        }
+      // the asphalt
+      const q = [A.p[0], B.p[0], B.p[2], A.p[2]].map(([x, y, z]) => [x, y + LIFT, z]);
+      for (const [u, v, w] of [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]) {
+        m.tri(u, v, w, ...ASPHALT, S.asphalt);
+        const up = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) >= 0;
+        col.tri(...u, ...(up ? v : w), ...(up ? w : v));
       }
       runs ??= [railRuns(D, e, S0, -1), null, railRuns(D, e, S0, 1)];
       const high = Math.max(A.p[0][1], A.p[2][1], B.p[0][1], B.p[2][1]);
@@ -403,7 +365,7 @@ export function deckLamps(t, city) {
       for (let s = Math.ceil((s0 - 18) / 42) * 42 + 18; s < s0 + l; s += 42) {
         const u = (s - s0) / (l || 1), y = heightAt(e, s), off = e.w / 2 + 0.05;
         const x = p[k] + dx * u - dz / l * off, z = p[k + 1] + dz * u + dx / l * off;
-        if (y <= 0.5 || x < t.x0 || x >= t.x1 || z < t.z0 || z >= t.z1 || D.covered(e, x, z, y)) continue;
+        if (y <= 0.5 || x < t.x0 || x >= t.x1 || z < t.z0 || z >= t.z1 || D.covered(e, x, z, y, 0.1)) continue;
         out.push(x, z, Math.atan2(-dz / l, dx / l), y);
       }
       s0 += l;
