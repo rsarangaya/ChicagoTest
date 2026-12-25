@@ -348,6 +348,7 @@ const HOUSE = {
   libtower: { trim: 0xd8d0bc, dark: 0x6c3628, roof: 0x356857, pane: 0x40584e },
   lift: { trim: 0xe4e8ea, dark: 0xaab4b8, roof: 0xe4e8ea, pane: 0xb4d2da },
   tower: { trim: 0x8c9498, dark: 0x6e3a26, roof: 0x8c9498, pane: 0xa8c4cc },
+  silver: { trim: 0xdfe3e6, dark: 0x8a9298, roof: 0xc6cbd0, pane: 0x8fb4c2 },
   pylon: { trim: 0xd4d8da, dark: 0x8a9094, roof: 0xd4d8da, pane: 0x2a5a94 },
   gen: { trim: 0xd8d4c8, dark: 0x5c5650, roof: 0x8c9094, pane: 0x40525a, door: 0x3c5a74 },
 };
@@ -487,6 +488,34 @@ function house(m, h) {
     }
     return;
   }
+  if (h.kind === 'silver') {   // Roosevelt: a brushed steel and glass entrance with a deep curved eyebrow
+    band(0.05, 0.35, 0.08, s.dark);
+    steps(-W, W, 1.5, (a, b) => { for (const k of [-1, 1]) { panel(a + 0.1, b - 0.1, k * (D + 0.05), 0.45, 3.1, s.pane); panel(a - 0.05, a + 0.05, k * (D + 0.08), 0.35, 3.3, s.trim); } });
+    band(3.3, top, 0.1, s.roof);
+    for (const k of [-1, 1]) {   // doors and the eyebrow on both faces
+      for (const a of [-1.0, 1.0]) panel(a - 0.08, a + 0.08, k * (D + 0.1), 0.12, 2.8, s.dark);
+      panel(-1.0, 1.0, k * (D + 0.1), 2.7, 2.8, s.dark);
+      const eave = (j) => [-W - 0.3 + (h.w + 0.6) * j / 6, k * (D + 0.5 + Math.sin(j / 6 * Math.PI) * 0.9)];
+      for (let j = 0; j < 6; j++) {
+        const [a, o] = eave(j), [b, p] = eave(j + 1);
+        for (const y of [3.45, top]) m.both(P(a, k * D, y), P(b, k * D, y), P(b, p, y), P(a, o, y), s.roof);
+        m.both(P(a, o, 3.45), P(b, p, 3.45), P(b, p, top), P(a, o, top), s.trim);
+      }
+    }
+    return;
+  }
+  if (h.kind === 'tower' && h.w < 4) {   // Chicago (Brown): orange lift towers, a glass strip up the front, a slanted glass cap
+    for (const k of [-1, 1]) {
+      panel(-W * 0.45, W * 0.45, k * (D + 0.05), 0.6, top, s.pane);
+      for (let y = 1.6; y < top; y += 1.3) panel(-W * 0.45, W * 0.45, k * (D + 0.07), y, y + 0.07, s.trim);
+      panel(-0.04, 0.04, k * (D + 0.08), 0.6, top, s.trim);
+    }
+    const a = -W, b = W, hi = top + 1.9, lo = top + 0.5;
+    m.both(P(a, -D, hi), P(b, -D, lo), P(b, D, lo), P(a, D, hi), s.pane);
+    for (const k of [-1, 1]) { m.both(P(a, k * D, top), P(b, k * D, top), P(b, k * D, lo), P(a, k * D, hi), s.pane); m.beam(P(a, k * D, hi), P(b, k * D, lo), 0.07, s.trim, 0.07, 4, false); }
+    m.both(P(a, -D, top), P(a, D, top), P(a, D, hi), P(a, -D, hi), s.pane);
+    return;
+  }
   band(top - 0.2, top + 0.1, 0.15, s.roof);   // glazed lift shafts and the brick tower at Chicago Ave
   for (let y = 0.8; y < top - 0.5; y += 1.6) {
     for (const k of [-1, 1]) {
@@ -559,14 +588,14 @@ function northside(m, f, pl) {
   screens(m, f, pl, steel);
 }
 // Garfield (Green): the flights are roofed over, white sloping canopies on thin frames
-function covered(m, pl) {
+function covered(m, pl, roof = 0xeceeee, frame = 0xc4c8ca, post = 0xd8dcdc) {
   for (const [fx, fz, tx, tz, w, y0, y1] of pl.flights) {
     const l = Math.hypot(tx - fx, tz - fz), nx = -(tz - fz) / l * (w / 2 + 0.15), nz = (tx - fx) / l * (w / 2 + 0.15);
     const at = (t, k, h) => [fx + (tx - fx) * t + nx * k, y0 + (y1 - y0) * t + h, fz + (tz - fz) * t + nz * k];
-    m.both(at(0, -1, 2.7), at(1, -1, 2.7), at(1, 1, 2.7), at(0, 1, 2.7), 0xeceeee);
+    m.both(at(0, -1, 2.7), at(1, -1, 2.7), at(1, 1, 2.7), at(0, 1, 2.7), roof);
     for (const k of [-1, 1]) {
-      m.beam(at(0, k, 2.66), at(1, k, 2.66), 0.09, 0xc4c8ca, 0.09, 4, false);
-      for (let j = 0; j <= 4; j++) m.beam(at(j / 4, k, 0), at(j / 4, k, 2.7), 0.06, 0xd8dcdc, 0.06, 4, false);
+      m.beam(at(0, k, 2.66), at(1, k, 2.66), 0.09, frame, 0.09, 4, false);
+      for (let j = 0; j <= 4; j++) m.beam(at(j / 4, k, 0), at(j / 4, k, 2.7), 0.06, post, 0.06, 4, false);
     }
   }
 }
@@ -623,6 +652,11 @@ function midway(m, f) {
   bays(f, f.c, 9, (a) => { stick(m, f, [a, f.oc, FLOOR], [a, f.oc, 11.3], 0.16, 0xe4e6e6); stick(m, f, [a, IN + 0.8, 10.6], [a, f.o1 - 0.8, 10.6], 0.08, green); });
 }
 
+// roofs over the Loop's street stairs: sheet, edge beam, posts
+const STAIR_ROOF = {
+  'Quincy': [0xb9bcbc, 0x6e3028, 0x6e3028], 'Harold Washington Library': [0x356857, 0x4a626c, 0x4a626c],
+  'Washington/Wabash': [0xeef0ee, 0xf4f5f3, 0xf4f5f3], 'LaSalle/Van Buren': [0xdcdace, 0x8a8a80, 0x8a8a80],
+};
 const SPECIAL = {
   'Belmont/Red': northside, 'Fullerton/Red': northside, 'Wilson/Red': wilson,
   ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, (m, f, pl, i, line) => gullwing(m, f, pl, line)])),
@@ -734,7 +768,7 @@ function iitTube(m) {
 // A station house over its plain city.json walls: glazed bays, doors, a roof edge in the line's colour. `ring` is the
 // mapped footprint, running counter-clockwise in x,z.
 const HOUSES = {
-  '95th/Dan Ryan': { frame: 0xdfe2e4, glass: 0x6f9aae, fascia: 0xc22a30, over: 1.5, full: true, lattice: true },
+  '95th/Dan Ryan': { ceiling: 0xe6e8e6, frame: 0xdfe2e4, glass: 0x6f9aae, fascia: 0xc22a30, over: 1.5, full: true, lattice: true },
   'Howard': { frame: 0xeceef0, glass: 0x7da0ae, fascia: 0xeceef0, over: 1.3, full: true },
   'Midway': { frame: 0x3f7a66, glass: 0x89aab4, fascia: 0x3f7a66, over: 0.7, full: true },
   'Wilson': { frame: 0xe8ecee, glass: 0x7fa4b4, fascia: 0xeef0f0, over: 0.8, full: true },   // the glass house of 2017
@@ -753,10 +787,19 @@ const HOUSES = {
   'Garfield/1892': { skin: 0x8a4434, frame: 0xd8cdb4, glass: 0x31444c, fascia: 0x6a4a34, over: 0.7, arches: true, bay: true },
   'Fullerton': { skin: 0x8a3a2a, frame: 0x2e3a40, glass: 0x7fa4b4, fascia: 0xd0d4d8, over: 0.5, full: true },
 };
+function ceiling(m, h, col) {   // under a house carried on the structure: a pale soffit
+  const pts = [];
+  for (let i = 0; i < h.ring.length; i += 2) pts.push(new THREE.Vector2(h.ring[i], h.ring[i + 1]));
+  for (const t of THREE.ShapeUtils.triangulateShape(pts, [])) {
+    const [a, b, c] = t.map((i) => [pts[i].x, h.y0 - 0.03, pts[i].y]);
+    m.both(a, b, c, c, col);
+  }
+}
 function stationHouse(m, st, h, line) {
   const median = st.type === 'median';
   const s = HOUSES[h.style] ?? st.lines.map((l) => HOUSES[`${st.name}/${l}`]).find(Boolean) ?? HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
   const r = h.ring, n = r.length / 2, base = h.y0 || 0, top = h.y1 - base;
+  if (base && s.ceiling !== undefined) ceiling(m, h, s.ceiling);
   let longest = 0, at = 0;
   for (let i = 0; i < n; i++) {
     const l = Math.hypot(r[(i + 1) % n * 2] - r[i * 2], r[(i + 1) % n * 2 + 1] - r[i * 2 + 1]);
@@ -1042,7 +1085,10 @@ function addOutlying(scene, material, camera) {
   } }));
   jobs.push({ x: -300, z: 800, run: () => {
     const m = new Soup();
-    for (const st of STATIONS) if (!st.gen) for (const pl of st.platforms) underside(m, frameOf(pl), pl, 0x8c7456, 'lattice');
+    for (const st of STATIONS) if (!st.gen) for (const pl of st.platforms) {
+      underside(m, frameOf(pl), pl, 0x8c7456, 'lattice');
+      if (st.name !== 'Roosevelt') covered(m, pl, ...(STAIR_ROOF[st.name] ?? [0x8e9694, 0x55605c, 0x55605c]));
+    }
     if (m.p.length) add_(m);
   } });
   jobs.push({ x: 0, z: 5915, run: () => {

@@ -35,14 +35,15 @@ HOUSES = {
     "Quincy":            [(None, "platform", 13, 3.6, 6.2, 11.2, MAROON, 0, "quincy")],
     "LaSalle/Van Buren": [("west", "platform", 10, 3.4, 6.2, 10.2, 0xDCDACE, 0, "lasalle")],
     "Chicago":           [(None, "platform", 9, 3.4, 6.2, 10.4, 0x9AA4A8, 0, "chicago"),
-                          (None, "street", 3.4, 3.4, 0, 13.0, 0xB4603C, 0, "tower"),
+                          (None, "street", 3.4, 3.4, 0, 13.0, 0xC0662E, 0, "tower"),     # one on each side
                           (None, "street", 11, 7.0, 0, 5.4, 0x8E4636, 0, "sedgwick")],
     "State/Lake":        [("mid", "platform", 16, 2.8, 6.2, 10.0, 0xD2D2CA, 0, "peak")],
     "Sedgwick":          [(None, "street", 13, 8.0, 0, 5.2, 0x743E34, 0, "sedgwick")],
     "Harold Washington Library": [(None, "street", 10, 4.5, 0, 4.4, BRICK, 1, "library"),
                                   (None, "street", 4, 4.0, 0, 13.4, BRICK, 0, "libtower")],
     "Washington/Wabash": [(None, "street", 3, 3, 0, 10.2, 0x9FC4CC, 2, "lift")],
-    "Roosevelt":         [(None, "street", 3.2, 2.2, 0, 11.6, 0xB6BABC, 0, "pylon")],
+    "Roosevelt":         [(None, "street", 3.2, 2.2, 0, 11.6, 0xB6BABC, 0, "pylon"),
+                          (None, "street", 9, 5.0, 0, 4.2, 0xC6CACE, 0, "silver")],
 }
 BRIDGES = {"Clark/Lake": (1, -1), "Adams/Wabash": (1,)}   # directions the stairs run down, on each platform
 
@@ -153,7 +154,7 @@ def build(plats, stations, track, walk, grass, footprints, streets):
     for p in plats:
         for where, level, length, depth, y0, y1, col, st, kind in HOUSES.get(p.name, []):
             if kind == "libtower" and p.at(0, 6)[1] > p.at(0, 0)[1]: continue   # north of Van Buren
-            if level == "street" and any(h["kind"] == kind for h in stations[p.si]["houses"]): continue   # one per station
+            if level == "street" and kind != "tower" and any(h["kind"] == kind for h in stations[p.si]["houses"]): continue   # one per station
             if where == "west": a = min((-p.len / 2 + length / 2, p.len / 2 - length / 2), key=lambda v: p.at(v, 0)[0])
             elif where == "mid": a = 0
             else: a = (targets(p) or [0])[0]
@@ -309,6 +310,8 @@ def build(plats, stations, track, walk, grass, footprints, streets):
                         top = 11.2 if p.name != "Roosevelt" else 11.0
                         round_ = p.name == "Roosevelt"   # its columns are round
                         box_(FLOOR, top, p.spec["posts"], Point(p.at(a, o)).buffer(.14, quad_segs=2) if round_ else p.strip(a - .12, a + .12, o - .12, o + .12))
+                        if p.name == "Quincy":   # cream bands on the maroon posts
+                            for y in (FLOOR + 0.9, FLOOR + 2.4): box_(y, y + 0.3, 0xE8DCB8, p.strip(a - .15, a + .15, o - .15, o + .15))
                 a += 9 if not p.island else 12
 
         # benches and windbreaks along the back of the platform, where nothing else stands
