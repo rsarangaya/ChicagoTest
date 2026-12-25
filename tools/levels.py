@@ -23,6 +23,7 @@ LEVEL, LOW, LOW_RAIL = 0.4, 3.8, 2.2   # two roads this near are level; a gap un
 # places where lanes cross on one surface, though the data draws them without junctions: the Skyway's toll plaza and a
 # roundabout west of O'Hare
 PLAZAS = [(5075, 17195, 190), (-25525, -7705, 70)]
+SEAM, STEP_UP = 0.2, 1.2
 TALL = 14.0   # a deck higher than this over a lower deck is a sign the two are chasing each other
 HIGH_BRIDGE, CALUMET_X = 18.0, 6000   # the Skyway over the Calumet River (the real deck is higher still)
 MOTOR = (0, 1)                  # motorway, trunk
@@ -308,8 +309,10 @@ def mismatch(edges, y, pairs):
 
 
 def clashes(edges, y):
-    """Raised places where two carriageways' footprints overlap with one LEVEL to 3.5 m above the other, however the
-    data has them: ((edge, sample), (edge, place along it)). Edges that share a node are one road there."""
+    """Raised places where two carriageways' footprints overlap at different heights, however the data has them:
+    ((edge, sample), (edge, place along it)), the lower one to be pulled up. A small step (SEAM to STEP_UP) is closed
+    wherever the two overlap at all, roads parting from one node too; a large one (to 3.5 m) only between two roads of one
+    kind that share no node: a street beside an expressway ramp is another road."""
     lines = np.array([LineString(e.pts) for e in edges], dtype=object)
     tree = STRtree(lines)
     ks, who, pts = [], [], []
@@ -323,15 +326,17 @@ def clashes(edges, y):
     half = np.array([e.w / 2 for e in edges])
     q, hit = tree.query(p, predicate="dwithin", distance=float(2 * half.max()))
     mine = np.array([w[0] for w in who])
-    ok = (mine[q] != hit) & (shapely.distance(p[q], lines[hit]) <= half[mine[q]] + half[hit] - 1.5)
-    q, hit = q[ok], hit[ok]
+    apart = shapely.distance(p[q], lines[hit]) - half[mine[q]] - half[hit]
+    ok = (mine[q] != hit) & (apart <= -0.4)
+    q, hit, apart = q[ok], hit[ok], apart[ok]
     out = []
-    for n, j, s in zip(q.tolist(), hit.tolist(), shapely.line_locate_point(lines[hit], p[q]).tolist()):
+    for n, j, s, over in zip(q.tolist(), hit.tolist(), shapely.line_locate_point(lines[hit], p[q]).tolist(), apart.tolist()):
         i, m, h = who[n]
         e, f = edges[i], edges[j]
-        if {e.a, e.b} & {f.a, f.b}: continue
         if e.level != f.level and min(e.level, f.level) >= 1: continue   # a double deck (Lake Shore Drive at the river)
-        if LEVEL < h - float(np.interp(s, f.s, [y.get(k, 0.0) for k in f.idx])) < 3.5: out.append(((i, m), (j, s)))
+        gap = h - float(np.interp(s, f.s, [y.get(k, 0.0) for k in f.idx]))
+        one = (e.cls in MOTOR) == (f.cls in MOTOR) and not {e.a, e.b} & {f.a, f.b} and over <= -1.5
+        if SEAM < gap < STEP_UP or one and LEVEL < gap < 3.5: out.append(((i, m), (j, s)))
     return out
 
 
