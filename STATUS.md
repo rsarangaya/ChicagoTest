@@ -13,7 +13,7 @@ Done and merged:
 - **Tracks** (`src/tracks.js`, `tools/tracks.py`): rails, ties, ballast, third rail on CTA lines.
 - **Driving** (PLAN.md, "Driving upgrade"): grip per axle, weight, gears, five car types, surfaces, tyre marks, smoke, crashes that push cars, cruise control on C. Not done: visible damage. Not tried: sounds by ear, a real gamepad, a real graphics card.
 
-To do before release: S Michigan Ave and the streets west of it back on the ground, last steps and walls in lanes, the Old Post Office opening, five tests, automatic drive, train ride, comparison with the live game.
+To do before release: S Michigan Ave and the streets west of it back on the ground, last steps and walls in lanes, the road openings through buildings, five tests, automatic drive, train ride, comparison with the live game.
 Left for later: Roosevelt Rd viaduct dips over the yard (-784, 2404); overlapping roads at Touhy Ave (-25022, -13185) and S Stony Island Ave (3319, 15169); freight tracks through roads at (-3563, 5751) and (-1450, 4470), no trains run there;
 West Loop tracks that the data puts on the ground stop at each street (-1600, 100).
 
