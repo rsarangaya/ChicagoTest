@@ -339,6 +339,9 @@ def clashes(edges, y):
         if SEAM < gap < STEP_UP or one and LEVEL < gap < 3.5: out.append(((i, m), (j, s)))
     return out
 
+# decks over a stretch where the train is on its way down to the ground (x, z, deck height)
+CLEAR = [(-432, 5068, 8.9)]
+
 
 # ---------------------------------------------------------------- solve
 def solve(D, city, root):
@@ -408,6 +411,11 @@ def solve(D, city, root):
         else:
             stat["road under the L"] += 1
             pin(footprint(e, s, 4 / max(sine, 0.25)), L_LOW)
+    for cx, cz, h in CLEAR:
+        for e in edges:
+            line = LineString(e.pts)
+            if e.level >= 1 and e.cls in MOTOR and line.distance(Point(cx, cz)) < 12:
+                reqs.append((footprint(e, line.project(Point(cx, cz)), 12), None, h, len(X) + len(reqs), "L", cx, cz))
     say("requirements", len(reqs))
     kept = len(unresolved)
     tops_of = {r[3]: r[0] for r in reqs}
