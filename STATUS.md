@@ -3,7 +3,12 @@
 Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next release:** railings without clipping, and only what is in sight is drawn (triangles). Then landmarks, Wrigley Field first.
+**Next release:** only what is in sight is drawn (triangles). Then landmarks, Wrigley Field first.
+
+## Railings (released 2026-12-25)
+- Stair handrails and porch rails hold the player (before: walked through in 1,639 of 2,160 and 96 of 144 tries); platform rails are
+  solid to the floor; bridge rails and parapets are as thick as drawn; limbs keep out (`stationRails` in src/city.js, src/player.js).
+- Left: a hand or foot can graze a rail in a dash, slide or jump, mostly on stairs. Bikes and traffic cars were not probed.
 
 ## Train view, train signs and graphics card (released 2026-12-25)
 - V while riding shows the train from outside, like the car's camera; from the side it comes down to the windows.
