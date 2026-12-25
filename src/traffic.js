@@ -6,6 +6,7 @@ import { heightAt } from './regions.js';
 import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, Vector3, Color } from 'three/webgpu';
 import * as body from './body.js';
 import { Buses, instanced } from './bus.js';
+import { culled } from './cull.js';
 
 export const CARS = 140;
 // body.js convention: forward is -Z at yaw 0, so forward = (-sin yaw, -cos yaw).
@@ -190,7 +191,7 @@ export class Traffic {
     m.instanceMatrix.setUsage(DynamicDrawUsage);
     m.instanceMatrix.array.fill(0);
     m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true;
-    this.game.scene.add(m);
+    culled(this.game.scene, m);
   }
 
   // ---------- graph ----------

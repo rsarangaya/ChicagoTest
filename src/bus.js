@@ -6,6 +6,7 @@ import {
 } from 'three/webgpu';
 import { attribute, texture, uv, mix } from 'three/tsl';
 import { makeTextAtlas } from './signs.js';
+import { culled } from './cull.js';
 import { putMatrix, putSloped, FORWARD, yawOf, addInteract, nodeKey } from './traffic.js';
 
 /** Merged geometry from coloured boxes: [cx,cy,cz, sx,sy,sz, hex]. */
@@ -67,12 +68,13 @@ export function wheel(tris, x, y, z, r, w, sides, tyre = 0x17181a, hub = 0x8b909
   }
 }
 
-export function instanced(scene, geo, count, mat) {
+/** Drawn only where it can be seen (cull.js): the mesh returned is written to but is not itself in the scene. */
+export function instanced(scene, geo, count, mat, shadow = true) {
   const m = new InstancedMesh(geo, mat ?? new MeshLambertMaterial({ vertexColors: true }), count);
   m.instanceMatrix.setUsage(DynamicDrawUsage);
   m.instanceMatrix.array.fill(0);
-  m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true;
-  scene?.add(m);
+  m.frustumCulled = false; m.castShadow = shadow; m.receiveShadow = true;
+  if (scene) culled(scene, m);
   return m;
 }
 
@@ -86,8 +88,9 @@ export function signBoards(scene, labels, count) {
   const mat = new MeshBasicNodeMaterial();
   if (atlas) { const r = attribute('rect', 'vec4'); mat.colorNode = texture(atlas.texture, mix(r.xy, r.zw, uv())); }
   mat.alphaTest = 0.4; // labels drawn on a clear background are cut out: lamps, logos, lettering
-  const mesh = instanced(scene, geo, count, mat);
-  mesh.castShadow = mesh.receiveShadow = false;
+  const mesh = instanced(null, geo, count, mat, false);
+  mesh.receiveShadow = false;
+  if (scene) culled(scene, mesh);
   const m = mesh.instanceMatrix.array, shown = new Int16Array(count).fill(-1);
   return {
     mesh, shown,
@@ -112,9 +115,8 @@ export function signBoards(scene, labels, count) {
 /** See-through panes that move with `body` (they share its instance matrices). */
 export function glazing(scene, body, list) {
   const mat = new MeshLambertMaterial({ color: 0xa9cfe0, transparent: true, opacity: 0.2, depthWrite: false });
-  const g = instanced(scene, boxes(list), body.count, mat);
+  const g = instanced(scene, boxes(list), body.count, mat, false);
   g.instanceMatrix = body.instanceMatrix;
-  g.castShadow = false;
   return g;
 }
 

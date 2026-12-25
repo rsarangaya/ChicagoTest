@@ -560,14 +560,13 @@ export class Train {
     b.push([-0.7, 0.4, 7.08, 0.9, 0.78, 0.16, 0x34373c], [-0.7, 0.85, 7.0, 1.1, 0.14, 0.3, dark], [-0.45, 0.98, 6.9, 0.05, 0.12, 0.05, 0xb4251d]);
     for (const [x, hex] of [[-0.95, 0x1d5c46], [-0.68, 0x8a5a12]]) b.push([x, 0.93, 6.98, 0.2, 0.02, 0.16, hex]);
     b.push([-0.85, 0.45, 6.35, 0.5, 0.1, 0.46, seat], [-0.85, 0.82, 6.09, 0.5, 0.66, 0.08, seat], [-0.85, 0.2, 6.35, 0.12, 0.4, 0.12, dark]);
-    this.cab = instanced(scene, addTriangles(boxes(b), tris), SLOTS * 2);
+    this.cab = instanced(scene, addTriangles(boxes(b), tris), SLOTS * 2, undefined, false);
     const o = [], X = -0.85;
     for (const x of [-0.11, 0.11]) o.push([X + x, 0.58, 6.5, 0.16, 0.15, 0.4, navy], [X + x, 0.3, 6.68, 0.13, 0.48, 0.13, navy], [X + x, 0.04, 6.73, 0.14, 0.08, 0.23, black]);
     o.push([X, 0.9, 6.3, 0.44, 0.6, 0.25, navy], [X, 0.93, 6.43, 0.34, 0.44, 0.02, 0xd8e23a], [X, 1.24, 6.31, 0.1, 0.1, 0.1, skin],
       [X, 1.4, 6.32, 0.23, 0.25, 0.24, skin], [X, 1.55, 6.32, 0.26, 0.08, 0.27, navy], [X, 1.52, 6.47, 0.24, 0.025, 0.1, black]);
     for (const x of [-0.27, 0.27]) o.push([X + x, 1.0, 6.34, 0.11, 0.38, 0.13, navy], [X + x, 0.94, 6.55, 0.1, 0.11, 0.36, navy], [X + x, 0.95, 6.77, 0.09, 0.08, 0.1, skin]);
-    this.operator = instanced(scene, boxes(o), SLOTS);
-    this.cab.castShadow = this.operator.castShadow = false;
+    this.operator = instanced(scene, boxes(o), SLOTS, undefined, false);
     this._back = { hx: 0, hz: 0, g: 0 };
   }
 
@@ -836,7 +835,8 @@ export class Train {
     const hidden = this._hidden;
     if (!on) { for (const o of hidden) o.visible = true; hidden.length = 0; return; }
     const P = this.game.player, people = this.game.people?.figures?.mesh;
-    for (const o of this.game.scene.children) {
+    for (const child of this.game.scene.children) {
+      const o = child.userData.source ?? child; // what cull.js draws follows the visibility of the mesh it stands for
       if (!o.visible || o.userData.below || o.isLight || o === P?.root || o === people || o.userData.person) continue;
       o.visible = false; hidden.push(o);
     }

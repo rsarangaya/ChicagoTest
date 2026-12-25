@@ -9,6 +9,7 @@ import {
 } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
+import { addCulled, SHADOW_LAYER } from './cull.js';
 import { putMatrix, addInteract, ready, clock, level, APART } from './traffic.js';
 import { Npc } from './npc.js';
 
@@ -139,6 +140,14 @@ function crowdMaterial() {
   return m;
 }
 
+const REACH = 1.6; // m around a person's middle: raised arms, lying down
+function upload(buffer, range, count) {
+  range.count = count;
+  buffer.updateRanges.length = 0;
+  buffer.updateRanges.push(range);
+  buffer.needsUpdate = true;
+}
+
 /** An instanced crowd of `count` people. set() places one, colour() dresses one, flush() uploads. */
 export class Figures {
   constructor(scene, count) {
@@ -154,8 +163,50 @@ export class Figures {
     geo.setAttribute('size', new InterleavedBufferAttribute(this.look, 1, 12));
     this.mesh = new Mesh(geo, crowdMaterial());
     this.mesh.frustumCulled = false; this.mesh.castShadow = true; this.mesh.receiveShadow = true;
-    scene?.add(this.mesh);
+    // this mesh is what set() writes to; two twins of it are drawn, with those in view and those casting into the
+    // sun's near shadow map (cull.js)
+    this.twins = !scene ? [] : [false, true].map((cast) => {
+      const g = new InstancedBufferGeometry();
+      g.setIndex(geo.index);
+      for (const n of ['position', 'normal', 'limb']) g.setAttribute(n, geo.getAttribute(n));
+      // static usage: with DynamicDrawUsage three uploads the whole buffer every frame
+      const inst = new InstancedBufferAttribute(new Float32Array(count * 4), 4), anim = new InstancedBufferAttribute(new Float32Array(count * 4), 4), look = new InstancedInterleavedBuffer(new Float32Array(count * 13), 13);
+      g.setAttribute('inst', inst);
+      g.setAttribute('anim', anim);
+      ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => g.setAttribute(n, new InterleavedBufferAttribute(look, 3, i * 3)));
+      g.setAttribute('size', new InterleavedBufferAttribute(look, 1, 12));
+      g.instanceCount = 0;
+      const mesh = new Mesh(g, this.mesh.material);
+      mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.castShadow = cast; mesh.visible = false;
+      mesh.userData.source = this.mesh;
+      if (cast) mesh.layers.set(SHADOW_LAYER);
+      scene.add(mesh);
+      return { mesh, inst, anim, look, range: [{ start: 0, count: 0 }, { start: 0, count: 0 }, { start: 0, count: 0 }] };
+    });
+    if (scene) addCulled(this);
     this._c = new Color();
+  }
+  /** Fills the twins for this frame's camera and shadow box (cullAll). */
+  update(viewPlanes, castPlanes) {
+    this._gather(this.twins[0], viewPlanes);
+    this._gather(this.twins[1], castPlanes);
+  }
+  _gather(t, P) {
+    const A = this.inst.array, B = this.anim.array, L = this.look.array;
+    const a = t.inst.array, b = t.anim.array, l = t.look.array;
+    let n = 0;
+    for (let i = 0, count = this.geometry.instanceCount; i < count; i++) {
+      const o = i * 4, x = A[o], y = A[o + 1] + 0.9, z = A[o + 2];
+      // hidden, or wholly outside one of the four sides
+      if (y < -400 || P[0] * x + P[1] * y + P[2] * z + P[3] < -REACH || P[4] * x + P[5] * y + P[6] * z + P[7] < -REACH
+        || P[8] * x + P[9] * y + P[10] * z + P[11] < -REACH || P[12] * x + P[13] * y + P[14] * z + P[15] < -REACH) continue;
+      for (let k = 0; k < 4; k++) { a[n * 4 + k] = A[o + k]; b[n * 4 + k] = B[o + k]; }
+      for (let k = 0; k < 13; k++) l[n * 13 + k] = L[i * 13 + k];
+      n++;
+    }
+    t.mesh.geometry.instanceCount = n;
+    t.mesh.visible = this.mesh.visible; // (with none it is compiled at load but not drawn)
+    if (n) { upload(t.inst, t.range[0], n * 4); upload(t.anim, t.range[1], n * 4); upload(t.look, t.range[2], n * 13); }
   }
   colour(i, skin, shirt, pants, hair, size = 1) {
     const a = this.look.array, o = i * 13;
