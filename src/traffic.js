@@ -80,8 +80,7 @@ export class Hash {
 const LIMIT = [17, 15, 13, 12, 11, 9, 9, 6];
 const PAINT = [0xc8382f, 0xe8e4da, 0x2b2e33, 0x3763a6, 0xb9bec4, 0x2f7a5a, 0x7a2d3a, 0x59626e, 0xeae7df, 0x1d1f23];
 const TAXI_PAINT = 0xf2c230;                             // taxis only
-// car types (body.CAR_KINDS): sedan, suv, compact, sports, taxi
-export const KINDS = body.CAR_KINDS ?? [[4.6, 1.86], [4.8, 1.96], [4.0, 1.8], [4.4, 1.9], [4.6, 1.86]].map(([length, width]) => ({ length, width }));
+const KINDS = body.CAR_KINDS;                            // sedan, suv, compact, sports, taxi
 const MIX = [35, 35, 17, 5], SUV = 1, SPORTS = 3, TAXI = 4;
 const LONGEST = Math.max(...KINDS.map(k => k.length)) / 2;
 
