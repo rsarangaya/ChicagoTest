@@ -259,6 +259,10 @@ if (part !== 'sim') {
     }
     if (!placed) { check(false, `ride ${name(L)}`, 'no train could be put at the first stop'); return; }
     tr._pose(t); tr._pose(t);
+    // what a browser that can speak is asked to say on this ride
+    const words = [];
+    tr.voice.synth = { getVoices: () => [], speaking: false, pending: false, speak: (u) => words.push(u.text), cancel() {} };
+    tr.voice.Utterance = class { constructor(text) { this.text = text; } };
     const c = t.cars[1];
     tr.local(c, 0, 0, FLOOR, v);
     P.pos.copy(v); P.prev?.copy?.(v); P.v.set(0, 0, 0); P.state = 'ground'; P.grounded = true; P.riding = true;   // already aboard: at O'Hare the first stop is underground
@@ -283,7 +287,33 @@ if (part !== 'sim') {
     if (!fail && t.turns === turns) fail = `never reached the end (at ${t.line.stops[t.next]?.name})`;
     check(!fail && worst < 0.6 && seen === L.stops.length, `ride ${name(L)}`, fail
       ?? `${seen}/${L.stops.length} stops, ${(time / 60).toFixed(0)} min, lowest floor ${low.toFixed(1)}, off the floor by ${worst.toFixed(2)} m at most${dark ? `, ${(dark * dt / 60).toFixed(1)} min in tunnel` : ''}`);
+    const all = words.join(' | '), count = (re) => words.filter((w) => re.test(w)).length;
+    check(/^This is an? .+ train to /.test(words[0] ?? '') && count(/ is next\./) >= L.stops.length - 2 && count(/This is (?!an? )/) >= L.stops.length - 2 && count(/Doors closing\./) >= L.stops.filter((s) => s.platform).length - 2,
+      `announcements ${name(L)}`, `${words.length} said; ${count(/Transfer to/)} with a transfer; first: ${words.slice(0, 3).join(' | ').slice(0, 170)}${all.includes('undefined') ? ' UNDEFINED' : ''}`);
   });
+}
+
+// ---------------------------------------------------------------- the voice itself
+if (part !== 'sim') {
+  const { Voice } = await import('../src/voice.js');
+  const said = [];
+  let cancels = 0, speaking = false;
+  const synth = { getVoices: () => [{ name: 'Samantha', lang: 'en-US' }, { name: 'Daniel', lang: 'en-GB' }, { name: 'Microsoft David', lang: 'en-US' }], speak(u) { speaking = true; said.push(u); }, cancel() { speaking = false; cancels++; }, get speaking() { return speaking; } };
+  class U { constructor(text) { this.text = text; } }
+  const v = new Voice({ audio: { volume: 0.5 } }, synth, U);
+  v.say('one'); v.say('two'); v.update(1);
+  v.update(1);
+  check(said.length === 1 && said[0].text === 'two' && said[0].voice.name === 'Microsoft David' && Math.abs(said[0].volume - 0.45) < 0.01, 'one announcement at a time, the newest, in a man\'s American voice');
+  v.say('three');
+  check(cancels === 1, 'a new one stops the old');
+  v.stop(); v.update(1);
+  check(said.length === 1, 'nothing is said after a stop');
+  v.game.menu = { options: { voice: false } };
+  v.say('four'); v.update(1);
+  check(said.length === 1, 'nothing is said when turned off');
+  const none = new Voice({}, null, null), broken = new Voice({}, { getVoices() { throw new Error('no'); }, speak() { throw new Error('no'); }, cancel() {} }, U);
+  none.say('a'); none.update(1); none.stop(); broken.say('b'); broken.update(1); broken.stop();
+  check(true, 'nothing breaks where speech is missing');
 }
 
 // ---------------------------------------------------------------- inside: nothing cuts, the whole train can be walked

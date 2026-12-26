@@ -80,6 +80,7 @@ export class Menu {
     const game = this.game;
     if (!game.running || game.paused || game.loading) return;
     game.paused = true;
+    game.train?.voice?.stop();
     this.pausedAt = performance.now();
     game.input?.release?.();
     this.autosave();
@@ -113,6 +114,7 @@ export class Menu {
     if (game.loading) return;
     game.loading = true;
     game.paused = true;
+    game.train?.voice?.stop();
     this.fade.hidden = false;
     document.activeElement?.blur?.();
     game.input?.resume?.();
@@ -304,6 +306,8 @@ export class Menu {
     return [
       slider('menu-sensitivity', 'Mouse sensitivity', 0.2, 3, 0.05, cam?.sensScale ?? 1, (v) => cam?.setSensitivityScale?.(v)),
       slider('menu-volume', 'Volume', 0, 1, 0.02, audio?.volume ?? 0.7, (v) => audio?.setVolume?.(v)),
+      slider('menu-voice-volume', 'Announcement volume', 0, 1, 0.02, this.game.train?.voice?.volume ?? 0.9, (v) => this.game.train?.voice?.setVolume(v)),
+      toggle('menu-voice', 'Train announcements', 'voice', 'Spoken aboard, in your browser\u2019s own voice'),
       toggle('menu-invert', 'Invert mouse Y', 'invertY'),
       toggle('menu-raw', 'Raw mouse input', 'rawMouse', 'Turn off if looking around sticks, jumps or stops'),
       toggle('menu-fullscreen', 'Fullscreen while playing', 'fullscreen', 'Lets Chrome and Edge keep Ctrl+W and other shortcuts from closing the game'),

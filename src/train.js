@@ -7,6 +7,7 @@ import { boxes, instanced, signBoards, glazing, addTriangles, wheel } from './bu
 import { chip, ink as inkOn } from './chip.js';
 import { yawOf, addInteract } from './traffic.js';
 import { Crossings } from './crossings.js';
+import { Voice, spoken } from './voice.js';
 
 export const FLOOR = 7.6, ROOF = FLOOR + 2.55;
 export const CARS_PER = 4, CAR = 14.6, COUPLE = 0.5, LEN = CARS_PER * CAR + (CARS_PER - 1) * COUPLE;
@@ -327,6 +328,7 @@ export class Train {
     this.lastDt = 1 / 60;
     this.nx = 0; this.nz = 0;
     this.riding = null; this.under = false; this.nearDist = 1e9; this.nearSpeed = 0;
+    this.voice = new Voice(game);
     this._vel = { x: 0, y: 0, z: 0, yawRate: 0 };
     this._q = { x: 0, y: 0, z: 0 }; this._q2 = { x: 0, y: 0, z: 0 }; this._v = new Vector3();
     this._hintT = 0; this._hintText = null; this._slotT = 0; this._want = [];
@@ -612,7 +614,7 @@ export class Train {
     this._releaseTo(t, t.res * DS);
     t.active = false;
     this._unslot(t);
-    if (this.riding?.train === t) this.riding = null;
+    if (this.riding?.train === t) { this.riding = null; this.voice.stop(); }
   }
 
   /** A full ring of junctions can leave trains all waiting on each other (the Loop): one out of sight goes to the yard. */
@@ -1108,6 +1110,19 @@ export class Train {
   // ---------- passengers: countdowns, announcements, F to board ----------
   _hint(text) { const h = this.game.hud; if (h?.hint) h.hint(text); else h?.prompt?.(text); }
 
+  /** " Transfer to Red and Purple Line trains at Belmont." where other lines call, else nothing. */
+  _transfers(line, stop) {
+    const here = stop.station, others = new Set();
+    for (const L of this.lines) for (const s of L.stops) {
+      const o = s.station;
+      if (L.name === line.name || o.name !== here.name || Math.hypot(o.x - here.x, o.z - here.z) > 200) continue;
+      others.add(L.name);
+    }
+    if (!others.size) return '';
+    const names = [...others], last = names.pop();
+    return ` Transfer to ${names.length ? `${names.join(', ')} and ${last}` : last} Line trains at ${spoken(here.name)}.`;
+  }
+
   _passenger(dt, P) {
     const pos = P.pos, hud = this.game.hud, audio = this.game.audio;
     let t = P.mode === 'foot' && this._find(pos.x, pos.z, HALF_W, HALF_L + 0.3, false, pos.y) && pos.y > this._c.y - 0.7 ? this._t : null;
@@ -1125,18 +1140,38 @@ export class Train {
         hud?.toast?.([chip(t.line.color, t.dest)]);
         t.said = 0;
       }
-      const stop = t.atStop ?? t.line.stops[t.next];
+      const r = this.riding, stop = t.atStop ?? t.line.stops[t.next], say = [];
+      // on getting on, and whenever the train starts showing somewhere else
+      if (r.dest !== t.dest || r.line !== t.line) {
+        r.dest = t.dest; r.line = t.line;
+        say.push(`This is ${t.line.name === 'Orange' ? 'an' : 'a'} ${lineName(t.line)} train to ${t.dest === 'Loop' ? 'the Loop' : spoken(t.dest)}.`);
+      }
+      if (t.atStop && t.open > 0.98) r.doors = t.atStop;
+      else if (r.doors && (r.doors !== t.atStop || t.open < 0.95)) {
+        if (r.doors === t.atStop) { say.push('Doors closing.'); audio?.chime?.('door'); }
+        r.doors = null;
+      }
       if (stop) {
         const side = stop.side > 0 ? 'right' : 'left', shut = !stop.platform;
         const doors = shut ? `${stop.name} isn't open yet, the doors stay shut.` : `Doors open on the ${side}.`;
         const to = chip(t.line.color, t.dest);
-        if (t.atStop && t.said < 3) { t.said = 3; hud?.toast?.([`This is ${stop.name}. `, to, ` ${doors}`]); audio?.chime?.('door'); }
-        else if (!t.atStop && t.said < 1 && t.v > 3) { t.said = 1; hud?.toast?.([to, `  Next stop: ${stop.name}`]); audio?.chime?.('cta'); }
+        if (t.atStop && t.said < 3) {
+          t.said = 3; hud?.toast?.([`This is ${stop.name}. `, to, ` ${doors}`]); audio?.chime?.('door');
+          say.push(`This is ${spoken(stop.name)}.${this._transfers(t.line, stop)}`);
+        }
+        else if (!t.atStop && t.said < 1 && t.v > 3) {
+          t.said = 1; hud?.toast?.([to, `  Next stop: ${stop.name}`]); audio?.chime?.('cta');
+          const name = spoken(stop.name);
+          say.push(shut ? `${name} is next. It is not open yet.` : `${name} is next. Doors open on the ${side} at ${name}.${this._transfers(t.line, stop)}`);
+        }
         else if (!t.atStop && t.said === 1 && stop.head - t.s < 90) { t.said = 2; hud?.toast?.(shut ? `Arriving at ${stop.name}, not open yet` : `Arriving at ${stop.name}, doors on the ${side}`); audio?.chime?.('cta'); }
         this._hint([to, `  ${t.atStop ? 'at ' : 'next: '}${stop.name}${shut ? ' (not open yet)' : ''}`]);
       }
+      if (say.length) this.voice.say(say.join(' '));
+      this.voice.update(dt);
       return;
     }
+    if (this.riding) this.voice.stop(); // announcements are for those aboard
     this.riding = null;
     this._hintT -= dt;
     if (this._hintT <= 0) {

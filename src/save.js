@@ -2,7 +2,7 @@
 // No three.js here, so tools/test_save.mjs can run it in node.
 export const VERSION = 1;
 export const SLOTS = ['auto', '1', '2', '3'];
-export const DEFAULT_OPTIONS = { fullscreen: true, ctrlSlide: false, invertY: false, rawMouse: true };
+export const DEFAULT_OPTIONS = { fullscreen: true, ctrlSlide: false, invertY: false, rawMouse: true, voice: true };
 const KEY = (id) => `chicago.save.${id}`;
 const OPTIONS = 'chicago.options';
 const TYPES = ['car', 'boat', 'heli'];

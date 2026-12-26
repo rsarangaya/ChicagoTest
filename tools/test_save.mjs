@@ -35,6 +35,7 @@ const inCity = (x, z) => Math.abs(x) < 5000 && Math.abs(z) < 5000;
   blocked.setOptions({});
   check('no storage at all', new Store(null).write('1', good) === false && new Store(null).newest() === null);
   check('options are checked', (() => { const o = new Store(memory({ 'chicago.options': '{"fullscreen":false,"ctrlSlide":"yes"}' })).options(); return !o.fullscreen && o.ctrlSlide === false && !o.invertY && o.rawMouse === true; })());
+check('announcements are on unless turned off', new Store(memory({})).options().voice === true && new Store(memory({ 'chicago.options': '{"voice":false}' })).options().voice === false);
 }
 {
   const s = memory({ 'chicago.visited': '["Uptown","Pullman"]', 'chicago.best.plaza': '33.00' });
