@@ -10,6 +10,7 @@ import { City } from '../src/city.js';
 import { Traffic, CARS, clock } from '../src/traffic.js';
 import { People } from '../src/people.js';
 import { Train, HALF_W, HALF_L, CARS_PER } from '../src/train.js';
+import { reference, REF_MS } from './reference.mjs';
 
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -211,8 +212,12 @@ check(total.worstHeld < 60, 'no train held for long', `${total.worstHeld.toFixed
   check(on === 0 && hit === 0 && seen > 0, 'nobody walks along the rails', `${on} samples on them, ${hit} inside a train, of ${seen} samples of people about`);
 }
 
-// what the crossings themselves add to a frame: every entry from outside timed, beside one and far from all
+// what the crossings themselves add to a frame: every entry from outside timed, beside one and far from all. The machine's
+// pace is taken as in test_life, by the reference work done after every frame (wall clock, as the entries are timed)
+// SLOW=2 counts every entry's own time twice over, to show that the limit catches it
 {
+  const SLOW = +process.env.SLOW || 1;
+  for (let i = 0; i < 300; i++) reference(); // compiled before it is timed
   for (const [name, x, z] of [['beside one', found[0].x, found[0].z], ['away from all', 0, 0]]) {
     await world.move(x, z, 420, 1100);
     const game = makeGame(world, x + 30, z + 30);
@@ -220,21 +225,31 @@ check(total.worstHeld < 60, 'no train held for long', `${total.worstHeld.toFixed
     train = game.train = new Train(game);
     train.update(DT);
     const X = train.crossings;
-    let ms = 0, inner = 0;
+    let ms = 0, inner = 0, over = 0;
     for (const k of ['update', 'carGap', 'at', 'ahead', 'room', 'inside', 'onRail']) {
       const f = X[k].bind(X);
-      X[k] = (...a) => { if (inner++) { const r = f(...a); inner--; return r; } const t0 = performance.now(), r = f(...a); ms += performance.now() - t0; inner--; return r; };
+      X[k] = (...a) => {
+        if (inner++) { const r = f(...a); inner--; return r; }
+        const t0 = performance.now(), r = f(...a), t = performance.now() - t0;
+        ms += t + Math.max(0, t - over) * (SLOW - 1); inner--; return r; // counted, not spun: a spin cannot be that short
+      };
     }
     // what timing one call itself costs, to be taken off
     const probe = () => 0;
-    let calls = 0, over = 0;
+    let calls = 0;
     for (let i = 0; i < 2e5; i++) { const t0 = performance.now(), r = probe(i); over += performance.now() - t0 + r; }
     over /= 2e5;
     for (const k of ['update', 'carGap', 'at', 'ahead', 'room']) { const f = X[k]; X[k] = (...a) => { calls++; return f(...a); }; }
     const frames = 90 / DT;
-    for (let f = 0; f < frames; f++) { now += DT * 1000; game.time += DT; traffic.update(DT); people.update(DT); train.update(DT); }
-    const net = Math.max(0, ms - over * calls) / frames;
-    check(net < 0.05, `the crossings' own time, ${name}`, `${net.toFixed(3)} ms a frame (${(ms / frames).toFixed(3)} with the ${Math.round(calls / frames)} timer readings)`);
+    let ref = 0, sum = 0;
+    for (let f = 0; f < frames; f++) {
+      now += DT * 1000; game.time += DT; traffic.update(DT); people.update(DT); train.update(DT);
+      const t0 = performance.now();
+      sum += reference();
+      ref += performance.now() - t0;
+    }
+    const pace = sum > 0 ? ref / frames / REF_MS : NaN, net = Math.max(0, ms - over * calls) / frames;
+    check(net / pace < 0.05, `the crossings' own time, ${name}`, `${(net / pace).toFixed(3)} ms a frame at reference pace (${net.toFixed(3)} as run, pace ${pace.toFixed(2)}; ${(ms / frames).toFixed(3)} with the ${Math.round(calls / frames)} timer readings)`);
   }
 }
 

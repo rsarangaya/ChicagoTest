@@ -14,6 +14,7 @@ import { People } from '../src/people.js';
 import { Missions, MISSIONS } from '../src/missions.js';
 import { LINES, STATIONS } from '../src/cta.js';
 import { Train, FLOOR, DOOR_V, HALF_W, HALF_L, CARS_PER, buildLines, carPose, intoPlatform, trackGap } from '../src/train.js';
+import { reference, REF_MS } from './reference.mjs';
 
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -127,30 +128,6 @@ export function makeGame(world = downtown) {
 // Linux counts the time a thread stood waiting for a core; that is the machine's doing, not the frame's
 const queued = () => { try { return +fs.readFileSync('/proc/thread-self/schedstat', 'ascii').split(' ')[1] / 1e6; } catch { return 0; } };
 
-/*
- * A machine's speed moves with its load, so frame times are judged against a fixed piece of work of the same kind (walking
- * objects, grid lookups, a little maths) done right after every frame: a slower moment slows both alike.
- */
-const REF = Array.from({ length: 600 }, (_, i) => ({ x: (i * 37 % 251) / 2, z: (i * 91 % 241) / 2, hx: Math.cos(i), hz: Math.sin(i), v: i % 13, gap: 0 }));
-const HEAD = new Int32Array(1024), NEXT = new Int32Array(REF.length);
-function reference() {
-  HEAD.fill(-1);
-  for (let i = 0; i < REF.length; i++) { const o = REF[i], k = ((o.x / 12 | 0) * 73856093 ^ (o.z / 12 | 0) * 19349663) & 1023; NEXT[i] = HEAD[k]; HEAD[k] = i; }
-  let sum = 0;
-  for (let i = 0; i < REF.length; i++) {
-    const o = REF[i];
-    let gap = 1e3;
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
-      for (let j = HEAD[(((o.x / 12 | 0) + a) * 73856093 ^ ((o.z / 12 | 0) + b) * 19349663) & 1023]; j >= 0; j = NEXT[j]) {
-        const q = REF[j], dx = q.x - o.x, dz = q.z - o.z, along = dx * o.hx + dz * o.hz;
-        if (q !== o && along > 0 && along < gap && Math.abs(dz * o.hx - dx * o.hz) < 2) gap = Math.hypot(dx, dz);
-      }
-    }
-    o.gap = gap; sum += gap + Math.sqrt(o.v + 1);
-  }
-  return sum;
-}
-const REF_MS = +process.env.REF_MS || 0.4;   // what reference() takes where the limits below were set
 // ms a frame at that pace, about a fifth over what each takes, so that 40% slower fails; a seeded run does more queued work
 // in some frames than the plain one, by the luck of its schedule, and has its own
 const LIMIT_TRAFFIC = 0.6, LIMIT_SEEDED = 0.75, LIMIT_DRIVING = 0.54;
