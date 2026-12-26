@@ -390,6 +390,11 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
       const q = [P(-0.9, -0.22), P(0.9, -0.22), P(0.9, 0.28), P(-0.9, 0.28)];
       q.forEach((p, k) => col.wall(...p, ...q[(k + 1) % 4], 0, 0.6));
     }
+    // no sign on an airfield or in a terminal: cards and boxes are x, ., z, ...
+    const off = (a, n) => (a.some((v, i) => !(i % n) && treeless(v, a[i + 2])) ? a.filter((v, i) => !treeless(a[i - i % n], a[i - i % n + 2])) : a);
+    list.boxes = off(list.boxes, 8);
+    msg.road = off(msg.road, 7);
+    if (msg.shops) msg.shops.items = off(msg.shops.items, 8);
     const boxes = list.boxes;
     for (let o = 0; o < boxes.length; o += 8) if (boxes[o + 5] > 2 && boxes[o + 4] < 0.2) col.post(boxes[o], boxes[o + 2], 0.05, boxes[o + 1] + boxes[o + 5] / 2, boxes[o + 1] - boxes[o + 5] / 2);
   };

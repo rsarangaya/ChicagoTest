@@ -11,7 +11,7 @@
 import { edges, panel, roof, made } from './museums.js';
 import { FIELDS, TERMINALS } from './airports_data.js';
 
-const PAINT = [222, 222, 214], YELLOW = [224, 184, 40], FENCE = [120, 126, 130];
+const PAINT = [222, 222, 214], YELLOW = [224, 184, 40], FENCE = [178, 184, 188];
 const CONC = [192, 188, 180], GLASS = [70, 100, 124], MULL = [206, 210, 212], TRIM = [226, 228, 228], FLAT = [142, 140, 136], DECK = [176, 172, 164], DARK = [58, 60, 66], STEEL = [150, 156, 162], WHITE = [232, 234, 236];
 
 // ---- paint: a flat quad from a to b (x, z), `w` wide, a little above the asphalt
@@ -63,9 +63,11 @@ function runway(b, [ax, az, bx, bz, na, nb], all, y, fine) {
 
 function fence(b, list) {
   for (const [x0, z0, x1, z1] of list) {
-    b.wall([x0, z0], [x1, z1], 0, 2.3);
-    b.both([x0 - 0.09, 0, z0], [x0 + 0.09, 0, z0], [x0 + 0.09, 2.3, z0], [x0 - 0.09, 2.3, z0], FENCE);
-    for (const h of [0.9, 1.55, 2.15]) b.both([x0, h, z0], [x1, h, z1], [x1, h + 0.11, z1], [x0, h + 0.11, z0], FENCE);
+    b.wall([x0, z0], [x1, z1], 0, 2.6);
+    // a crossed post, so it shows from every side, and three rails
+    b.both([x0 - 0.16, 0, z0], [x0 + 0.16, 0, z0], [x0 + 0.16, 2.6, z0], [x0 - 0.16, 2.6, z0], FENCE);
+    b.both([x0, 0, z0 - 0.16], [x0, 0, z0 + 0.16], [x0, 2.6, z0 + 0.16], [x0, 2.6, z0 - 0.16], FENCE);
+    for (const h of [0.7, 1.55, 2.4]) b.both([x0, h, z0], [x1, h, z1], [x1, h + 0.2, z1], [x0, h + 0.2, z0], FENCE);
   }
 }
 
