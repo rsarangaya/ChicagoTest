@@ -60,7 +60,7 @@ export class Sites {
     e.made = made;
     e.state = 'ready';
     e.far = this._mesh(made.far, made.origin, false);
-    e.near = this._mesh(made.near, made.origin, true);
+    e.near = this._mesh(made.near, made.origin, !e.site.flat);
     // the animals: one mesh a kind, drawn many times; shown with the near mesh only
     e.herds = (made.herds ?? []).map(({ data, at }) => {
       const n = at.length / 5, mesh = new THREE.InstancedMesh(geometry(data), this.materials.city, n), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
@@ -83,7 +83,7 @@ export class Sites {
       text.visible = false;
       this.game.scene.add(text);
     }
-    e.casters = [this.farShadow.addCaster(e.near.geometry, e.near.matrix)];
+    e.casters = e.site.flat ? [] : [this.farShadow.addCaster(e.near.geometry, e.near.matrix)];
   }
 
   // the worker lives for one build
@@ -140,17 +140,17 @@ export class Sites {
     for (const e of this.list) {
       const d = Math.hypot(focus.x - e.site.x, focus.z - e.site.z);
       if (e.state === 'none') {
-        if (d <= LOAD && typeof Worker !== 'undefined') this._start(e);
+        if (d <= (e.site.load ?? LOAD) && typeof Worker !== 'undefined') this._start(e);
       } else if (e.state === 'ready') {
-        if (d > DROP) { this._drop(e); continue; }
-        const solid = d < SOLID + (e.solid ? HYSTERESIS : 0);
+        if (d > (e.site.drop ?? DROP)) { this._drop(e); continue; }
+        const solid = d < (e.site.solid ?? SOLID) + (e.solid ? HYSTERESIS : 0);
         if (solid !== e.solid) {
           if (solid) this.game.col.addTile(e.made.col); else this.game.col.removeTile(e.made.col);
           e.solid = solid;
         }
         const s = e.made.near.sphere;
         const see = Math.hypot(eye.x - e.made.origin[0] - s[0], eye.y - s[1], eye.z - e.made.origin[1] - s[2]);
-        const near = see < NEAR + (e.near.visible ? HYSTERESIS : 0);
+        const near = see < (e.site.near ?? NEAR) + (e.near.visible ? HYSTERESIS : 0);
         e.near.visible = near;
         e.far.visible = !near;
         if (e.text) e.text.visible = near;

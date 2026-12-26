@@ -70,6 +70,11 @@ export const SITES = [
   // humboldt.js: the poles of the steel flags over Division Street
   { name: 'Paseo Boricua East', x: -5145, z: -1556, clear: [rect(-5147, -1568, -5143, -1564.5), rect(-5147, -1548.5, -5143, -1545)] },
   { name: 'Paseo Boricua West', x: -5962, z: -1547, clear: [rect(-5964, -1557.5, -5960, -1554), rect(-5964, -1538, -5960, -1534.5)] },
+  // airports.js. load, drop, near and solid: these are far bigger than the others (sitesview.js); flat: paint casts
+  // no shadow. A terminal's clear squares sit on the middles of the map's buildings it draws itself.
+  { name: 'Midway Airfield', x: -10450, z: 11500, load: 3600, drop: 4400, near: 2400, solid: 1800, flat: true, clear: [],
+    bare: [-11262, 10712, -9440, 10700, -9440, 11750, -9668, 12262, -11215, 12298, -11290, 10740] },
+  { name: 'Midway Terminal', x: -9640, z: 11240, near: 900, clear: [rect(-9838.9, 11297.1, -9836.9, 11299.1), rect(-9605.6, 11088.4, -9603.6, 11090.4), rect(-9632.2, 11193.4, -9630.2, 11195.4), rect(-9620.7, 11482.4, -9618.7, 11484.4), rect(-9622.7, 11536.3, -9620.7, 11538.3), rect(-9495.5, 11206.8, -9493.5, 11208.8), rect(-9522.2, 11179.9, -9520.2, 11181.9), rect(-9490.7, 11210.7, -9488.7, 11212.7), rect(-9527.8, 11170.7, -9525.8, 11172.7), rect(-9540.8, 11150.2, -9538.8, 11152.2), rect(-9551.6, 11169.7, -9549.6, 11171.7), rect(-9586.6, 11185.8, -9584.6, 11187.8), rect(-9493.7, 11318.7, -9491.7, 11320.7), rect(-9611.0, 11638.9, -9609.0, 11640.9), rect(-9462.7, 11091.9, -9460.7, 11093.9), rect(-9448.8, 11176.7, -9446.8, 11178.7), rect(-9428.1, 11252.4, -9426.1, 11254.4)] },
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
@@ -117,6 +122,9 @@ export const unsigned = (x, z) => cleared(x, z) || HAND.some(([hx, hz, a, b]) =>
 
 /** Is (x, z) on a landmark's wider grounds (a campus, a historic district), where nothing has a shop front? */
 export const onGrounds = (x, z) => SITES.some((s) => s.grounds && inside(s.grounds, x, z));
+
+/** Is (x, z) on an airfield, where no tree or street furniture stands? Buildings there stay. */
+export const treeless = (x, z) => SITES.some((s) => s.bare && inside(s.bare, x, z));
 
 /** Is (x, z) on ground a site has taken over? */
 export const cleared = (x, z) => SITES.some((s) => (Array.isArray(s.clear[0]) ? s.clear.some((p) => inside(p, x, z)) : inside(s.clear, x, z)));

@@ -6,7 +6,7 @@ import {
 } from './city.worker.js';
 import { deckLamps, deckModel } from './decks.js';
 import { decodeShops, editBuildings } from './shopsite.js';
-import { cleared, clearedRing, onGrounds } from './sites.js';
+import { cleared, clearedRing, onGrounds, treeless } from './sites.js';
 
 export const REGION = 2048, TILE = 512;
 const MARGIN = 128; // m of neighbouring roads a tile needs to lay out its intersections
@@ -293,6 +293,9 @@ function inPark(poly, ring) {
   return odd;
 }
 
+// ground a landmark took, or an airfield: no tree, bench, can or lamp of the map's own
+const felled = (x, z) => cleared(x, z) || treeless(x, z);
+
 /** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz).
  * spots: flat x, z of station stairs and subway entrances (they get a trash can).
  * bare: without road signs, cans and benches, for the tiles the first frame waits for; asked for again later.
@@ -315,7 +318,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   // tools/parks.py) or on a landmark's grounds (sites.js) has no shop windows
   const parks = (t.zones ?? []).filter(([kind]) => kind >= 3).map(([, p]) => p);
   t.buildings = t.buildings.map((b) => (parks.some((p) => inPark(p, b.ring)) || onGrounds(...middle(b.ring)) ? { ...b, ward: true } : b));
-  if (t.trees.some((v, i) => !(i & 1) && cleared(v, t.trees[i + 1]))) t.trees = t.trees.filter((v, i) => !cleared(t.trees[i & ~1], t.trees[i | 1]));
+  if (t.trees.some((v, i) => !(i & 1) && felled(v, t.trees[i + 1]))) t.trees = t.trees.filter((v, i) => !felled(t.trees[i & ~1], t.trees[i | 1]));
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const roads = prepareRoads(city, t); // only for full detail: a distant tile draws no markings, signals or signs
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
@@ -361,7 +364,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
     const props = placeProps(t, city, roads, at, bare ? null : spots);
     // nothing of the street's on a landmark's ground
-    const outside = (list, stride) => (list.some((v, i) => !(i % stride) && cleared(v, list[i + 1])) ? list.filter((v, i) => !cleared(list[i - i % stride], list[i - i % stride + 1])) : list);
+    const outside = (list, stride) => (list.some((v, i) => !(i % stride) && felled(v, list[i + 1])) ? list.filter((v, i) => !felled(list[i - i % stride], list[i - i % stride + 1])) : list);
     // and no tree where a driver looks for an expressway sign
     const lines = sightsNear(places, t.x0, t.z0);
     let trees = outside(props.trees, 4);
