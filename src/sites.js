@@ -12,6 +12,11 @@ export const SITES = [
     clear: [-2486, -6476, -2350, -6476, -2350, -6669, -2546, -6669, -2550, -6600, -2546, -6530, -2532, -6502, -2512, -6484],
   },
   {
+    // Soldier Field (soldierfield.js): in place of the map's footprints
+    name: 'Soldier Field', x: 769, z: 2960,
+    clear: [655, 2755, 882, 2755, 882, 3132, 655, 3132],
+  },
+  {
     // the streets round it: built on and before the map's own houses, so nothing of the map is cleared
     name: 'Wrigleyville', x: -2450, z: -6550,
     clear: [],
