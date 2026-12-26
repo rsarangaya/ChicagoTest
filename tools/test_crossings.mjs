@@ -188,6 +188,29 @@ check(total.stuck === 0, 'nobody left standing on the tracks', `${total.stuck} c
 check(total.shut < 90, 'a crossing opens again', `longest closing ${total.shut.toFixed(0)} s`);
 check(total.worstHeld < 60, 'no train held for long', `${total.worstHeld.toFixed(0)} s`);
 
+// the pavement along the rails (W 21st Pl, beside the Pink Line): nobody is put there, walks there or meets a train
+{
+  const { onRails } = await import('../src/rails.js');
+  await world.move(-10490, 4120, 420, 1100);
+  const game = makeGame(world, -10490, 4150);
+  const traffic = game.traffic = new Traffic(game), people = game.people = new People(game);
+  train = game.train = new Train(game);
+  let on = 0, hit = 0, seen = 0;
+  for (let f = 0; f < 4 * 60 / DT; f++) {
+    now += DT * 1000; game.time += DT;
+    traffic.update(DT); people.update(DT); train.update(DT);
+    const cars = [];
+    for (const t of train.trains) if (t.active && t.slot >= 0) for (const c of t.cars) if (c.on && Math.abs(c.x + 10490) < 200 && Math.abs(c.z - 4120) < 100) cars.push(c);
+    for (const p of people.list) {
+      if (p.state !== 'walk' && p.state !== 'phone' && p.state !== 'chat' && p.state !== 'sit' && p.state !== 'cross') continue;
+      if (Math.abs(p.x + 10490) < 130 && Math.abs(p.z - 4120) < 40) seen++;
+      if (p.z > 4100 && p.z < 4140 && onRails(p.x, p.z)) on++;
+      if (cars.length && inTrain(cars, p.x, p.y, p.z, 0, 1, 0.3, 0.3)) hit++;
+    }
+  }
+  check(on === 0 && hit === 0 && seen > 0, 'nobody walks along the rails', `${on} samples on them, ${hit} inside a train, of ${seen} samples of people about`);
+}
+
 // what the crossings themselves add to a frame: every entry from outside timed, beside one and far from all
 {
   for (const [name, x, z] of [['beside one', found[0].x, found[0].z], ['away from all', 0, 0]]) {

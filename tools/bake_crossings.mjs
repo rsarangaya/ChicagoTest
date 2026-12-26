@@ -11,6 +11,7 @@ import { Train } from '../src/train.js';
 const CLEAR = 3.3;          // from the middle of a track to where the road is free of its trains
 const LOW = 0.35;           // rails up to this height lie in the street
 const JOIN = 16;            // mapped points this close belong to one crossing
+const HIGH = 1.8;           // and up to this height a train on them still meets a person walking
 
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url) => {
@@ -143,6 +144,33 @@ for (const s of sites) {
   }
 }
 
+// the rails in the street's level, as polylines (kept within 0.1 m), for whoever must keep clear of them (src/rails.js)
+function thin(p) {
+  const keep = [0, p.length - 1];
+  const split = (a, b) => {
+    let worst = 0.1, k = -1;
+    for (let i = a + 1; i < b; i++) {
+      const d = segDist(p[i][0], p[i][1], [p[a][0], p[a][1], p[b][0], p[b][1]], 0);
+      if (d > worst) { worst = d; k = i; }
+    }
+    if (k >= 0) { keep.push(k); split(a, k); split(k, b); }
+  };
+  split(0, p.length - 1);
+  return keep.sort((a, b) => a - b).map((i) => p[i]);
+}
+const rails = [], laid = new Set(); // 1 m cells already covered: lines share their tracks
+for (const L of lines) {
+  let run = [];
+  const end = () => { if (run.length > 1) rails.push(thin(run).map(([x, z]) => `${Math.round(x * 10) / 10},${Math.round(z * 10) / 10}`).join(',')); run = []; };
+  const mine = [];
+  for (let i = 0; i < L.m; i++) {
+    const x = L.x[i], z = L.z[i], key = `${Math.round(x)},${Math.round(z)}`;
+    if (L.y[i] <= HIGH && L.y[i] > -0.5 && !laid.has(key)) { run.push([x, z]); mine.push(key); } else end();
+  }
+  end();
+  for (const k of mine) laid.add(k);
+}
+
 const n = (v) => Math.round(v * 1000) / 1000;
 const rows = sites.map((s) => JSON.stringify({
   x: n(s.x), z: n(s.z), tx: n(s.tx), tz: n(s.tz), a0: n(s.a0), a1: n(s.a1), c0: n(s.c0), c1: n(s.c1),
@@ -155,10 +183,14 @@ const out = new URL('../src/xings.js', import.meta.url), text = `// Written by t
 export default [
   ${rows.join(',\n  ')},
 ];
+// every run of track a train on which meets a person on the pavement: x, z, x, z, ...
+export const RAILS = [
+  [${rails.join('],\n  [')}],
+];
 `;
 if (process.argv.includes('--check')) process.exit(fs.readFileSync(out, 'utf8') === text ? 0 : 1);
 fs.writeFileSync(out, text);
-console.log(`${sites.length} crossings, ${sites.reduce((a, s) => a + s.roads.length, 0)} roads`);
+console.log(`${rails.length} runs of track at street level, ${sites.length} crossings, ${sites.reduce((a, s) => a + s.roads.length, 0)} roads`);
 
 function segDist(x, z, p, k) {
   const dx = p[k + 2] - p[k], dz = p[k + 3] - p[k + 1], t = Math.max(0, Math.min(1, ((x - p[k]) * dx + (z - p[k + 1]) * dz) / (dx * dx + dz * dz || 1)));

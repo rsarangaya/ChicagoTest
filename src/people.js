@@ -11,6 +11,7 @@ import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
 import { addCulled, SHADOW_LAYER } from './cull.js';
 import { putMatrix, addInteract, ready, clock, level, APART } from './traffic.js';
+import { onRails, railsBetween, railsNear } from './rails.js';
 import { Npc } from './npc.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
@@ -246,6 +247,7 @@ export class People {
     this.cells = new Map();        // 64 m cell -> edges whose middle is here (spawning)
     this.along = new Map();        // every cell an edge passes through, for finding the pavement nearby
     this.kept = new Map();         // edge -> what to take back out of those when its region goes
+    this.shut = new WeakMap();     // edge -> the stretches of each side's pavement that lie on the rails (rails.js)
     this.walks = new Map();        // 64 m cell -> crosswalks with a kerb in it
     this.poles = new Map();        // 8 m cell -> [x, z, radius, ...] of trees, lamps and signal poles
     this.tilePoles = new Map();
@@ -299,6 +301,7 @@ export class People {
       this._removeEdge(i);
       this.E[i] = e;
       if (e.cls === 0 || e.cls === 1 || e.len < 8) continue; // no pavements on motorways
+      this._shutStretches(e);
       for (const n of [e.a, e.b]) { let list = this.at.get(n); if (!list) this.at.set(n, list = []); list.push(i); }
       const cells = new Set();
       for (let k = 0; k + 3 < e.pts.length; k += 2) {
@@ -313,6 +316,28 @@ export class People {
       cell.list.push(i); cell.supply += supply;
       this.kept.set(i, { a: e.a, b: e.b, cells, home, supply });
     }
+  }
+
+  /** Decided once, as the edge is taken in: where along each side nobody walks, as [from, to, from, to ...]. */
+  _shutStretches(e) {
+    const p = e.pts, pad = e.w / 2 + 4;
+    let x0 = p[0], x1 = p[0], z0 = p[1], z1 = p[1];
+    for (let k = 2; k < p.length; k += 2) { x0 = Math.min(x0, p[k]); x1 = Math.max(x1, p[k]); z0 = Math.min(z0, p[k + 1]); z1 = Math.max(z1, p[k + 1]); }
+    if (!railsNear(x0 - pad, z0 - pad, x1 + pad, z1 + pad)) return;
+    const q = {}, sides = [[], []];
+    for (let k = 0; k < 2; k++) for (let s = 0; s <= e.len; s += 0.5) {
+      this._walkPoint(e, s, k ? 1 : -1, q);
+      if (q.high || !onRails(q.x, q.z)) continue;
+      const v = sides[k];
+      if (v.length && s - 0.5 <= v[v.length - 1]) v[v.length - 1] = s + 0.5; else v.push(s - 0.5, s + 0.5);
+    }
+    if (sides[0].length || sides[1].length) this.shut.set(e, sides);
+  }
+
+  _isShut(e, side, s) {
+    const v = this.shut.get(e)?.[side > 0 ? 1 : 0];
+    if (v) for (let i = 0; i < v.length; i += 2) if (s >= v[i] && s <= v[i + 1]) return true;
+    return false;
   }
 
   _removeEdge(i) {
@@ -527,6 +552,7 @@ export class People {
       for (const w of list) for (let end = 0; end < 2; end++) {
         const q = end ? w.b : w.a;
         if (Math.hypot(q[0] - p.x, q[1] - p.z) > r || this._roadOn(p.x, p.z, q[0], q[1]) > 1 || this._walkNode(w) < 0) continue;
+        if (railsBetween(p.x, p.z, q[0], q[1]) || railsBetween(w.a[0], w.a[1], w.b[0], w.b[1])) continue;
         p.state = 'cross'; p.xw = w; p.end = end; p.leg = 0; p.t = 0; p.e = -1; p.crossing = true;
         return true;
       }
@@ -558,7 +584,7 @@ export class People {
   /** A level crossing: nobody steps onto a closed one; whoever is on it keeps going, faster when it is closed. */
   _tracks(tracks, p, x0, z0, s0, e0, dt) {
     if (!tracks.at(p.x, p.z, 0.6)) return;
-    if (p.state === 'phone' || p.state === 'chat' || p.state === 'sit') { p.state = 'walk'; p.pose = 0; p.cool = 8; return; } // no lingering there
+    if (p.state === 'phone' || p.state === 'chat' || p.state === 'sit') { p.state = 'walk'; p.pose = 0; p.cool = 8; } // no lingering there (nor stopping as they step on: still held back below)
     const site = tracks.at(p.x, p.z, 0.6, true);
     if (site && p.state === 'cross' && p.leg === 1) p.leg = 2; // no waiting for a green on the tracks
     if (!site || this._halt(tracks, site, p, x0, z0, s0, e0) || (p.state !== 'walk' && p.state !== 'cross')) return;
@@ -569,7 +595,15 @@ export class People {
 
   // not onto a closed crossing, nor from a clear spot on it into a train's way: puts them back where they stood
   _halt(tracks, site, p, x0, z0, s0, e0) {
-    if (tracks.inside(site, x0, z0, 0.6) && !(tracks.onRail(site, p.x, p.z) && !tracks.onRail(site, x0, z0))) return false;
+    // a crossing worked as one with others (two tracks a little apart) is judged as one
+    const g = site.group;
+    let was = false, now = false, rail = false;
+    for (let i = 0; i < g.length; i++) {
+      was ||= tracks.inside(g[i], x0, z0, 0.6);
+      now ||= tracks.onRail(g[i], p.x, p.z);
+      rail ||= tracks.onRail(g[i], x0, z0);
+    }
+    if (was && !(now && !rail)) return false;
     p.x = x0; p.z = z0; p.amp = 0;
     if (p.e === e0) p.s = s0;
     return true;
@@ -686,7 +720,7 @@ export class People {
       if (!up) return;
     }
     if (!ready(this.game, q.x, q.z) || !this._fair(e, side)) return;
-    if (this.game.train?.crossings?.at(q.x, q.z, 1)) return;
+    if (this.game.train?.crossings?.at(q.x, q.z, 1) || this._isShut(e, side, s)) return;
     const y = this._ground(this._walkPoint(e, s, side, q));
     if (y === null || this._crowded(q.x, q.z, 3.5)) return;
     const p = this._free();
@@ -704,7 +738,7 @@ export class People {
       this.benches.instanceMatrix.needsUpdate = true;
     } else if (r < 0.17) {
       const o = this._free();
-      if (!o || !this._paved(p.x + q.dx * 0.95, p.z + q.dz * 0.95)) return;
+      if (!o || !this._paved(p.x + q.dx * 0.95, p.z + q.dz * 0.95) || onRails(p.x + q.dx * 0.95, p.z + q.dz * 0.95)) return;
       this._reset(o, 'chat');
       o.e = ei; o.side = side; o.s = s; o.dir = p.dir; o.speed = p.speed;
       o.x = p.x + q.dx * 0.95; o.z = p.z + q.dz * 0.95; o.y = y;
@@ -774,7 +808,7 @@ export class People {
           }
           const q = this._walkPoint(e, s, k, at);
           let d = (q.x - x) ** 2 + (q.z - z) ** 2;
-          if (d >= bd || !this._paved(q.x, q.z) || !this._fair(e, k)) continue;
+          if (d >= bd || !this._paved(q.x, q.z) || !this._fair(e, k) || this._isShut(e, k, s) || railsBetween(x, z, q.x, q.z)) continue;
           // a point reached without stepping into the road counts as much nearer
           if (this._roadOn(x, z, q.x, q.z) > 1) d += 3600;
           d += this.rand() * 25; // so that people coming off one kerb do not all head for one spot
@@ -802,7 +836,7 @@ export class People {
       for (let side = -1; side <= 1; side += 2) {
         if (!this._fair(n, side)) continue;
         const q = this._walkPoint(n, s, side, this._q), qx = q.x, qz = q.z;
-        if (this._ground(q) === null) continue;
+        if (this._ground(q) === null || this._isShut(n, side, s) || railsBetween(p.x, p.z, qx, qz)) continue;
         const d = Math.hypot(qx - p.x, qz - p.z), road = this._roadOn(p.x, p.z, qx, qz);
         if (d > 45 || (signed && road > 1)) continue;
         if (road > 1) {
@@ -837,7 +871,7 @@ export class People {
   _walk(p, dt) {
     const g = this.game.city.graph, e = g.edges[p.e];
     let q = this._walkPoint(e, p.s, p.side, this._q);
-    const off = Math.hypot(q.x - p.x, q.z - p.z);
+    const off = Math.hypot(q.x - p.x, q.z - p.z), was = p.s;
     if (off < 0.5) {
       p.crossing = false;
       p.s += p.dir * p.speed * dt;
@@ -848,6 +882,8 @@ export class People {
     // where the pavement line crosses a road mouth with no junction, hurry over it
     if (((this.frame + p.i) & 7) === 0) p.hurry = !this._paved(p.x, p.z);
     if (p.hurry) { p.s += p.dir * p.speed * (off < 0.5 ? 1.2 * dt : 0); q = this._walkPoint(e, p.s, p.side, this._q); }
+    // at a stretch on the rails they turn round
+    if (this._isShut(e, p.side, p.s) && !this._isShut(e, p.side, was)) { p.s = was; p.dir = -p.dir; q = this._walkPoint(e, p.s, p.side, this._q); }
     this._walkTo(p, q.x, q.z, p.hurry ? p.speed * 2.4 : off > 0.5 ? p.speed * 1.15 : p.speed * 1.02, dt);
     p.cool -= dt;
     // passing a crosswalk: sometimes use it
