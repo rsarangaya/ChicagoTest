@@ -5,6 +5,7 @@ import { ground, grown, parkTrees } from './parks.js';
 import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
 import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey, heightAt } from './regions.js';
 import { meshDecks, deckModel } from './decks.js';
+import { lanesPerWay } from './lanes.js';
 import { meshDips } from './dips.js';
 import { meshTracks, setTracks } from './tracks.js';
 import { DECK_Y, DECK_HOLES, outside } from './stationmore.js';
@@ -1830,10 +1831,11 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
     if (!e.oneway) {
       paint(mid - 0.14, 0.06, YELLOW);
       paint(mid + 0.14, 0.06, YELLOW);
-      const lanes = Math.floor(W / 2 / 3.1);
+      // the lanes the traffic drives in (lanes.js); expressways and the Outer Drive have more than it uses
+      const lanes = e.cls <= 1 ? Math.floor(W / 2 / 3.1) : Math.min(lanesPerWay(e), Math.max(1, Math.floor(W / 5)));
       if (dash) for (let k = 1; k < lanes; k++) for (const side of [-1, 1]) paint(mid + side * k * W / 2 / lanes, 0.06, WHITE);
     } else {
-      const lanes = Math.max(1, Math.round(W / 3.4));
+      const lanes = e.cls <= 1 ? Math.max(1, Math.round(W / 3.4)) : Math.min(lanesPerWay(e), Math.max(1, Math.floor(W / 2.5)));
       if (dash) for (let k = 1; k < lanes; k++) paint(lo + k * W / lanes, 0.06, WHITE);
       // yellow only on the left edge, and never where lanes going the same way lie beyond it
       const beyond = lo - 0.9, left = inside(mx + rx * beyond, mz + rz * beyond, sameWay, 0);
@@ -2175,15 +2177,18 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
         const stop = stops.at(a.i * 2 + (a.end ? 0 : 1));
         // the one-way street this driver is about to meet
         const way = ways.find((w) => Math.abs(w.ux * a.dir[0] + w.uz * a.dir[1]) < 0.7);
-        if (!stop && !way) continue;
-        const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), false);
-        if (!p) continue;
-        post(p.x, p.z, way ? 3.15 : 2.6, p.base);
-        if (stop) card(p.x, p.z, p.tx, p.tz, p.base + 2.4, 0.75, 0.75, ROAD.stop);
-        if (stop === ALL_WAY) card(p.x, p.z, p.tx, p.tz, p.base + 1.9, 0.5, 0.2, ROAD.allWay);
-        if (way) card(p.x, p.z, p.tx, p.tz, p.base + 3.0, 0.9, 0.3, way.ux * -p.tz + way.uz * p.tx > 0 ? ROAD.oneRight : ROAD.oneLeft);
-      } else if (a.e.cls > 0 && a.e.len >= 15 && !divided(a.i)) {
-        // a one-way street leaving: nobody may drive into its mouth
+        if (stop || way) {
+          const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), false);
+          if (p) {
+            post(p.x, p.z, way ? 3.15 : 2.6, p.base);
+            if (stop) card(p.x, p.z, p.tx, p.tz, p.base + 2.4, 0.75, 0.75, ROAD.stop);
+            if (stop === ALL_WAY) card(p.x, p.z, p.tx, p.tz, p.base + 1.9, 0.5, 0.2, ROAD.allWay);
+            if (way) card(p.x, p.z, p.tx, p.tz, p.base + 3.0, 0.9, 0.3, way.ux * -p.tz + way.uz * p.tx > 0 ? ROAD.oneRight : ROAD.oneLeft);
+          }
+        }
+      }
+      // a one-way street arriving here: nobody may drive into it from this end
+      if (a.e.oneway && a.end === 1 && a.e.cls > 0 && a.e.len >= 15 && !divided(a.i)) {
         const p = beside(a.e, a.end, setback(n, a.i, a.dir[0], a.dir[1]), true);
         if (!p) continue;
         post(p.x, p.z, 2.4, p.base);

@@ -7,6 +7,7 @@ import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, Vector3, Col
 import * as body from './body.js';
 import { Buses, instanced } from './bus.js';
 import { culled } from './cull.js';
+import { parking, lanesPerWay } from './lanes.js';
 
 export const CARS = 140;
 // body.js convention: forward is -Z at yaw 0, so forward = (-sin yaw, -cos yaw).
@@ -111,7 +112,6 @@ export const nodeKey = (x, z) => (Math.round(x * 10) + 4e6) * 1e7 + Math.round(z
 /** True where the ground is loaded (or there is nothing to load). */
 export const ready = (game, x, z) => game.city.ready?.(x, z) ?? true;
 /** Residential streets have cars parked along both kerbs. */
-const parking = e => (e.cls === 5 || e.cls === 6) && e.w >= 8;
 
 function makeCar() {
   return {
@@ -406,7 +406,7 @@ export class Traffic {
 
   startNode(d) { const e = this.graph.edges[d >> 1]; return d & 1 ? e.b : e.a; }
   endNode(d) { const e = this.graph.edges[d >> 1]; return d & 1 ? e.a : e.b; }
-  lanes(d) { const e = this.graph.edges[d >> 1]; return parking(e) ? 1 : e.oneway ? (e.w >= 9 ? 2 : 1) : (e.w >= 13 ? 2 : 1); }
+  lanes(d) { return lanesPerWay(this.graph.edges[d >> 1]); }
   laneOffset(d, lane) {
     const e = this.graph.edges[d >> 1], n = this.lanes(d);
     if (e.oneway) return n === 1 ? 0 : (lane ? 1 : -1) * e.w * 0.25;
