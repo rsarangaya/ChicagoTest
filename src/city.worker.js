@@ -645,7 +645,7 @@ function face(m, a, b, c, inside, r, g, bl, st, col) {
   col.tri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
 }
 
-function walls(m, col, b, style) {
+function walls(m, col, b, style, front = null) {
   const { lo, hi, ring } = b, n = ring.length / 2;
   const floors = Math.max(1, Math.round((hi - lo) / FLOOR[b.style]));
   for (let i = 0; i < n; i++) {
@@ -654,7 +654,8 @@ function walls(m, col, b, style) {
     const len = Math.hypot(bx - ax, bz - az);
     if (len < 0.05) continue;
     const bays = len < 1.8 ? 0 : Math.max(1, Math.round(len / BAY[b.style]));
-    m.wall(ax, az, bx, bz, lo, hi, 0, bays, 0, floors, b.r, b.g, b.b, style);
+    const c = front?.(ax, az, bx, bz);
+    m.wall(ax, az, bx, bz, lo, hi, 0, bays, 0, floors, c ? c[0] : b.r, c ? c[1] : b.g, c ? c[2] : b.b, style);
     if (hi - lo > 0.3) col.wall(ax, az, bx, bz, lo, hi);
   }
 }
@@ -807,6 +808,19 @@ function cornice(m, b, nx, nz, around) {
   return drawn;
 }
 
+// Greystones: in the neighbourhoods of the 1890s to 1910s a flat house on a city lot may wear a limestone front with
+// a canted bay, its sides staying brick. Where: [x0, z0, x1, z1]; so far the blocks round Wrigley Field.
+const GREYSTONE_AREAS = [[-2900, -7200, -1900, -6000]];
+const LIMESTONE = [[190, 184, 170], [178, 174, 164], [199, 190, 170]];
+/** null, or the limestone of this house: chosen by lot width, height and the place it stands. */
+export function greystone(b, f) {
+  const h = b.hi - b.lo;
+  if (Math.abs(b.apex) > 0.05 || b.lo > 0.5 || h < 6.5 || h > 12.5 || f.hw < 2.75 || f.hw > 4.75 || f.hl < f.hw * 1.3) return null;
+  if (!GREYSTONE_AREAS.some(([x0, z0, x1, z1]) => f.cx > x0 && f.cx < x1 && f.cz > z0 && f.cz < z1)) return null;
+  const pick = rand(seedOf(b) ^ 0x6a09e667)();
+  return pick < 0.55 ? LIMESTONE[((pick / 0.55) * LIMESTONE.length) | 0] : null;
+}
+
 function house(m, col, b, rnd, simple, city, poles, t) {
   // a few outlines run the other way round, which would turn their walls inwards
   if (ringArea(b.ring) < 0) {
@@ -819,7 +833,22 @@ function house(m, col, b, rnd, simple, city, poles, t) {
   const pitch = Math.abs(b.apex) > 0.05, hip = b.apex < 0, rise = Math.abs(b.apex);
   const garage = f.area < 70 && h <= 4.05; // no flag in the data: small and low
   if (garage && simple) return;
-  walls(m, col, b, garage ? S.plain : S.house);
+  // the side of the house that faces its street (asked early for a greystone's front)
+  const stone = !simple && !garage && greystone(b, f);
+  let facing = null;
+  const frontage = () => {
+    if (facing) return facing;
+    const [sx, sz] = streetSide(city, f.cx, f.cz);
+    // the side of the box that faces the street
+    const along = sx * f.ux + sz * f.uz, across = -sx * f.uz + sz * f.ux, end = Math.abs(along) >= Math.abs(across);
+    return (facing = { end, nx: end ? f.ux * Math.sign(along) : -f.uz * Math.sign(across), nz: end ? f.uz * Math.sign(along) : f.ux * Math.sign(across) });
+  };
+  const limestone = stone && frontage().end ? stone : null; // only a house with its narrow end to the street
+  walls(m, col, b, garage ? S.plain : S.house, limestone && ((ax, az, bx, bz) => {
+    const { nx, nz } = facing, l = Math.hypot(bx - ax, bz - az);
+    const out = (bz - az) / l * nx - (bx - ax) / l * nz, ahead = ((ax + bx) / 2 - f.cx) * nx + ((az + bz) / 2 - f.cz) * nz;
+    return out > 0.7 && ahead > f.hl - 1.5 ? limestone : null;
+  }));
   const shingle = SHINGLES[(rnd() * SHINGLES.length) | 0];
   const steep = 1.4 * f.hw * (hip ? 0.8 : 1); // no slope over 55 degrees
   if (pitch && boxy(b.ring, f)) pitched(m, col, b, f, hip ? 0.8 : 0, Math.min(rise, steep), shingle);
@@ -836,11 +865,7 @@ function house(m, col, b, rnd, simple, city, poles, t) {
     }
     return true;
   };
-  const [sx, sz] = streetSide(city, f.cx, f.cz);
-  // the side of the box that faces the street
-  const along = sx * f.ux + sz * f.uz, across = -sx * f.uz + sz * f.ux;
-  const end = Math.abs(along) >= Math.abs(across);
-  const nx = end ? f.ux * Math.sign(along) : -f.uz * Math.sign(across), nz = end ? f.uz * Math.sign(along) : f.ux * Math.sign(across);
+  const { end, nx, nz } = frontage();
   const width = end ? f.hw : f.hl, px = -nz, pz = nx;
   // the footprint is not its box: doors and porches go on a stretch of wall that is really there and straight
   const facade = (dir, side, half) => {
@@ -866,12 +891,13 @@ function house(m, col, b, rnd, simple, city, poles, t) {
   if (!pitch && cornice(m, b, nx, nz, around) && AUDIT.tally) AUDIT.tally.coping++;
   // stoop: steps up to the front door, off centre
   let side = (rnd() < 0.5 ? -1 : 1) * Math.max(0, width - 1.3) * 0.7;
+  if (limestone) side = (side < 0 ? -1 : 1) * (width - 0.95); // the door to one side, the bay beside it
   let depth = facade(1, side, 0.8);
   if (depth === null) depth = facade(1, side = 0, 0.8);
   const door = depth !== null, back = facade(-1, 0, Math.min(2, width - 0.2));
   if (!door) depth = end ? f.hl : f.hw;
   const at = (out, along_) => [f.cx + nx * (depth + out) + px * along_, f.cz + nz * (depth + out) + pz * along_];
-  const stoop = [168, 160, 148];
+  const stoop = limestone ?? [168, 160, 148];
   const [wx, wz] = at(0, side);
   const open = door && room(wx, wz, nx, nz, 1.35, 0.8, 0.5);
   for (let k = 0; k < (open ? 3 : 0); k++) {
@@ -908,6 +934,28 @@ function house(m, col, b, rnd, simple, city, poles, t) {
       }
       const wx0 = x + ox * 0.04, wz0 = z + oz * 0.04;
       doorway(wx0 - ux * half, wz0 - uz * half, wx0 + ux * half, wz0 + uz * half, steps);
+    }
+  }
+  if (limestone && door && side) {
+    const c = -Math.sign(side) * (width - 1.45), flat = facade(1, c, 1.3);
+    const [ex, ez] = at(0, c);
+    if (flat !== null && Math.abs(flat - depth) < 0.12 && room(ex, ez, nx, nz, 1.0, 1.35, 0.5)) {
+      // wall foot to eave and a pale lid: eight triangles
+      const floors = Math.max(1, Math.round(h / FLOOR[b.style])), [r, g, bl] = limestone;
+      const pts = [[-1.3, 0], [-0.75, 0.7], [0.75, 0.7], [1.3, 0]].map(([v, o]) => at(o, c + v));
+      for (let i = 0; i < 3; i++) {
+        // wound as the house's own walls are: the face looks out
+        let [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+        if ((bz - az) * nx - (bx - ax) * nz < 0) [ax, az, bx, bz] = [bx, bz, ax, az];
+        m.wall(ax, az, bx, bz, b.lo, b.hi, 0, 1, 0, floors, r, g, bl, S.house);
+        col.wall(ax, az, bx, bz, b.lo, b.hi);
+      }
+      const [p, q, u, v] = pts.map(([x, z]) => [x, b.hi, z]);
+      m.tri(p, q, u, 196, 188, 172, S.plain);
+      m.tri(p, u, v, 196, 188, 172, S.plain);
+      const [cx, cz] = at(0.35, c);
+      AUDIT.list?.push({ type: 'bay', own: b, x: cx, z: cz, hx: 1.3, hz: 0.35, ux: px, uz: pz, y0: 0, y1: b.hi });
+      if (AUDIT.tally) AUDIT.tally.bays = (AUDIT.tally.bays || 0) + 1;
     }
   }
   if (h < 6.6 && rnd() < 0.5) {
