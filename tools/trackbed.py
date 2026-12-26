@@ -120,6 +120,9 @@ def clear():
         for head, pts in records:
             lo, hi, apex = int(head[0]) / 10, int(head[1]) / 10, int(head[2]) / 10
             style = int(head[4]) & 255
+            colour = (int(head[3]) & 0xFFFF) << 8 | (int(head[4]) & 0xFFFF) >> 8
+            if not style and colour in (0x87776A, 0xD4D8DA) and lo >= 7 and hi - lo <= 0.45:
+                new.append((head, pts)); continue   # a station's walkway across a track and its rail: the only way over
             hit, house = [], style == 6
             if len(pts) >= 3:
                 g = shapely.make_valid(Polygon(pts))
