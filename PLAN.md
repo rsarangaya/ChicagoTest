@@ -18,13 +18,16 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 
 ## Order of work (decided by the owner)
 1. **Downtown:** done and live.
-2. **Full map and start menu** (4a, 4b, menu section): one release together, once every check passes.
-3. **All eight CTA lines** (4c): own release when done.
-4. **Landmarks outside downtown** (4d), with Wrigley Field.
-5. **Wrigleyville** matched to photos (4e), then other neighbourhoods the owner names.
-6. **Underground:** Lower Wacker and other stacked streets, Red/Blue subway stations, opening bridges (called "phase 3" below).
-7. **Action:** police and chases, more missions across the city, combat if wanted (called "phase 2" below).
-8. **Godot version,** only after everything above is finished in the browser.
+2. **Full map and start menu** (4a, 4b, menu section): done and live.
+3. **All eight CTA lines** (4c): done and live, apart from the line ends listed in `STATUS.md`.
+4. **Landmarks outside downtown** (4d), with Wrigley Field: nearly done, see 4d.
+5. **Wrigleyville** (4e): done and live, from the map and written sources; not compared with photos. Other neighbourhoods when the owner names them.
+6. **Roads that go nowhere** (owner's note, 2026-12-26): Oak Street done; the other links, stubs, dead ends and tunnel ramps are built and wait for review.
+7. **Underground:** Lower Wacker and other stacked streets, Red/Blue subway stations, opening bridges (called "phase 3" below).
+8. **Action:** police and chases, more missions across the city, combat if wanted (called "phase 2" below).
+9. **Godot version,** only after everything above is finished in the browser.
+
+**Releases (owner, 2026-12-26: "Put them live"):** each piece goes live as soon as it passes all six tests and a look at it in the browser; the owner is told the build number (F3).
 
 ## Owner's notes, 2026-12-24 (do these right after the CTA release, before the landmarks)
 - **LIFE:** train interior: benches and poles clip (with the car, people and each other). First and last car have a cab with an operator in it. The player can walk from car to car through the end doors. On a platform, the HUD says which train comes next (line, destination, minutes), only for the track on the player's side. Real screens only where we can tell that a station has them. Bus stops never in the roadway.
@@ -170,8 +173,12 @@ All of Chicago inside the city limits at 1:1 (O'Hare to Hegewisch), streamed aro
 - Main bus routes on the arterial grid.
 
 **4d. Landmarks outside downtown**
-Wrigley Field, United Center, Rate Field, Soldier Field and Museum Campus, Museum of Science and Industry, Garfield Park Conservatory, Lincoln Park Zoo, University of Chicago,
-Pullman, Humboldt Park, Uptown and Aragon, Logan Square column, Chinatown gate, Midway and O'Hare terminals and runways, Calumet bridges, Chicago Skyway, harbours and beaches.
+- **Live:** Wrigley Field, United Center, Soldier Field, Museum Campus, Rate Field, Museum of Science and Industry, Garfield Park Conservatory, Chinatown gate, Logan Square column,
+  Uptown and Aragon, Lincoln Park Zoo, University of Chicago, Pullman, Humboldt Park, Midway.
+- **Tested, not live yet:** O'Hare.
+- **Still to build:** Calumet bridges, Chicago Skyway, harbours and beaches.
+- Rules learnt: stand on the map's outline; openings over paths; no trees, signs or shop windows left from the building replaced (checked on the running game's lists, not on the
+  rule alone); a view of each in `tools/audit_flicker.mjs`; what is not in a source is reported as an estimate.
 
 **4e. Hand-matched neighbourhoods (owner's order: after 4c and 4d)**
 1. **Wrigleyville:** Clark, Addison, Sheffield, Waveland and the blocks around them, matched to photos: Wrigley Field's surroundings and Gallagher Way, the rooftop
@@ -179,7 +186,7 @@ Pullman, Humboldt Park, Uptown and Aragon, Logan Square column, Chinatown gate, 
    Real business names and logos only as plain, generic signs unless the owner decides otherwise. Reference photos never go in the repo.
 
 **Budgets:** first playable no slower than today, <= 250 draw calls, <= 3 M triangles in view, JS heap + buffers <= 1 GB, <= 60 MB repo data, median region <= 350 KB gzipped.
-Expressways, embankments and hills are at street level for now.
+Hills are not drawn; road heights are phase 5.
 
 ## Start menu, saves and browser shortcuts
 - Start menu: Continue, New Game, Load Game, Options, Exit. Pause menu: Resume, Save, Load, Options, Quit to Main Menu.

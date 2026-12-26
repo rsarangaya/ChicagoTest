@@ -1,14 +1,28 @@
 # Status
 
-Updated 2026-12-25. Plan and order of work: `PLAN.md`.
+Updated 2026-12-26. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
-**Next:** the rest of the owner's third round of notes (below), each live as soon as it passes. Then Wrigleyville and the other landmarks.
+**Live** (https://rsarangaya.github.io/ChicagoTest/): build `9222320`, up to and including Midway Airport.
 
-## Owner's notes, third round (in work, 2026-12-26)
+## Now
+| Piece | Who | State |
+|---|---|---|
+| O'Hare | WORLD | built, all six tests passed on `4e73b6a`; **not live yet**, waiting to be pushed |
+| Roads that go nowhere, with tunnel ramps | MAP | committed on MAP's own copy (`3d0215e`), not reviewed, not on the branch; see below |
+| Helicopter and boat places | MOVE | started; the O'Hare helicopter starts inside the garage and cannot get out |
+| Dark strip on the far land, seen from high up | WORLD | started; older than the airports, cause not confirmed (far shadow map?) |
+| Calumet bridges and Skyway, harbours and beaches | WORLD | next, the last of PLAN 4d |
+| Underground, action, Godot | | after that, in the order of `PLAN.md` |
+
+**Road work waiting for review** (MAP's numbers, not checked by me yet): 6 missing links drawn (about 600 m), 904 short stubs taken up, 1,095 street ends with a kerb and
+a red and white barrier, park drives in one surface. The tunnel mouths, first built as dark boxes standing in the street, are redone: 10 in a building face, 15 sunk ramps,
+21 pieces taken up, 8 raised ends with a barrier, 2 plain street ends. To look at in the review: the pictures of the ramps, and two changes to `tools/test_life.mjs` in the
+same commit (the stop-sign sample needs 30 instead of 50, the road-levels car is picked on a flat road): a test must not be made easier without a good reason.
+
+## Owner's notes, third round, and the landmarks (2026-12-26)
 - Released: everything in the next two sections.
-- Roads that go nowhere (MAP). Released 2026-12-26: the ramp under Lake Shore Drive at Oak Street (tools/dips.py, src/dips.js, tools/audit_dips.mjs), driven
-  through by script at 50 to 110 km/h. In work: the other missing links, stubs in parks, a kerb and barrier where a street really ends.
+- Roads that go nowhere (MAP): released is the ramp under Lake Shore Drive at Oak Street (tools/dips.py, src/dips.js, tools/audit_dips.mjs), driven
+  through by script at 50 to 110 km/h. The rest: see "Now".
 - Wrigleyville (WORLD, PLAN 4e): released 2026-12-26 (src/wrigleyville.js; greystones are a house variant in city.worker.js, GREYSTONE_AREAS): rooftop
   seats on 11 houses, Gallagher Way with benches, bar fronts on Clark, greystones with bays, Addison's tan station house and lift shaft (does not move).
   From the map and written sources, not compared with photos.
@@ -29,11 +43,10 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released 2026-12-26: **Pullman** (clock tower building, Hotel Florence, two blocks of row houses) and **Humboldt Park** (boathouse, two steel flags over
   Division Street). Sizes, colours and the flags' exact places are estimates.
 - Released 2026-12-26: **Midway** (marked runways, fence, terminal and concourses, tower, 27 parked airliners). Gates, tower, fence line and colours are estimates.
-- Open: from high up (seen at Midway) a straight strip of the far land is drawn darker; older than the airport, cause not confirmed (far shadow map?).
-- Released 2026-12-26: **O'Hare** (whole airfield, marked runways, fence, terminals 1, 2, 3 and 5, tower, garage, 79 parked airliners). Details are estimates.
-- Open: the O'Hare helicopter starts inside the garage (older); all helicopter and boat places are being checked (MOVE).
-- In work: Calumet bridges and Skyway, harbours and beaches (WORLD), the last of PLAN 4d; closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
-- Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
+- Tested, not live yet: **O'Hare** (whole airfield, marked runways, fence, terminals 1, 2, 3 and 5, tower, garage, 79 parked airliners). Details are estimates.
+- None of these landmarks has been compared with photos.
+- Speed check in test_life: its limit (3.0 ms) was missed by 0.1 to 0.3 ms at Rate Field on a busy machine; the live version missed it by as much side by side.
+- Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate; 550 m of track under low road ramps.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
 - **Kimball** (src/kimball.js, src/yards.js): island platform open on both sides, side platform, white canopies, station house, shop, yard with trains.
@@ -142,17 +155,6 @@ Overlapping buildings had walls on exactly the same plane: up to 190,945 of 518,
 Distant shadows vanished for a second or more when tiles loaded (6 of 27 maps, now 0 of 26). `tools/audit_flicker.mjs` checks both.
 Left: small wood trim on houses, thin lane lines shimmering far away. Not tested on a real graphics card.
 
-## After that, in the owner's order
-| Piece | Owner | State |
-|---|---|---|
-| Overpasses, ramps and highway exits | MAP + all | drafted (`tools/levels.py`, not in the repository yet) |
-| Station details, second part | LIFE | done, needs the next city build |
-| Landmarks outside downtown, with Wrigley Field | MAP | not started |
-| Wrigleyville matched to photos | MAP + WORLD | not started |
-| Underground: Lower Wacker, Red/Blue subway stations, opening bridges | | not started |
-| Action: police and chases, more missions, combat if wanted | | not started |
-| Godot version | | after everything above |
-
 ## Done and live (downtown)
 Map, 11 landmarks, movement, cars, boats, helicopters, traffic, people, 8 named characters, missions, 13 L stations matched to photos (`docs/stations.md`),
 five line routes with running trains, buses, destination signs, street signs, sound, GitHub Pages release on every push to `main`.
@@ -167,12 +169,13 @@ five line routes with running trains, buses, destination signs, street signs, so
 | City life work per frame | | p99.9 1.3 ms, worst 3.8 ms |
 | JS memory | | 80 MB, peak 175 MB on a flight to O'Hare |
 
-FPS on a real graphics card is **not measured**; it needs the owner's F3 numbers.
+On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, playable in 4.7 s, measured 2026-12-25, before the landmarks. Not measured since.
 
 ## Known gaps
-- Land is flat; expressways, embankments and stacked streets are all at street level.
+- The land itself is flat. Overpasses, ramps and expressways have their heights; Lower Wacker and the other stacked streets are missing.
 - Building fronts are generated patterns; some heights are estimates.
-- Outside downtown there are no landmark models yet. Suburbs are only a coarse distant view.
+- Most landmarks can only be seen from outside; Wrigley Field, United Center, Soldier Field, Rate Field and the Field Museum's hall can be entered.
+- Suburbs are only a coarse distant view.
 - Station stairs are open straight flights, mezzanines cannot be entered, and a few station houses are missing.
 - Harbour and helicopter pad positions outside downtown are estimates.
 - Ctrl+W can only be blocked in fullscreen in Chrome and Edge; needs a hand check.
