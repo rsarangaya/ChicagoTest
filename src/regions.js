@@ -277,6 +277,17 @@ function farFrom(list, spots, r) {
   return list.filter((v, i) => !near(i - i % 3));
 }
 
+// is the middle of the ring (flat x, z) inside the polygon (outer ring, then holes)?
+function inPark(poly, ring) {
+  let x = 0, z = 0;
+  for (let i = 0; i < ring.length; i += 2) { x += ring[i] * 2 / ring.length; z += ring[i + 1] * 2 / ring.length; }
+  let odd = false;
+  for (const r of poly) for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    if ((r[i + 1] > z) !== (r[j + 1] > z) && x < (r[j] - r[i]) * (z - r[i + 1]) / (r[j + 1] - r[i + 1]) + r[i]) odd = !odd;
+  }
+  return odd;
+}
+
 /** Everything one tile needs. lod 0: full detail with collision; lod 1: shell only. Positions are relative to (ox, oz).
  * spots: flat x, z of station stairs and subway entrances (they get a trash can).
  * bare: without road signs, cans and benches, for the tiles the first frame waits for; asked for again later.
@@ -295,6 +306,10 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   }
   // what a hand-built landmark stands on is its own (src/sites.js)
   t.buildings = t.buildings.filter((b) => !clearedRing(b.ring));
+  // one rule for parks and landmarks: what stands in a park, a cemetery or a golf course (zone kinds 3 to 5,
+  // tools/parks.py) has no shop windows
+  const parks = (t.zones ?? []).filter(([kind]) => kind >= 3).map(([, p]) => p);
+  if (parks.length) t.buildings = t.buildings.map((b) => (parks.some((p) => inPark(p, b.ring)) ? { ...b, ward: true } : b));
   if (t.trees.some((v, i) => !(i & 1) && cleared(v, t.trees[i + 1]))) t.trees = t.trees.filter((v, i) => !cleared(t.trees[i & ~1], t.trees[i | 1]));
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const roads = prepareRoads(city, t); // only for full detail: a distant tile draws no markings, signals or signs

@@ -54,20 +54,23 @@ function brick(b, ring, H, fine) {
   roof(b, ring, H + 0.05, TILE2);
 }
 
-// an iron arch between two brick piers, the walker passing along (dx, dz)
-function gate(b, x, z, along, fine) {
+// middle x, z, the axis the two piers stand on and half the way between them: each over a path, the piers beside it
+export const GATES = [[-753, -3635, 'z', 5], [-538, -3636.5, 'z', 5], [-694, -3892.5, 'x', 5.5]];
+
+// an iron arch between two brick piers
+function gate(b, x, z, along, half, fine) {
   const ax = along === 'x' ? [1, 0] : [0, 1], P = (s) => [x + ax[0] * s, z + ax[1] * s];
-  for (const s of [-5, 5]) {
+  for (const s of [-half, half]) {
     const [px, pz] = P(s);
     b.post(px, pz, 0, 3.8, 0.7, BRICK);
     b.post(px, pz, 3.8, 4.2, 0.85, STONE);
     b.c.post(px, pz, 0.75, 4);
   }
-  const n = 10, arc = (i) => 4.2 + Math.sin(i / n * Math.PI) * 1.6;
+  const n = 10, w = half - 0.7, arc = (i) => 4.2 + Math.sin(i / n * Math.PI) * 1.6;
   for (let i = 0; i < n; i++) {
-    const a = P(-4.3 + 8.6 * i / n), c = P(-4.3 + 8.6 * (i + 1) / n);
+    const a = P(-w + 2 * w * i / n), c = P(-w + 2 * w * (i + 1) / n);
     for (const d of [0, -0.7]) b.both([a[0], arc(i) + d, a[1]], [c[0], arc(i + 1) + d, c[1]], [c[0], arc(i + 1) + d + 0.14, c[1]], [a[0], arc(i) + d + 0.14, a[1]], IRON);
-    if (fine) { const [mx, mz] = P(-4.3 + 8.6 * (i + 0.5) / n); b.post(mx, mz, (arc(i) + arc(i + 1)) / 2 - 0.6, (arc(i) + arc(i + 1)) / 2 + 0.06, 0.04, IRON); }
+    if (fine) { const [mx, mz] = P(-w + 2 * w * (i + 0.5) / n); b.post(mx, mz, (arc(i) + arc(i + 1)) / 2 - 0.6, (arc(i) + arc(i + 1)) / 2 + 0.06, 0.04, IRON); }
   }
   // the name, read by whoever walks up to the gate
   const nx = along === 'x' ? [0, 1] : [1, 0];
@@ -75,7 +78,7 @@ function gate(b, x, z, along, fine) {
 }
 
 // ------------------------------------------------------------ paddocks: a sand floor, a rail fence, some rocks
-const PADS = [
+export const PADS = [
   [-765, -3835, -743, -3805, 'zebra', 4], [-765, -3799, -743, -3769, 'rhino', 2], [-799, -3779, -777, -3749, 'giraffe', 3],
   [-799, -3739, -769, -3717, 'deer', 5], [-763, -3721, -733, -3699, 'giraffe', 2], [-605, -3717, -583, -3687, 'flamingo', 9], [-725, -3583, -695, -3561, 'camel', 3],
 ];
@@ -91,8 +94,8 @@ function paddock(b, [x0, z0, x1, z1, kind], fine) {
     for (const y of [0.7, 1.15]) b.bar(w.a, w.b, y, y + 0.07, 0.06, IRON);
   }
   if (!fine) return;
-  for (const [u, v, r] of [[0.18, 0.2, 1.3], [0.24, 0.26, 0.8], [0.8, 0.78, 1]]) {
-    const x = x0 + (x1 - x0) * u, z = z0 + (z1 - z0) * v, P = (i) => [x + Math.cos(i * 1.256) * r, 0.16, z + Math.sin(i * 1.256) * r];
+  for (const [x, z, r] of rocks([x0, z0, x1, z1])) {
+    const P = (i) => [x + Math.cos(i * 1.256) * r, 0.16, z + Math.sin(i * 1.256) * r];
     for (let i = 0; i < 5; i++) b.tri(P(i + 1), P(i), [x, 0.16 + r * 0.8, z], i % 2 ? ROCK : [152, 146, 134]);
   }
 }
@@ -121,8 +124,12 @@ const KINDS = {
     for (let z = -0.6; z < 0.6; z += 0.28) box(b, -0.29, 0.75, z, 0.29, 1.36, z + 0.1, DARK);
   },
   rhino: (b) => {
-    beast(b, { leg: 0.55, w: 1.2, h: 1, len: 2.6, col: [128, 126, 122], neck: [1.1, 1.65], head: 0.65, hw: 0.55 });
-    box(b, -0.07, 1.2, 2.2, 0.07, 1.6, 2.34, [200, 192, 170]);
+    beast(b, { leg: 0.55, w: 1.2, h: 1, len: 2.6, col: [152, 148, 142], leg2: [132, 128, 122], neck: [1.1, 1.35], head: 0.3, hw: 0.55 });
+    box(b, -0.38, 0.72, 1.25, 0.38, 1.5, 2.05, [160, 156, 150]); // the head, carried low
+    box(b, -0.24, 0.62, 2.05, 0.24, 1.14, 2.5, [142, 138, 132]); // the snout
+    box(b, -0.12, 1.14, 2.24, 0.12, 2.0, 2.48, [236, 228, 204]); // two horns
+    box(b, -0.09, 1.14, 1.9, 0.09, 1.66, 2.06, [236, 228, 204]);
+    for (const x of [-0.34, 0.22]) box(b, x, 1.5, 1.35, x + 0.12, 1.8, 1.48, [132, 128, 122]); // ears
   },
   giraffe: (b) => {
     beast(b, { leg: 1.9, w: 0.65, h: 0.85, len: 1.6, col: [212, 168, 92], neck: [4.5, 1.5], head: 0.55, hw: 0.28 });
@@ -143,18 +150,32 @@ const KINDS = {
   },
 };
 
+// an animal's reach from where it stands, whichever way it faces
+export const REACH = { zebra: 1.5, rhino: 2.6, giraffe: 2.1, deer: 1, camel: 2, flamingo: 0.6 };
+const rocks = ([x0, z0, x1, z1]) => [[0.18, 0.2, 1.3], [0.24, 0.26, 0.8], [0.8, 0.78, 1]].map(([u, v, r]) => [x0 + (x1 - x0) * u, z0 + (z1 - z0) * v, r]);
+
+/** Where every animal stands, paddock by paddock: clear of each other, of the rocks and of the fence. */
+export function stand() {
+  return PADS.map(([x0, z0, x1, z1, kind, n], p) => {
+    const list = [], fl = kind === 'flamingo';
+    for (let i = 0; list.length < n && i < 4000; i++) {
+      // scattered the same way every time
+      const r = (k) => { const v = Math.sin((p * 977 + i) * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
+      const size = 0.85 + r(4) * 0.25, R = REACH[kind] * size, mx = fl ? 4 : R + 0.5, mz = fl ? 5 : R + 0.5; // flamingos stay in their pool
+      const x = x0 + mx + (x1 - x0 - 2 * mx) * r(1), z = z0 + mz + (z1 - z0 - 2 * mz) * r(2);
+      if (list.some((o) => Math.hypot(o.x - x, o.z - z) < R + o.R + 0.5) || rocks([x0, z0, x1, z1]).some(([u, v, s]) => Math.hypot(u - x, v - z) < R + s + 0.3)) continue;
+      list.push({ x, z, yaw: r(3) * Math.PI * 2, size, R });
+    }
+    return { kind, pad: [x0, z0, x1, z1], list, rocks: rocks([x0, z0, x1, z1]), want: n };
+  });
+}
+
 function herds() {
   const by = new Map();
-  PADS.forEach(([x0, z0, x1, z1, kind, n], p) => {
-    let list = by.get(kind);
-    if (!list) by.set(kind, list = []);
-    for (let i = 0; i < n; i++) {
-      // scattered the same way every time
-      const r = (k) => { const v = Math.sin((p * 31 + i) * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
-      const fl = kind === 'flamingo';
-      list.push(x0 + (fl ? 4.5 : 3) + (x1 - x0 - (fl ? 9 : 6)) * r(1), fl ? 0.22 : 0.16, z0 + (fl ? 5.5 : 3) + (z1 - z0 - (fl ? 11 : 6)) * r(2), r(3) * Math.PI * 2, 0.85 + r(4) * 0.25);
-    }
-  });
+  for (const { kind, list } of stand()) {
+    if (!by.has(kind)) by.set(kind, []);
+    for (const a of list) by.get(kind).push(a.x, kind === 'flamingo' ? 0.22 : 0.16, a.z, a.yaw, a.size);
+  }
   return [...by].map(([kind, list]) => {
     const b = new Build();
     KINDS[kind](b);
@@ -169,9 +190,7 @@ function zooParts(b, fine) {
   hip(b, -616, -3555.5, -576, -3540, 7.25, 3.8);
   brick(b, APES, 6.5, fine);
   hip(b, -551, -3553, -526, -3512, 6.75, 4.2);
-  gate(b, -751.5, -3639, 'z', fine);
-  gate(b, -545, -3637, 'z', fine);
-  gate(b, -683, -3908, 'x', fine);
+  for (const g of GATES) gate(b, ...g, fine);
   for (const p of PADS) paddock(b, p, fine);
 }
 
@@ -189,17 +208,17 @@ export const lincolnConservatory = made(-750, -3930, (b, fine) => {
   house(b, -730, -3907, -709, -3885, 'z', 3, 3.5, fine);
 });
 
-// the pavilion: an arch of bent boards, open at both ends
-export const southPond = made(-540, -3036, (b, fine) => {
-  const x = -540, z = -3036, n = fine ? 12 : 5, ribs = fine ? 9 : 3;
-  const P = (i, k) => {
-    const a = i / n * Math.PI, s = k / (ribs - 1), r = 1 + 0.12 * Math.cos(s * Math.PI * 2);
-    return [x - 8 + 16 * s, 0.1 + Math.sin(a) * 5 * r, z - Math.cos(a) * 5.5 * r];
+// the pavilion: an arch of bent boards, open at both ends, over the walk along the pond's east bank
+export const southPond = made(-566, -3316, (b, fine) => {
+  const c = Math.cos(1.745), s = Math.sin(1.745), n = fine ? 12 : 5, ribs = fine ? 9 : 3;
+  const W = (t, y, u) => [-566 + c * t - s * u, y, -3316 + s * t + c * u]; // t along the walk, u across it
+  const P = (i, k, shift = 0) => {
+    const a = i / n * Math.PI, f = k / (ribs - 1), r = 1 + 0.12 * Math.cos(f * Math.PI * 2);
+    return W(-8 + 16 * f + shift, 0.1 + Math.sin(a) * 5 * r, -Math.cos(a) * 5.5 * r);
   };
   for (let k = 0; k < ribs; k++) for (let i = 0; i < n; i++) {
-    const p = P(i, k), q = P(i + 1, k);
-    b.both(p, q, [q[0] + 0.5, q[1], q[2]], [p[0] + 0.5, p[1], p[2]], WOOD);
-    if (k + 1 < ribs && (i + k) % 2) b.both(p, P(i, k + 1), P(i + 1, k + 1), q, [188, 196, 188]);
+    b.both(P(i, k), P(i + 1, k), P(i + 1, k, 0.5), P(i, k, 0.5), WOOD);
+    if (k + 1 < ribs && (i + k) % 2) b.both(P(i, k), P(i, k + 1), P(i + 1, k + 1), P(i + 1, k), [188, 196, 188]);
   }
-  for (const s of [-8, 8]) for (const dz of [-6, 6]) b.c.post(x + s, z + dz, 0.4, 1.5);
+  for (const t of [-8, 8]) for (const u of [-6, 6]) { const [x, , z] = W(t, 0, u); b.c.post(x, z, 0.4, 1.5); }
 });

@@ -35,14 +35,14 @@ export const SITES = [
     clear: [
       [-643, -3632, -573, -3632, -573, -3566, -570, -3566, -570, -3532, -622, -3532, -622, -3566, -643, -3566], // the Lion House and the hall south of it
       rect(-557, -3566, -516, -3500),
-      rect(-774, -3650, -730, -3628), rect(-567, -3648, -522, -3626), rect(-694, -3936, -672, -3884), // the gates, with the way up to them
+      rect(-774, -3648, -730, -3622), rect(-564, -3649, -520, -3624), rect(-704, -3918, -684, -3868), // the gates, with the way up to them
       rect(-643, -3646, -573, -3632), rect(-622, -3532, -573, -3518), rect(-574, -3566, -557, -3500), // before the halls' doors
       rect(-766, -3836, -742, -3804), rect(-766, -3800, -742, -3768), rect(-800, -3780, -776, -3748), rect(-800, -3740, -768, -3716),
       rect(-764, -3722, -732, -3698), rect(-606, -3718, -582, -3686), rect(-726, -3584, -694, -3560), // the paddocks
     ],
   },
   { name: 'Lincoln Park Conservatory', x: -750, z: -3930, clear: rect(-797, -3998, -703, -3866) }, // zoo.js
-  { name: 'South Pond', x: -540, z: -3036, clear: rect(-552, -3045, -528, -3025) }, // zoo.js: the boardwalk's arch
+  { name: 'South Pond', x: -566, z: -3316, clear: rect(-576, -3328, -556, -3304) }, // zoo.js: the boardwalk's arch
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
