@@ -18,7 +18,9 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released 2026-12-26: **Soldier Field** (src/soldierfield.js: colonnades, cantilevered west stands, suites on the east, walk in at the south gate to the
   field and the lower seats) and the **Museum Campus** (Field Museum with a hall to walk through, Shedd Aquarium, Adler Planetarium). From the map's
   outlines and written sources; heights, colours and column counts are estimates, not compared with photos.
-- In work: Rate Field (WORLD).
+- Released 2026-12-26: **Rate Field** (src/ratefield.js: in at the gate on 35th Street, field, lower seats). Shop signs are dropped where a landmark
+  replaced their building (29 of them); each landmark has a view in tools/audit_flicker.mjs.
+- In work: Museum of Science and Industry, Garfield Park Conservatory, Chinatown gate and Logan Square column, Uptown (WORLD).
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
