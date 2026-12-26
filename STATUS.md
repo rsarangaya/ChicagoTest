@@ -9,7 +9,9 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released: everything in the next two sections.
 - Roads that go nowhere (MAP). Released 2026-12-26: the ramp under Lake Shore Drive at Oak Street (tools/dips.py, src/dips.js, tools/audit_dips.mjs), driven
   through by script at 50 to 110 km/h. In work: the other missing links, stubs in parks, a kerb and barrier where a street really ends.
-- Wrigleyville round the ballpark (WORLD, PLAN 4e).
+- Wrigleyville (WORLD, PLAN 4e). First part released 2026-12-26 (src/wrigleyville.js): rooftop seats on 12 houses, Gallagher Way with benches, bar fronts
+  on Clark; 11.2k triangles near, 194 far. From the map and written sources, not compared with photos. In work: Addison station, greystones and
+  three-flats. Then the United Center.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
