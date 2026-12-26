@@ -6,11 +6,19 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 **Next:** the rest of the owner's third round of notes (below), each live as soon as it passes. Then Wrigleyville and the other landmarks.
 
 ## Owner's notes, third round (in work, 2026-12-26)
-- Released: crossings, bus stops, incomplete buildings, announcements (next section).
-- Kimball: three tracks, island and side platform, station house, yard; then the other terminals and yards (MAP).
-- Roads that go nowhere, first Lake Shore Drive: search the whole city by script, join or remove (MAP).
-- Highway signs beside the exit signs: route shields, guide signs, entrance signs, speed limits (WORLD, being checked).
-- People on pavements that the map lays along the rails, seen on the Pink Line in Cicero (LIFE).
+- Released: everything in the next two sections.
+- Roads that go nowhere (MAP): the ramp under Lake Shore Drive at Oak Street was left out as a tunnel; build it, then the other missing links, stubs in
+  parks, and a kerb and barrier where a street really ends.
+- Wrigleyville round the ballpark (WORLD, PLAN 4e).
+- Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
+
+## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
+- **Kimball** (src/kimball.js, src/yards.js): island platform open on both sides, side platform, white canopies, station house, shop, yard with trains.
+- **Tracks:** false underground stretches removed on five lines; blocked or unsupported track 11,372 m -> 550 m (tools/audit_track.mjs), the rest mostly
+  road ramps that cross too low.
+- **Highway signs** (tools/highway.py, highway_place.mjs, audit_highway.mjs): route shields, guide gantries, entrance, wrong way, speed limit, merge, curve,
+  name, travel-time boards. No mile markers: the data has none. After road changes: `bake_shops.mjs`, then `audit_highway.mjs`.
+- **People** no longer use walk paths in a train's way (3 places, 240 m; src/rails.js, tools/audit_rails.mjs).
 
 ## Crossings, bus stops, buildings, announcements (released 2026-12-26)
 - **Level crossings** (src/crossings.js, src/xings.js baked by tools/bake_crossings.mjs, tools/test_crossings.mjs): 23 sites with gates, lamps, bell. Cars
