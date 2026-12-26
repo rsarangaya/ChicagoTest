@@ -26,7 +26,9 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released 2026-12-26: **Lincoln Park Zoo** (three gates, Lion House, seven paddocks with 28 animals, Conservatory, pond arch). Buildings in parks have no
   shop windows. Where gates, paddocks and arch stand is a guess; the rhinos were reshaped one build later.
 - Released 2026-12-26: **University of Chicago** (main quadrangles, Harper Library, Rockefeller Chapel, Mansueto dome, Robie House; outsides only).
-- In work: Pullman, Humboldt Park (WORLD); closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
+- Released 2026-12-26: **Pullman** (clock tower building, Hotel Florence, two blocks of row houses) and **Humboldt Park** (boathouse, two steel flags over
+  Division Street). Sizes, colours and the flags' exact places are estimates.
+- In work: Midway, O'Hare, Calumet bridges and Skyway, harbours and beaches (WORLD), the last of PLAN 4d; closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
