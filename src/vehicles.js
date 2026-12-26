@@ -9,17 +9,23 @@ import { kindOf } from './traffic.js';
 import { CarFx } from './fx.js';
 
 const H = 1 / 120;
-// where boats are moored and helicopters wait, as [longitude, latitude]
+// Where boats are moored ([longitude, latitude] or world metres) and where helicopters wait (world metres).
+// Every one is checked on the real map and landmarks by tools/check_spawns.mjs: run it after moving one, or after
+// building near one.
 const ll = (lon, lat) => [(lon + 87.626) * 82873, (41.889 - lat) * 111080];
-const HARBOURS = [
-  [200, 20], [1300, 500], ll(-87.612, 41.878), ll(-87.611, 41.856), ll(-87.606, 41.839), ll(-87.576, 41.789), ll(-87.578, 41.783),
+export const HARBOURS = [
+  [200, 20], [1300, 500], [999, 707], ll(-87.611, 41.856), ll(-87.606, 41.839), ll(-87.576, 41.789), ll(-87.578, 41.783),
   ll(-87.636, 41.930), ll(-87.637, 41.944), ll(-87.640, 41.963), ll(-87.527, 41.716),
-  ll(-87.653, 41.910), ll(-87.668, 41.925), ll(-87.694, 41.954), ll(-87.637, 41.862), ll(-87.650, 41.848), ll(-87.680, 41.840), ll(-87.545, 41.730),
+  ll(-87.653, 41.910), [-3539, -3705], ll(-87.694, 41.954), [-679, 3057], ll(-87.650, 41.848), ll(-87.680, 41.840), [6957, 17927],
 ];
-const PADS = [
-  [450, 700], ll(-87.617, 41.864), ll(-87.637, 41.925), ll(-87.702, 41.906), ll(-87.717, 41.884), ll(-87.613, 41.795),
-  ll(-87.752, 41.786), ll(-87.904, 41.978), ll(-87.550, 41.700), ll(-87.655, 41.950),
+export const PADS = [
+  [450, 700], [746, 2777], [-848, -3965], [-6301, -1900], [-7550, 533], [1077, 10442],
+  [-10262, 10648], // Midway: outside the airfield's fence
+  [-23030, -9766], // O'Hare: open apron by Terminals 2 and 3
+  [6235, 20939], [-2415, -6608],
 ];
+export const START_PAD = [190, 76];
+export const PAD_REACH = 24; // m
 const CARS_NEAR = 7, LIMIT = 30;
 const wrap = (a) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -520,6 +526,20 @@ export class Vehicles {
     return true;
   }
 
+  // dry ground a person can stand on, within reach of F from a boat moored here
+  _bankNear(x, z) {
+    const col = this.game.col, q = this.tmp;
+    for (let r = 1.6; r <= 5.6; r += 0.8) {
+      for (let i = 0; i < 16; i++) {
+        const a = i / 16 * Math.PI * 2;
+        q.set(x + Math.cos(a) * r, 0, z + Math.sin(a) * r);
+        const y = col.floor(q.x, q.z, 2.4);
+        if (y > WATER_Y + 1 && !col.push(q, 0.35, y + 0.45, y + 1.75)) return true;
+      }
+    }
+    return false;
+  }
+
   // one candidate for a mooring or a pad; null if it will not do
   _trySpot(type, x, z) {
     const col = this.game.col, q = this.tmp;
@@ -531,7 +551,7 @@ export class Vehicles {
       if (!this._isWater(x, z)) return null;
       for (let j = 0; j < 8; j++) {
         const yaw = Math.PI / 2 - j * Math.PI / 8;
-        if (this._boatFits(x, z, yaw)) return { x, z, yaw };
+        if (this._boatFits(x, z, yaw)) return this._bankNear(x, z) ? { x, z, yaw } : null;
       }
       return null;
     }
@@ -563,12 +583,11 @@ export class Vehicles {
   }
 
   _anchors() {
-    const s = this.game.player.pos;
     const a = [];
     const add = (type, x, z, n) => a.push({ type, x, z, n, wait: 0 });
     for (const [x, z] of HARBOURS) add('boat', x, z, x === 200 && z === 20 ? 2 : 1);
     for (const [x, z] of PADS) add('heli', x, z, 1);
-    add('heli', s.x, s.z, 1); // one near where the game starts
+    add('heli', START_PAD[0], START_PAD[1], 1); // one near where the game starts
     return a;
   }
 
@@ -597,7 +616,8 @@ export class Vehicles {
     for (let i = 0; i < this.anchors.length; i++) {
       const a = this.anchors[i];
       if (a.wait > this.time || Math.hypot(a.x - me.x, a.z - me.z) > 600 || !groundReady(this.game, a.x, a.z) || this._count(a) >= a.n) continue;
-      this.search = { type: a.type, anchor: a, x: a.x, z: a.z, r: 0, i: 0, max: 160 };
+      // a pad is a place checked by tools/check_spawns.mjs: a helicopter does not go looking far from it (into a garage, say)
+      this.search = { type: a.type, anchor: a, x: a.x, z: a.z, r: 0, i: 0, max: a.type === 'heli' ? PAD_REACH : 160 };
       return;
     }
   }
