@@ -5,6 +5,7 @@ import { ground, grown, parkTrees } from './parks.js';
 import { stopSigns, armDir, ROAD, SPEEDS, ALL_WAY } from './stops.js';
 import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey, heightAt } from './regions.js';
 import { meshDecks, deckModel } from './decks.js';
+import { meshDips } from './dips.js';
 import { meshTracks, setTracks } from './tracks.js';
 
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
@@ -1412,6 +1413,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
     });
   }
   meshDecks(m, col, t, city, simple, bare);
+  meshDips(m, col, t, city);
   if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }
@@ -1736,7 +1738,7 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
       for (const k of [-0.45, 0, 0.45]) if (inside(qx + tx * l * k, qz + tz * l * k, winner, w + 0.02)) return;
       AUDIT.paint?.push(e, qx, qz, sa + l / 2);
       if (!e.lv) { quad(ax, az, bx, bz, off, w, 0.012, c); return; }
-      const up = (x, z, s) => { const y = decks.surface(e, s, x + rx * off, z + rz * off); return y > 0.02 ? y + 0.018 : 0.018; };
+      const up = (x, z, s) => { const y = decks.surface(e, s, x + rx * off, z + rz * off); return y > 0.02 || y < -0.02 ? y + 0.018 : 0.018; };
       quad(ax, az, bx, bz, off, w, up(ax, az, sa), c, up(bx, bz, sa + l));
     };
     const W = hi - lo, mid = (hi + lo) / 2;
@@ -2037,7 +2039,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
       // travel: towards the node (away: from it, the wrong way into a one-way street)
       const k = (end ? 1 : -1) * (away ? -1 : 1), tx = q[2] * k, tz = q[3] * k;
       const y = heightAt(e, end ? e.len - s : s), up = y > 0.3;
-      for (const out of up ? [0.15] : [0.6, 1.2, 2.2]) {
+      for (const out of y < -0.3 ? [] : up ? [0.15] : [0.6, 1.2, 2.2]) { // none down in a dip
         const x = q[0] - tz * (e.w / 2 + out), z = q[1] + tx * (e.w / 2 + out);
         const ok = up ? !decks.covered(e, x, z, y, 0.1) : onWalk(x, z) && !walled(x, z) && !crossing(x, z) && !decks?.blocks(x, z, 3.2, 0);
         if (ok && clear(x, z)) return { x, z, tx, tz, base: up ? y : 0 };
@@ -2130,7 +2132,7 @@ export function roadSigns(t, city, roads, names, ids, own, taken = []) {
             const deep = (k) => [20, 45].every((g) => park(x - tz * k * (e.w / 2 + g), z + tx * k * (e.w / 2 + g)));
             if (deep(1) || deep(-1)) limit = PARK_SPEED;
           }
-          if (limit) for (const k2 of e.oneway ? [1] : [1, -1]) {
+          if (limit && y > -0.3) for (const k2 of e.oneway ? [1] : [1, -1]) {
             const ax = tx * k2, az = tz * k2, off = e.w / 2 + (deck ? 0 : 0.8), sx = x - az * off, sz = z + ax * off;
             const ok = deck ? !deckModel(city).covered(e, sx, sz, y) : !walled(sx, sz) && (e.cls === 0 ? !onRoad(sx, sz) : onWalk(sx, sz) && !crossing(sx, sz));
             if (!ok || !clear(sx, sz)) continue;
@@ -2200,7 +2202,7 @@ export function placeProps(t, city, roads, posts = [], spots = []) {
     const m = e.pts.length >> 2 << 1;
     let side = (Math.round(e.pts[m]) + Math.round(e.pts[m + 1])) & 1 ? 1 : -1;
     for (let s = roads.trim(e, 0, i) + 8; s < e.len - roads.trim(e, 1, i) - 4; s += 28, side = -side) {
-      if (raised(e, s)) continue; // its lamps are on the deck (decks.js)
+      if (raised(e, s) || (e.lv && heightAt(e, s) < -0.3)) continue; // on a deck: its lamps are there (decks.js); in a dip: none
       const [x, z, dx, dz] = sample(e.pts, s);
       const off = e.w / 2 + 0.7, px = -dz * side, pz = dx * side;
       const lx = x + px * off, lz = z + pz * off;

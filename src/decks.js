@@ -190,7 +190,7 @@ export function deckModel(city) {
   // the height road e is drawn and driven at, s metres along it at (x, z). The change is averaged over FADE m along
   const surface = (e, s, x, z) => {
     const y = heightAt(e, s);
-    if (x === undefined) return y;
+    if (x === undefined || y < 0) return y; // sunk roads (dips.js) are not draped
     const buckets = look(e);
     if (!buckets) return y;
     let b = Math.max(0, Math.round((s + FADE / 2) / STEP));

@@ -1276,7 +1276,7 @@ export class Traffic {
     const list = game.vehicles?.list;
     if (list) for (let i = 0; i < list.length && this.nStatic < 64; i++) {
       const v = list[i];
-      if ((v === P.vehicle && P.mode !== 'foot') || v.pos.y < -1.5) continue;
+      if ((v === P.vehicle && P.mode !== 'foot') || v.type === 'boat') continue;
       const s = this.statics[this.nStatic];
       s.x = v.pos.x; s.y = v.pos.y; s.z = v.pos.z; s.hx = headX(v.yaw); s.hz = headZ(v.yaw); s.v = 0;
       shape(s, v.kind ?? 0);
@@ -1321,7 +1321,7 @@ export class Traffic {
 
   /** Removes the nearest car within r of pos and describes it, so vehicles.js can make it drivable. */
   takeNearest(pos, r) {
-    if (pos.y < -2) return null;
+    if (pos.y < -5.5) return null; // from the subway; a dip's floor is at -4.9
     let best = -1, bd = r * r;
     for (let i = 0; i < CARS; i++) {
       const c = this.cars[i];
