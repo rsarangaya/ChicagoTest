@@ -97,7 +97,11 @@ def mismatched(city, segs):
     """Joints in line with a service road whose ground differs 4 m to either side: ([mere joints], [at junctions]), each
     ((i, surface), (j, surface)) with 0 asphalt and 1 paving; and how many joints of each kind there are."""
     trees = ground(city)
+    _, edges = levels.load(city)
+    graph = [LineString(e.pts) for e in edges]; graph_t = STRtree(graph)
     def surface(p):
+        # on a street's own width the asphalt is the street's, not the drive's
+        if any(graph[j].distance(p) < edges[j].w / 2 + 0.2 for j in graph_t.query(p, predicate='dwithin', distance=15)): return None
         for layer in (0, 1):
             if len(trees[layer].query(p, predicate='intersects')): return layer
     meet = collections.Counter(tuple(np.round(s['g'].coords[k], 0)) for s in segs if is_drawn(s) for k in (0, -1))

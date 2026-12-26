@@ -312,7 +312,7 @@ export class Traffic {
     // revive everything that may have gained a way out, then prune what still has none
     while (back.length) {
       const d = back.pop();
-      if (this.good[d] || !this.known(d >> 1) || ((d & 1) && g.edges[d >> 1].oneway)) continue;
+      if (this.good[d] || !this.known(d >> 1) || ((d & 1) && g.edges[d >> 1].oneway) || this._shut(d >> 1)) continue;
       this.good[d] = 1; check.push(d);
       into(this.startNode(d), back);
       if ((++k & 63) === 0) yield;
@@ -325,6 +325,13 @@ export class Traffic {
       this.good[d] = 0;
       into(this.startNode(d), check);
     }
+  }
+  /** A ramp down to a closed mouth (tools/mouths.py): no traffic goes into it. */
+  _shut(i) {
+    const e = this.graph.edges[i];
+    if (!e.lv || (this.deg[e.a] !== 1 && this.deg[e.b] !== 1)) return false;
+    for (let k = 1; k < e.lv.length; k += 2) if (e.lv[k] < -1) return true;
+    return false;
   }
   _leadsOn(d) {
     const n = this.endNode(d), list = this.graph.out[n];
@@ -504,7 +511,7 @@ export class Traffic {
       const o = list[i];
       const e = g.edges[o >> 1];
       if (((o & 1) && e.oneway) || e !== this.E[o >> 1]) continue;
-      if ((o >> 1) === (d >> 1)) continue;
+      if ((o >> 1) === (d >> 1) || this._shut(o >> 1)) continue;
       fallback = o;
       if (!this.good[o]) continue;
       const u = this.sample(this.path(o, 0), Math.min(12, e.len * 0.5), this._pt2);
@@ -1078,8 +1085,9 @@ export class Traffic {
       let wait = rest - nose - this._setback(c.d, c.lane);
       if (T >= 0 && P.len - c.s - T - nose > -1.5) wait = Math.min(wait, P.len - c.s - T - nose);
       if (wait < c.v * c.v / 6 + 5 && (this.game.time < c.again || !this._claim(c, i, Math.max(0, rest)))) gap = Math.min(gap, Math.max(0, wait));
-    } else if (!c.conn && c.claimFrom === c.d && c.waited > 3 && c.blocker >= 0 && c.gap < 0.5 && c.claim.length && rest - c.half - 0.3 - this._setback(c.d, c.lane) > -0.5) {
-      // given a way through but held up before reaching it (a queue): hand it back, or those it shuts out may be the queue
+    } else if (!c.conn && c.claimFrom === c.d && c.waited > 3 && c.blocker >= 0 && c.gap < 0.5 && c.claim.length && (c.waited > 20 || rest - c.half - 0.3 - this._setback(c.d, c.lane) > -0.5)) {
+      // given a way through but held up before reaching it (a queue): hand it back, or those it shuts out may be the queue.
+      // Also after 20 s wherever it stands: two ways merging at a slant can leave each car in the other's (Cityfront Plaza)
       this._release(c);
       c.again = this.game.time + 2;
     }
@@ -1393,7 +1401,7 @@ class Parked {
         for (let s = Math.max(2.6, from - s0); s < Math.min(l - 2.6, to - s0); s += 6.2) {
           for (let side = -1; side <= 1; side += 2) {
             const x = p[k] + tx * s - tz * off * side, z = p[k + 1] + tz * s + tx * off * side;
-            if (e.lv && level.at(e, s0 + s) > 0.3) continue; // not on a ramp or a deck
+            if (e.lv && Math.abs(level.at(e, s0 + s)) > 0.3) continue; // not on a ramp or a deck
             if (T.game.train?.crossings?.at(x, z, 4)) continue;
             const h = hash(x, z);
             if ((h & 7) > 3 || (col && !(Math.abs(col.floor(x, z, 0.6)) < 0.08))) continue; // half the spaces free; on the road only

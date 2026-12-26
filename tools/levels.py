@@ -56,10 +56,10 @@ def walk(s):
         layers = []
         for _ in range(6):
             a = i; ps = [poly() for _ in range(n())]; layers.append((a, i, ps))
-        for _ in range(n()): ring()   # shore
+        shore = [ring() for _ in range(n())]
         a = i; rails = [ring() for _ in range(n())]; drawn = ((a, i), rails)
         a = i; c = n(); trees = s[i:i + 2 * c].reshape(c, 2).astype(np.int64); i += 2 * c
-        tiles.append(dict(buildings=(where, blds), layers=layers, rails=drawn, trees=((a, i), trees)))
+        tiles.append(dict(buildings=(where, blds), layers=layers, rails=drawn, trees=((a, i), trees), shore=shore))
     nn = n()
     nodes = s[i:i + 3 * nn].reshape(nn, 3).astype(np.int64); i += 3 * nn
     edges = []

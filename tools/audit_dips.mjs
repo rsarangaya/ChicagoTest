@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { openSource, regionsFor, tileJob, heightAt, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
+import { RAMPS } from '../src/portals.js';
 
 globalThis.fetch = async (url) => {
   const p = fileURLToPath(url);
@@ -46,6 +47,8 @@ for (const e of edges) {
     const y = heightAt(e, a.s);
     await load(a.x, a.z);
     total += 0.5;
+    // at a closed mouth and behind the barrier at a ramp's top the way is shut on purpose
+    if (RAMPS.some(([px, pz, , , , , sx, sz]) => Math.hypot(a.x - px, a.z - pz) < 1.6 || Math.hypot(a.x - sx, a.z - sz) < 4)) continue;
     for (const off of [-(e.w / 2 - 1.2), 0, e.w / 2 - 1.2]) {
       const x = a.x + a.rx * off, z = a.z + a.rz * off, f = col.floor(x, z, y + 0.6);
       if (Math.abs(f - y) > 0.25) fail(`floor ${f.toFixed(2)} for ${y.toFixed(2)}`, x, z);
@@ -62,6 +65,8 @@ for (const [rx, rz] of index.regions) for (const o of (await region(rx, rz)).edg
   for (const a of along(o, 0.5)) {
     const near = edges.some((e) => { for (const b of along(e, 4)) if (Math.hypot(a.x - b.x, a.z - b.z) < (o.w + e.w) / 2 + 3 && heightAt(e, b.s) < -0.6) return true; return false; });
     if (!near || (o.lv && Math.abs(heightAt(o, a.s)) > 0.05)) continue;
+    // the flat road ends at a ramp's top: parapets and barrier begin there
+    if (RAMPS.some(([, , , , , , sx, sz]) => Math.hypot(a.x - sx, a.z - sz) < 6)) continue;
     await load(a.x, a.z);
     for (const off of [-(o.w / 2 - 1.2), 0, o.w / 2 - 1.2]) {
       const x = a.x + a.rx * off, z = a.z + a.rz * off, f = col.floor(x, z, 0.6);

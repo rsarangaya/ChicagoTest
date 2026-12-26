@@ -27,8 +27,6 @@ DIPS = {
 LINKS = {
     "Mount Prospect Rd at O'Hare, west half": [(-24965.5, -12171.6), (-24900.2, -12150.3)],
     "Mount Prospect Rd at O'Hare, east half": [(-24896.1, -12160.2), (-24961.1, -12181.9)],
-    "W 16th St, eastbound": [(-5193.2, 3298.2), (-5132.3, 3297.8)],
-    "W 16th St, westbound": [(-5132.7, 3290.4), (-5191.5, 3291.6)],
     "E Lower North Water St": [(609.4, -56.3), (591.5, -58.6)],
     "S Central Ave, northbound": [(-11453.1, 2338.8), (-11457.9, 2163.9), (-11461.4, 2039.2)],
 }
@@ -99,9 +97,13 @@ class Region:
         self.origin = np.array((self.rx * REGION, self.rz * REGION), float)
         self.edges = [dict(a=a, b=b, cls=c, o=o, w=w, pts=q / 10 + self.origin) for a, b, c, o, w, q in raw]
         for e in self.edges: e['len'] = float(np.hypot(*np.diff(e['pts'], axis=0).T).sum())
+        # the street names go by the edge's number, so they move with the edges
+        of = self.meta.get('edges', [])
+        for k, e in enumerate(self.edges):
+            e['name'] = self.meta['names'][of[k]] if k < len(of) and of[k] >= 0 else None
         u = self.u = self.s.view('<u2')
         i = self.tiles[-1]['trees'][0][1]; self.ne_at = i + 1 + 3 * int(u[i]); j = self.ne_at + 1
-        self.spans, self.flags, self.dropped = [], {}, []
+        self.spans, self.flags, self.dropped, self.names_added = [], {}, [], []
         for _ in range(int(u[self.ne_at])):
             a = j; j += 5; j += 1 + 2 * int(u[j]); self.spans.append((a, j))
         self.edges_end, self.added, self.swaps = j, [], []
@@ -137,7 +139,8 @@ class Region:
         W = levels_writer(self.rx, self.rz)
         W.put(a, b, like['cls'], like['o'], round(like['w'] * 10)); W.path([W.q(p) for p in pts])
         self.added += W.out
-        self.edges.append(dict(a=a, b=b, cls=like['cls'], o=like['o'], w=like['w'], pts=pts,
+        self.names_added.append(like.get('name'))
+        self.edges.append(dict(a=a, b=b, cls=like['cls'], o=like['o'], w=like['w'], pts=pts, name=like.get('name'),
                                len=float(np.hypot(*np.diff(pts, axis=0).T).sum())))
 
     def unstripe(self, road):
@@ -201,6 +204,13 @@ class Region:
         out[self.nn_at] = self.nn + len(self.nodes) // 3
         for a, b, new in order:
             if a < self.edges_end: out[a:b] = new
+        if 'edges' in self.meta:
+            names = self.meta['names']
+            for name in self.names_added:
+                if name is not None and name not in names: names.append(name)
+            of = self.meta['edges'] + [-1] * (len(self.spans) - len(self.meta['edges']))
+            self.meta = dict(self.meta, edges=[v for k, v in enumerate(of[:len(self.spans)]) if k not in self.dropped]
+                                        + [-1 if name is None else names.index(name) for name in self.names_added])
         data = (np.array(out, np.int64) & 0xFFFF).astype('<u2').tobytes()
         if data != self.s.tobytes(): save(self.path, data, self.meta)
 
