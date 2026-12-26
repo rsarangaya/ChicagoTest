@@ -3,8 +3,10 @@
 // ground's, which stays there) with the portals at both ends.
 import { heightAt } from './regions.js';
 import { S } from './city.worker.js';
+import { PORTALS } from './portals.js';
 
 const DEPTH = 4.9, SLAB = 0.6, SIDE = 0.5, PARAPET = 1.0, STEP = 2;
+const RED = [186, 52, 40], WHITE = [226, 224, 216], DARK = [22, 21, 20];
 const ASPHALT = [90, 85, 80], DIM = [58, 55, 53], CONCRETE = [170, 166, 157], SHADE = [104, 101, 96], SOFFIT = [78, 76, 73];
 
 const sunk = (e) => !!e?.lv && e.lv.some((v, i) => i & 1 && v < -0.05);
@@ -34,12 +36,48 @@ function rows(e) {
   return out;
 }
 
-export function meshDips(m, col, t, city) {
+export function meshDips(m, col, t, city, simple) {
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const wall = (ax, az, bx, bz, y0, y1, c, st = S.plain) => {
     m.wall(ax, az, bx, bz, y0, y1, 0, 0, 0, 0, ...c, st);
     m.wall(bx, bz, ax, az, y0, y1, 0, 0, 0, 0, ...c, st);
   };
+  // a low red and white barrier from (ax, az) to (bx, bz): boards a metre long, on posts
+  const barrier = (ax, az, bx, bz, y) => {
+    const l = Math.hypot(bx - ax, bz - az), n = Math.max(2, Math.round(l));
+    for (let k = 0; k < n; k++) {
+      const x0 = ax + (bx - ax) * k / n, z0 = az + (bz - az) * k / n, x1 = ax + (bx - ax) * (k + 1) / n, z1 = az + (bz - az) * (k + 1) / n;
+      wall(x0, z0, x1, z1, y + 0.55, y + 0.95, k & 1 ? WHITE : RED);
+      if (!(k & 1)) wall(x0, z0, x0 + (x1 - x0) * 0.15, z0 + (z1 - z0) * 0.15, y, y + 0.55, CONCRETE);
+    }
+  };
+  // closed tunnel mouths (tools/portals.py): a concrete head, a dark inside and a barrier across
+  for (const [px, pz, y, dx, dz, w, depth] of PORTALS) {
+    if (!own(px, pz)) continue;
+    const hw = w / 2 + 0.3, out = hw + 0.6, top = y + 5.2, lintel = y + 4.3;
+    const at = (side, u, h) => [px - dz * side + dx * u, h, pz + dx * side + dz * u];
+    const face = (a, ua, b, ub, y0, y1, c, st) => { const p = at(a, ua, 0), q = at(b, ub, 0); wall(p[0], p[2], q[0], q[2], y0, y1, c, st); };
+    const flat = (a, b, u0, u1, h, c, up) => {
+      const q = [at(a, u0, h), at(a, u1, h), at(b, u1, h), at(b, u0, h)];
+      m.tri(q[0], q[1], q[2], ...c, S.plain, up); m.tri(q[0], q[2], q[3], ...c, S.plain, up);
+    };
+    for (const k of [-1, 1]) {
+      face(k * hw, 0, k * out, 0, y, top, CONCRETE, S.stone);             // jamb
+      face(k * out, 0, k * out, depth, y, top, CONCRETE, S.stone);        // outside
+      face(k * (hw - 0.02), 0, k * (hw - 0.02), depth, y, lintel, DARK);  // inside
+      const a = at(k * hw, 0, 0), b = at(k * hw, depth, 0);
+      col.wall(a[0], a[2], b[0], b[2], y, top);
+    }
+    face(-out, 0, out, 0, lintel, top, CONCRETE, S.stone);
+    face(-hw, depth, hw, depth, y, lintel, DARK);
+    face(-out, depth, out, depth, lintel, top, CONCRETE, S.stone);
+    flat(-out, out, 0, depth, top, SHADE, 1);
+    flat(-hw, hw, 0, depth, lintel, DARK, -1);
+    flat(-hw, hw, 0, depth, y + 0.016, DARK, 1);
+    const l = at(-hw, -0.6, 0), r = at(hw, -0.6, 0);
+    col.wall(l[0], l[2], r[0], r[2], y, lintel);
+    if (!simple) barrier(l[0], l[2], r[0], r[2], y);
+  }
   // the collider walks on what faces up and only stops rays on what faces down
   const deck = (u, v, w, up) => {
     const faces = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) > 0;
