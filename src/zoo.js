@@ -124,12 +124,25 @@ const KINDS = {
     for (let z = -0.6; z < 0.6; z += 0.28) box(b, -0.29, 0.75, z, 0.29, 1.36, z + 0.1, DARK);
   },
   rhino: (b) => {
-    beast(b, { leg: 0.55, w: 1.2, h: 1, len: 2.6, col: [152, 148, 142], leg2: [132, 128, 122], neck: [1.1, 1.35], head: 0.3, hw: 0.55 });
-    box(b, -0.38, 0.72, 1.25, 0.38, 1.5, 2.05, [160, 156, 150]); // the head, carried low
-    box(b, -0.24, 0.62, 2.05, 0.24, 1.14, 2.5, [142, 138, 132]); // the snout
-    box(b, -0.12, 1.14, 2.24, 0.12, 2.0, 2.48, [236, 228, 204]); // two horns
-    box(b, -0.09, 1.14, 1.9, 0.09, 1.66, 2.06, [236, 228, 204]);
-    for (const x of [-0.34, 0.22]) box(b, x, 1.5, 1.35, x + 0.12, 1.8, 1.48, [132, 128, 122]); // ears
+    const HIDE = [128, 126, 124], DIM = [110, 108, 106], HORN = [236, 228, 204];
+    // a side of the animal as a run of slices [z, belly, back, half width], joined: humped shoulders, dipped back
+    const body = (list, col) => {
+      for (let i = 0; i + 1 < list.length; i++) {
+        const [z0, a0, t0, w0] = list[i], [z1, a1, t1, w1] = list[i + 1];
+        b.both([-w0, t0, z0], [w0, t0, z0], [w1, t1, z1], [-w1, t1, z1], col);
+        b.both([-w0, a0, z0], [w0, a0, z0], [w1, a1, z1], [-w1, a1, z1], DIM);
+        for (const s of [-1, 1]) b.both([s * w0, a0, z0], [s * w1, a1, z1], [s * w1, t1, z1], [s * w0, t0, z0], col);
+      }
+      for (const [z, a, t, w] of [list[0], list[list.length - 1]]) b.both([-w, a, z], [w, a, z], [w, t, z], [-w, t, z], col);
+    };
+    for (const x of [-0.42, 0.42]) for (const z of [-0.85, 0.75]) box(b, x - 0.17, 0, z - 0.17, x + 0.17, 0.62, z + 0.17, DIM);
+    body([[-1.3, 0.85, 1.35, 0.4], [-0.9, 0.55, 1.6, 0.62], [0, 0.5, 1.38, 0.6], [0.75, 0.55, 1.78, 0.62], [1.3, 0.75, 1.35, 0.38]], HIDE);
+    body([[1.25, 0.7, 1.32, 0.3], [1.85, 0.45, 1.0, 0.27], [2.45, 0.32, 0.66, 0.18]], HIDE); // neck and head, carried low
+    for (const [z, y, h, w] of [[2.3, 0.68, 0.95, 0.17], [1.96, 0.9, 0.62, 0.13]]) {
+      const p = [[-w, y, z - w], [w, y, z - w], [w, y, z + w], [-w, y, z + w]], tip = [0, y + h, z + 0.12];
+      for (let i = 0; i < 4; i++) b.both(p[i], p[(i + 1) % 4], tip, tip, HORN);
+    }
+    for (const x of [-0.24, 0.24]) b.both([x - 0.08, 1.2, 1.5], [x + 0.08, 1.2, 1.5], [x, 1.55, 1.46], [x, 1.55, 1.46], DIM); // ears
   },
   giraffe: (b) => {
     beast(b, { leg: 1.9, w: 0.65, h: 0.85, len: 1.6, col: [212, 168, 92], neck: [4.5, 1.5], head: 0.55, hw: 0.28 });

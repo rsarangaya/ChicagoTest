@@ -43,6 +43,19 @@ export const SITES = [
   },
   { name: 'Lincoln Park Conservatory', x: -750, z: -3930, clear: rect(-797, -3998, -703, -3866) }, // zoo.js
   { name: 'South Pond', x: -566, z: -3316, clear: rect(-576, -3328, -556, -3304) }, // zoo.js: the boardwalk's arch
+  { // uchicago.js: the quadrangles, the chapel, the Mansueto dome, Robie House; the rest of the campus is the map's
+    name: 'University of Chicago', x: 2250, z: 11030, grounds: rect(1800, 10640, 2540, 11250),
+    clear: [
+      rect(2056, 10848, 2130, 10902), rect(2120, 10847, 2176, 10875), rect(2166, 10850, 2197, 10871), rect(2187, 10846, 2236, 10874), rect(2225, 10848, 2281, 10885),
+      rect(2277, 10845, 2296, 10864), rect(2270, 10844, 2308, 10907), rect(2127, 10885, 2166, 10928), rect(2210, 10883, 2237, 10926), rect(2057, 10892, 2105, 10974),
+      rect(2271, 10897, 2302, 10956), rect(2110, 10938, 2174, 10994), rect(2192, 10936, 2252, 10993), rect(2242, 10941, 2302, 10991), rect(2057, 10964, 2121, 11011),
+      rect(2065, 11006, 2092, 11083), rect(2058, 11079, 2097, 11142), rect(2114, 11096, 2170, 11145), rect(2099, 11134, 2138, 11154), rect(2242, 11094, 2289, 11127),
+      rect(2201, 11094, 2252, 11155), rect(2282, 11087, 2314, 11138), rect(2062, 11132, 2088, 11199), rect(2063, 11189, 2087, 11224), rect(2061, 11203, 2112, 11240),
+      rect(2102, 11204, 2155, 11240), rect(2144, 11203, 2233, 11240), rect(2222, 11200, 2278, 11237), rect(2288, 11185, 2311, 11221), rect(2273, 11210, 2315, 11239),
+      rect(2286, 11145, 2313, 11196), rect(2287, 11128, 2310, 11155), rect(2213, 11143, 2246, 11213), rect(2135, 11144, 2162, 11214), rect(2133, 10865, 2147, 10895),
+      rect(2216, 10863, 2230, 10893), rect(2377, 11116, 2423, 11213), rect(2401, 11138, 2423, 11161), rect(2466, 11005, 2517, 11034), rect(2059, 10740, 2111, 10818),
+    ],
+  },
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
@@ -87,6 +100,9 @@ const HAND = [
 
 /** May no business have a sign at (x, z): a landmark's ground, or one of the landmarks built by hand? */
 export const unsigned = (x, z) => cleared(x, z) || HAND.some(([hx, hz, a, b]) => Math.abs(x - hx) <= a && Math.abs(z - hz) <= b);
+
+/** Is (x, z) on a landmark's wider grounds (a campus, a historic district), where nothing has a shop front? */
+export const onGrounds = (x, z) => SITES.some((s) => s.grounds && inside(s.grounds, x, z));
 
 /** Is (x, z) on ground a site has taken over? */
 export const cleared = (x, z) => SITES.some((s) => (Array.isArray(s.clear[0]) ? s.clear.some((p) => inside(p, x, z)) : inside(s.clear, x, z)));
