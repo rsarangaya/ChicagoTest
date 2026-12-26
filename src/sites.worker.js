@@ -1,7 +1,7 @@
 // Builds one landmark of src/sites.js off the main thread: the message is its name, the answer what build() returns.
 import { lettering } from './signpaint.js';
 
-const MODULES = { 'Wrigley Field': () => import('./wrigley.js'), 'United Center': () => import('./unitedcenter.js'), 'Soldier Field': () => import('./soldierfield.js'), 'Rate Field': () => import('./ratefield.js'), 'Museum of Science and Industry': () => import('./msi.js'), 'Field Museum': () => import('./museums.js').then((m) => ({ build: m.fieldMuseum })), 'Shedd Aquarium': () => import('./museums.js').then((m) => ({ build: m.shedd })), 'Adler Planetarium': () => import('./museums.js').then((m) => ({ build: m.adler })), Kimball: () => import('./kimball.js'), Wrigleyville: () => import('./wrigleyville.js') };
+const MODULES = { 'Wrigley Field': () => import('./wrigley.js'), 'United Center': () => import('./unitedcenter.js'), 'Soldier Field': () => import('./soldierfield.js'), 'Rate Field': () => import('./ratefield.js'), 'Museum of Science and Industry': () => import('./msi.js'), 'Garfield Park Conservatory': () => import('./conservatory.js'), 'Field Museum': () => import('./museums.js').then((m) => ({ build: m.fieldMuseum })), 'Shedd Aquarium': () => import('./museums.js').then((m) => ({ build: m.shedd })), 'Adler Planetarium': () => import('./museums.js').then((m) => ({ build: m.adler })), Kimball: () => import('./kimball.js'), Wrigleyville: () => import('./wrigleyville.js') };
 
 // the buffers of everything typed in the answer, handed over rather than copied
 const buffers = (o, list = []) => {

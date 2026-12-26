@@ -21,6 +21,7 @@ export const SITES = [
     name: 'Museum of Science and Industry', x: 3569, z: 10915,
     clear: [3390, 10826, 3748, 10826, 3748, 10885, 3690, 10885, 3690, 10928, 3748, 10928, 3748, 11002, 3390, 11002],
   },
+  { name: 'Garfield Park Conservatory', x: -7615, z: 260, clear: [-7702, 134, -7537, 134, -7537, 345, -7702, 345] }, // conservatory.js
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
