@@ -63,6 +63,13 @@ export const SITES = [
       rect(1466, 21808, 1542, 21985), rect(1370, 22008, 1455, 22100),
     ],
   },
+  { // humboldt.js: the boathouse, with the ground before its arches kept clear of trees
+    name: 'Humboldt Boathouse', x: -6378, z: -2011, grounds: rect(-6440, -2050, -6316, -1966),
+    clear: [-6355, -1968, -6366, -1980, -6398, -1990, -6418, -1987, -6434, -2016, -6428, -2030, -6398, -2046, -6362, -2036, -6338, -2029, -6320, -1994, -6328, -1978],
+  },
+  // humboldt.js: the poles of the steel flags over Division Street
+  { name: 'Paseo Boricua East', x: -5145, z: -1556, clear: [rect(-5147, -1568, -5143, -1564.5), rect(-5147, -1548.5, -5143, -1545)] },
+  { name: 'Paseo Boricua West', x: -5962, z: -1547, clear: [rect(-5964, -1557.5, -5960, -1554), rect(-5964, -1538, -5960, -1534.5)] },
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
