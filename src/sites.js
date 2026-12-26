@@ -51,6 +51,16 @@ const inside = (p, x, z) => {
   return odd;
 };
 
+// The landmarks of src/landmarks.js, whose boxes stay in the map data (for collision): only no business hangs
+// its sign on them. x, z, half sizes.
+const HAND = [
+  [240.8, -1090.8, 45, 30], [-260.2, 115.8, 19, 19], [-206.1, 88, 19, 19], [129.6, -907.6, 10, 10], // 875 N Michigan, Marina City, Water Tower
+  [220.5, 701.5, 14, 14], [582.5, 1466, 25, 25], [1535, -300, 14, 16], // Cloud Gate, Buckingham Fountain, Centennial Wheel
+];
+
+/** May no business have a sign at (x, z): a landmark's ground, or one of the landmarks built by hand? */
+export const unsigned = (x, z) => cleared(x, z) || HAND.some(([hx, hz, a, b]) => Math.abs(x - hx) <= a && Math.abs(z - hz) <= b);
+
 /** Is (x, z) on ground a site has taken over? */
 export const cleared = (x, z) => SITES.some((s) => inside(s.clear, x, z));
 
