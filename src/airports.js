@@ -10,6 +10,7 @@
 // aircraft, the garages' decks and every colour.
 import { edges, panel, roof, made } from './museums.js';
 import { FIELDS, TERMINALS } from './airports_data.js';
+import { PORTALS } from './portals.js';
 
 const PAINT = [222, 222, 214], YELLOW = [224, 184, 40], FENCE = [178, 184, 188];
 const CONC = [192, 188, 180], GLASS = [70, 100, 124], MULL = [206, 210, 212], TRIM = [226, 228, 228], FLAT = [142, 140, 136], DECK = [176, 172, 164], DARK = [58, 60, 66], STEEL = [150, 156, 162], WHITE = [232, 234, 236];
@@ -95,10 +96,22 @@ function building(b, { t, h, lo, ring }, fine) {
     // open decks: slabs with a parapet, on columns round the edge
     const floors = Math.max(2, Math.round((h - base) / 3.3)), step = (h - base) / floors;
     for (const w of edges(ring)) {
-      for (let k = 1; k <= floors; k++) panel(b, w, 0, w.l, base + k * step - 0.5, base + k * step + 0.7, DECK);
+      // a tunnel mouth in this face (src/portals.js): no slab below its top (4.3 m) and no column runs across it
+      const gaps = [];
+      for (const [cx, cz, nx, nz, tx, tz, left, right] of PORTALS) {
+        const dx = cx - w.a[0], dz = cz - w.a[1], s = dx * w.t[0] + dz * w.t[1], turn = tx * w.t[0] + tz * w.t[1];
+        if (s < 0 || s > w.l || Math.abs(dx * w.out[0] + dz * w.out[1]) > 1) continue;
+        gaps.push([s + Math.min(-left * turn, right * turn) - 0.3, s + Math.max(-left * turn, right * turn) + 0.3]);
+      }
+      for (let k = 1; k <= floors; k++) {
+        const y0 = base + k * step - 0.5, y1 = y0 + 1.2;
+        let from = 0;
+        if (y0 < 4.6) for (const [g0, g1] of gaps.sort((p, q) => p[0] - q[0])) { if (g0 > from) panel(b, w, from, g0, y0, y1, DECK); from = g1; }
+        if (from < w.l) panel(b, w, from, w.l, y0, y1, DECK);
+      }
       panel(b, w, 0, w.l, base, h, DARK, -0.6);
       if (lo <= 1) b.wall(w.a, w.b, 0, h);
-      if (fine) for (let s = 1; s < w.l; s += 8) panel(b, w, s, s + 0.7, base, h, CONC, 0.04);
+      if (fine) for (let s = 1; s < w.l; s += 8) if (!gaps.some(([g0, g1]) => s + 0.7 > g0 && s < g1)) panel(b, w, s, s + 0.7, base, h, CONC, 0.04);
     }
     roof(b, ring, h, FLAT);
     return;

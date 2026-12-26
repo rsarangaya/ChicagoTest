@@ -7,6 +7,7 @@ import { openSource, regionsFor, tileJob, TILE } from '../src/regions.js';
 import { Collision } from '../src/collision.js';
 import { meshDips } from '../src/dips.js';
 import { PORTALS, RAMPS, RAISED } from '../src/portals.js';
+import { midway, terminal1, terminals23, terminal5 } from '../src/airports.js';
 
 globalThis.fetch = async (url) => {
   const p = fileURLToPath(url);
@@ -14,6 +15,13 @@ globalThis.fetch = async (url) => {
 };
 const source = await openSource(pathToFileURL(new URL('../public/', import.meta.url).pathname).href);
 const col = new Collision(), tiles = new Set(), regions = new Map();
+// a terminal stands in for the map's buildings (src/sites.js), so a mouth in its face has its wall from there
+for (const build of [midway, terminal1, terminals23, terminal5]) {
+  const job = build();
+  let r;
+  while (!(r = job.next()).done);
+  col.addTile(r.value.col);
+}
 const load = async (x, z) => {
   for (const dx of [-30, 30]) for (const dz of [-30, 30]) {
     const tx = Math.floor((x + dx) / TILE), tz = Math.floor((z + dz) / TILE), key = `${tx}_${tz}`;

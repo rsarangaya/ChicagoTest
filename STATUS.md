@@ -2,22 +2,19 @@
 
 Updated 2026-12-26. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/): build `9222320`, up to and including Midway Airport.
+**Live** (https://rsarangaya.github.io/ChicagoTest/): O'Hare and the road ends included.
 
 ## Now
 | Piece | Who | State |
 |---|---|---|
-| O'Hare | WORLD | built, all six tests passed on `4e73b6a`; **not live yet**, waiting to be pushed |
-| Roads that go nowhere, with tunnel ramps | MAP | committed on MAP's own copy (`3d0215e`), not reviewed, not on the branch; see below |
-| Helicopter and boat places | MOVE | started; the O'Hare helicopter starts inside the garage and cannot get out |
-| Dark strip on the far land, seen from high up | WORLD | started; older than the airports, cause not confirmed (far shadow map?) |
+| Helicopter and boat places | MOVE | in progress; the O'Hare helicopter starts inside the garage and cannot get out |
+| Dark strip on the far land, seen from high up | WORLD | in progress; older than the airports, cause not confirmed (far shadow map?) |
 | Calumet bridges and Skyway, harbours and beaches | WORLD | next, the last of PLAN 4d |
 | Underground, action, Godot | | after that, in the order of `PLAN.md` |
 
-**Road work waiting for review** (MAP's numbers, not checked by me yet): 6 missing links drawn (about 600 m), 904 short stubs taken up, 1,095 street ends with a kerb and
-a red and white barrier, park drives in one surface. The tunnel mouths, first built as dark boxes standing in the street, are redone: 10 in a building face, 15 sunk ramps,
-21 pieces taken up, 8 raised ends with a barrier, 2 plain street ends. To look at in the review: the pictures of the ramps, and two changes to `tools/test_life.mjs` in the
-same commit (the stop-sign sample needs 30 instead of 50, the road-levels car is picked on a flat road): a test must not be made easier without a good reason.
+**O'Hare and the road work are released (2026-12-26).** Roads (MAP): 6 missing links drawn (about 600 m), 904 short stubs taken up, 1,095 street ends with
+a kerb and a red and white barrier, park drives in one surface, tunnel mouths in building faces or as sunk ramps (MAP's counts). Reviewed: six tests, the
+dip, mouth and highway audits, and pictures of 4 ramps and 2 mouths near downtown; the other mouths were not looked at one by one.
 
 ## Owner's notes, third round, and the landmarks (2026-12-26)
 - Released: everything in the next two sections.
@@ -43,7 +40,7 @@ same commit (the stop-sign sample needs 30 instead of 50, the road-levels car is
 - Released 2026-12-26: **Pullman** (clock tower building, Hotel Florence, two blocks of row houses) and **Humboldt Park** (boathouse, two steel flags over
   Division Street). Sizes, colours and the flags' exact places are estimates.
 - Released 2026-12-26: **Midway** (marked runways, fence, terminal and concourses, tower, 27 parked airliners). Gates, tower, fence line and colours are estimates.
-- Tested, not live yet: **O'Hare** (whole airfield, marked runways, fence, terminals 1, 2, 3 and 5, tower, garage, 79 parked airliners). Details are estimates.
+- Released 2026-12-26: **O'Hare** (whole airfield, marked runways, fence, terminals 1, 2, 3 and 5, tower, garage, 79 parked airliners). Details are estimates.
 - None of these landmarks has been compared with photos.
 - Speed check in test_life: its limit (3.0 ms) was missed by 0.1 to 0.3 ms at Rate Field on a busy machine; the live version missed it by as much side by side.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate; 550 m of track under low road ramps.
