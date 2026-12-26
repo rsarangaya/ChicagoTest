@@ -16,7 +16,8 @@ import pack
 GRADE, HIGH, LOW, DEEP = 0.045, 6.6, 0.3, -8.0
 SUBWAY = 500   # m across: anything shorter tagged as tunnel is not one
 # short tunnels that are real, by name: (x0, z0, x1, z1) around them
-UNDERPASS = {"Red Line under the Dan Ryan's lanes into its median": (-460, 5150, -370, 5480)}
+UNDERPASS = {"Red Line under the Dan Ryan's lanes into its median": (-460, 5150, -370, 5480),
+             "Blue Line under the Eisenhower's eastbound lanes by Cicero": (-11280, 1930, -10900, 2100)}
 MIDWAY = (-9283, 11361)
 EMBANK = [box(-4600, -14700, -2500, -10000),     # Red and Purple north of Bryn Mawr
           box(-15000, -60, -11000, 520),         # Green along the Union Pacific west of Laramie
