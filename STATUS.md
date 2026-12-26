@@ -28,7 +28,9 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released 2026-12-26: **University of Chicago** (main quadrangles, Harper Library, Rockefeller Chapel, Mansueto dome, Robie House; outsides only).
 - Released 2026-12-26: **Pullman** (clock tower building, Hotel Florence, two blocks of row houses) and **Humboldt Park** (boathouse, two steel flags over
   Division Street). Sizes, colours and the flags' exact places are estimates.
-- In work: Midway, O'Hare, Calumet bridges and Skyway, harbours and beaches (WORLD), the last of PLAN 4d; closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
+- Released 2026-12-26: **Midway** (marked runways, fence, terminal and concourses, tower, 27 parked airliners). Gates, tower, fence line and colours are estimates.
+- Open: from high up (seen at Midway) a straight strip of the far land is drawn darker; older than the airport, cause not confirmed (far shadow map?).
+- In work: O'Hare, Calumet bridges and Skyway, harbours and beaches (WORLD), the last of PLAN 4d; closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
