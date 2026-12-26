@@ -21,6 +21,10 @@ function paint(c, s, w, h) {
   } else if (s.kind === 'name') { // a landmark's name in white on red, plain lettering
     fill('#a81c2c');
     write(s.lines[0], w / 2, h * 0.54, h * 0.68, '#fff', w * 0.94);
+  } else if (s.kind === 'board') { // a plain name board; several lines stand one above another
+    fill('#2a2420');
+    const step = h / s.lines.length;
+    s.lines.forEach((t, i) => write(t, w / 2, step * (i + 0.53), Math.min(step * 0.9, w * 0.92), '#f6e7bc', w * 0.94));
   } else if (s.kind === 'ticker') {
     fill('#14100c');
     write(s.lines[0], w / 2, h / 2, h * 0.62, '#ffb23a');

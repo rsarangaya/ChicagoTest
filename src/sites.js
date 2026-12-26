@@ -24,6 +24,7 @@ export const SITES = [
   { name: 'Garfield Park Conservatory', x: -7615, z: 260, clear: [-7702, 134, -7537, 134, -7537, 345, -7702, 345] }, // conservatory.js
   { name: 'Chinatown Gate', x: -499, z: 4043, clear: [-508.5, 4040, -489, 4040, -489, 4046, -508.5, 4046] }, // monuments.js
   { name: 'Logan Square Column', x: -6738, z: -4375, clear: [-6743, -4380, -6733, -4380, -6733, -4370, -6743, -4370] },
+  { name: 'Uptown', x: -2700, z: -8915, clear: [-2679, -8967.5, -2629.5, -8967.5, -2629.5, -8901, -2679, -8901] }, // uptown.js: the Aragon; the Green Mill's building stays
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
