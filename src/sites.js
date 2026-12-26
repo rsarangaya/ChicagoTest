@@ -11,6 +11,10 @@ export const SITES = [
     // x, z pairs: the ballpark between Waveland, Sheffield, Addison and Gallagher Way
     clear: [-2486, -6476, -2350, -6476, -2350, -6669, -2546, -6669, -2550, -6600, -2546, -6530, -2532, -6502, -2512, -6484],
   },
+  // the Museum Campus (museums.js), each in place of the map's footprint
+  { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
+  { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
+  { name: 'Adler Planetarium', x: 1605, z: 2515, clear: [1560, 2458, 1648, 2458, 1648, 2570, 1560, 2570] },
   {
     // Soldier Field (soldierfield.js): in place of the map's footprints
     name: 'Soldier Field', x: 769, z: 2960,

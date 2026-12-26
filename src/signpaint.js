@@ -24,6 +24,9 @@ function paint(c, s, w, h) {
   } else if (s.kind === 'ticker') {
     fill('#14100c');
     write(s.lines[0], w / 2, h / 2, h * 0.62, '#ffb23a');
+  } else if (s.kind === 'carved') { // letters cut in stone
+    fill('#e6e0d2');
+    write(s.lines[0], w / 2, h / 2, h * 0.7, '#4a443a');
   } else if (s.kind === 'video') {
     // bright: a screen that is on, indoors
     fill(s.bright ? '#2a5f9e' : '#101820');

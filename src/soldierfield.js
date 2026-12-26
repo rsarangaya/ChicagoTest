@@ -205,7 +205,7 @@ function boards(b, fine) {
 
 // ------------------------------------------------------------ the colonnades
 // a Doric column: tapered, fluted by its flat sides, a plain cushion and square slab on top, no base
-function column(b, x, z, y0, y1, r, sides) {
+export function column(b, x, z, y0, y1, r, sides) {
   const at = (i, y, rr) => [x + Math.cos(i / sides * Math.PI * 2) * rr, y, z + Math.sin(i / sides * Math.PI * 2) * rr];
   const neck = y1 - 0.9;
   for (let i = 0; i < sides; i++) {
