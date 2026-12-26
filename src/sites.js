@@ -56,6 +56,13 @@ export const SITES = [
       rect(2216, 10863, 2230, 10893), rect(2377, 11116, 2423, 11213), rect(2401, 11138, 2423, 11161), rect(2466, 11005, 2517, 11034), rect(2059, 10740, 2111, 10818),
     ],
   },
+  { // pullman.js: the Administration Building, the Hotel Florence and two blocks of row houses
+    name: 'Pullman', x: 1440, z: 21850, grounds: rect(1150, 21400, 1570, 22150),
+    clear: [
+      [1404, 21518, 1452, 21518, 1452, 21650, 1404, 21650], rect(1386, 21577, 1404, 21589), rect(1394, 21806, 1452, 21871),
+      rect(1466, 21808, 1542, 21985), rect(1370, 22008, 1455, 22100),
+    ],
+  },
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },
