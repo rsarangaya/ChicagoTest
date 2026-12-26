@@ -5,13 +5,21 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 **Live** (https://rsarangaya.github.io/ChicagoTest/, released 2026-12-25): the whole city, streamed, with everything below.
 **Next:** the rest of the owner's third round of notes (below), each live as soon as it passes. Then Wrigleyville and the other landmarks.
 
-## Owner's notes, third round (in work, 2026-12-25)
-- Cars stop on level crossings and trains pass through them: gates, bells, wait for room (LIFE).
-- Bus stops: one bench, in the shelter, on the ground, to sit on; bus stop signs with routes (LIFE).
+## Owner's notes, third round (in work, 2026-12-26)
+- Released: crossings, bus stops, incomplete buildings, announcements (next section).
 - Kimball: three tracks, island and side platform, station house, yard; then the other terminals and yards (MAP).
-- Buildings that look incomplete: search by script, fix by kind (WORLD).
-- Highway signs beside the exit signs: route shields, overhead guide signs, on-ramp signs, mile markers, speed limits (WORLD, after the buildings).
-- Train announcements by the browser's own voice; the CTA's recordings are not used, no licence found (LIFE).
+- Roads that go nowhere, first Lake Shore Drive: search the whole city by script, join or remove (MAP).
+- Highway signs beside the exit signs: route shields, guide signs, entrance signs, speed limits (WORLD, being checked).
+- People on pavements that the map lays along the rails, seen on the Pink Line in Cicero (LIFE).
+
+## Crossings, bus stops, buildings, announcements (released 2026-12-26)
+- **Level crossings** (src/crossings.js, src/xings.js baked by tools/bake_crossings.mjs, tools/test_crossings.mjs): 23 sites with gates, lamps, bell. Cars
+  wait until there is room behind; a train stops short of what is left on the tracks. A lowered arm gives way to the player's car.
+- **Bus stops**: one bench, the shelter's own, to sit on; a sign at all 49 stops with route and direction.
+- **Buildings**: 1,950 of 1,992 free-standing roofs got posts (42 left, over a road or against a wall). Pitched roofs follow the walls: 122,592 had a
+  fault, 12 left (tools/audit_buildings.mjs, audit_roofs.mjs). About +3.4% triangles.
+- **Announcements** aboard (src/voice.js): the browser's own speech, volume and on/off in Options. Not heard by anyone yet (no voices in the test browser).
+- test_life update time 0.55 -> 0.53 ms at reference pace, worst region frame 3.5 ms both.
 
 ## Wrigley Field and four fixes for the trains (released 2026-12-25)
 - **Wrigley Field** (src/wrigley.js; hook for more landmarks: src/sites.js, sites.worker.js, sitesview.js): marquee, two decks, ivy wall, scoreboard,
