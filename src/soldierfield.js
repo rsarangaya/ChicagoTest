@@ -176,14 +176,14 @@ function field(b, fine) {
   const W = 24.4, L = 54.86, Y = 0.9144, G = 50 * Y;
   // the surround, out to the first row
   const edge = ring(2);
-  for (let k = 0; k < M; k++) b.floor([CX, 0.135, CZ], P(edge[k], 0.135), P(edge[(k + 1) % M], 0.135), [CX, 0.135, CZ], GRASS);
-  for (let i = -10; i < 10; i++) flat(-W, i * 5 * Y, W, (i + 1) * 5 * Y, 0.15, i & 1 ? GRASS : GRASS2);
-  for (const s of [-1, 1]) flat(-W, Math.min(s * G, s * L), W, Math.max(s * G, s * L), 0.16, ZONE);
-  for (let i = -10; i <= 10; i++) flat(-W, i * 5 * Y - 0.07, W, i * 5 * Y + 0.07, 0.175, CHALK);
-  for (const x of [-W, W]) flat(x - 0.1, -L, x + 0.1, L, 0.18, CHALK);
-  for (const z of [-L, L]) flat(-W, z - 0.1, W, z + 0.1, 0.18, CHALK);
+  for (let k = 0; k < M; k++) b.floor([CX, 0.12, CZ], P(edge[k], 0.12), P(edge[(k + 1) % M], 0.12), [CX, 0.12, CZ], GRASS);
+  for (let i = -10; i < 10; i++) flat(-W, i * 5 * Y, W, (i + 1) * 5 * Y, 0.16, i & 1 ? GRASS : GRASS2);
+  for (const s of [-1, 1]) flat(-W, Math.min(s * G, s * L), W, Math.max(s * G, s * L), 0.2, ZONE);
+  for (let i = -10; i <= 10; i++) flat(-W, i * 5 * Y - 0.07, W, i * 5 * Y + 0.07, 0.23, CHALK);
+  for (const x of [-W, W]) flat(x - 0.1, -L, x + 0.1, L, 0.23, CHALK);
+  for (const z of [-L, L]) flat(-W, z - 0.1, W, z + 0.1, 0.23, CHALK);
   if (!fine) return;
-  for (let i = -49; i < 50; i++) if (i % 5) for (const x of [-3.1, 3.1]) flat(x - 0.45, i * Y - 0.04, x + 0.45, i * Y + 0.04, 0.185, CHALK);
+  for (let i = -49; i < 50; i++) if (i % 5) for (const x of [-3.1, 3.1]) flat(x - 0.45, i * Y - 0.04, x + 0.45, i * Y + 0.04, 0.23, CHALK);
   for (const s of [-1, 1]) { // goal posts
     const z = CZ + s * (L + 0.4);
     b.post(CX, z, 0.14, 3.05, 0.14, GOAL);
