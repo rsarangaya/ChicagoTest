@@ -12,11 +12,12 @@ import { Voice, spoken } from './voice.js';
 export const FLOOR = 7.6, ROOF = FLOOR + 2.55;
 export const CARS_PER = 4, CAR = 14.6, COUPLE = 0.5, LEN = CARS_PER * CAR + (CARS_PER - 1) * COUPLE;
 export const DOOR_V = 3.6, DOOR_W = 1.5, HALF_W = 1.42, HALF_L = CAR / 2;
-const DS = 3, NODE_R = 2.8, PINCH_R = 3.7, DWELL = 12, LAYOVER = 20, SPACING = 3200, LOOP_SPACING = 4400,   // wider on the lines that share the Loop's junctions
+const DS = 3, NODE_R = 2.8, PINCH_R = 3.7, DWELL = 8, LAYOVER = 20, SPACING = 3200, LOOP_SPACING = 4400,   // wider on the lines that share the Loop's junctions
    LEVEL = 4;
 const SLOTS = 16, NEAR = 800, KEEP = 950;   // trains with meshes, and how close to get or keep them
 const MARGIN = Math.ceil((LEN + 14) / DS);
-const ACC = 1.0, BRAKE = 1.0;
+// the L's own figures: 55 mph top speed, about 3 mph a second on and off the power
+const ACC = 1.3, BRAKE = 1.3, VTOP = 25, VCURVE = 7, LATERAL = 1.3, VAVG = 16;   // m/s, m/s2; VAVG: for the arrival times
 
 // Inside a car, in car space (u right, v forward). Benches run along both walls, a driver's cab closes the outer
 // end of the first and last car, and the other ends are open doorways into the next car.
@@ -83,7 +84,7 @@ function* lineSteps(LINES, STATIONS) {
     for (let k = 0; k < L.m; k++) {
       let d = head(Math.min(L.m - 1, k + 2)) - head(Math.max(0, k - 2));
       d = Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
-      v[k] = Math.max(5, Math.min(17, Math.sqrt(0.9 * 4 * DS / Math.max(d, 0.01))));
+      v[k] = Math.max(VCURVE, Math.min(VTOP, Math.sqrt(LATERAL * 4 * DS / Math.max(d, 0.01))));
       if (k % 512 === 511) yield;
     }
     for (let k = L.m - 2; k >= 0; k--) v[k] = Math.min(v[k], Math.sqrt(v[k + 1] ** 2 + 2 * BRAKE * DS));
@@ -665,7 +666,7 @@ export class Train {
     const room = Math.max(0, Math.min(toStop, auth, this.crossings?.room(t) ?? Infinity));
     const target = Math.min(vmax, Math.sqrt(2 * BRAKE * 0.85 * room));
     const dv = target - t.v;
-    t.v += Math.max(-2.2 * dt, Math.min(ACC * dt, dv));
+    t.v += Math.max(-2.6 * dt, Math.min(ACC * dt, dv));
     if (t.v < 0.15 && room < 0.4) t.v = 0;
     else if (t.v < 0.6 && room > 0.2) t.v = Math.min(0.6, t.v + ACC * dt);
     const step = Math.min(t.v * dt, room);
@@ -1209,14 +1210,14 @@ export class Train {
 
   /** Seconds until the next train reaches stop index si of line li, from where the trains are now; Infinity if none is coming. */
   eta(li, si) {
-    const L = this.lines[li], stop = L.stops[si], run = stop.head / 12 + si * (DWELL + 6);
+    const L = this.lines[li], stop = L.stops[si], run = stop.head / VAVG + si * (DWELL + 6);
     let best = Infinity;
     for (const t of this.trains) {
       if (t.line !== L) {   // one still on its way to the terminal this line starts from
         const from = t.line;
         if (!t.active || !from.next.includes(li)) continue;
         const end = from.stops[from.stops.length - 1];
-        const s = Math.max(0, end.head - t.s) / 12 + Math.max(0, from.stops.length - 1 - t.next) * (DWELL + 6) + LAYOVER - (t.atStop === end ? t.dwell : 0) + run;
+        const s = Math.max(0, end.head - t.s) / VAVG + Math.max(0, from.stops.length - 1 - t.next) * (DWELL + 6) + LAYOVER - (t.atStop === end ? t.dwell : 0) + run;
         if (s < best) best = s;
         continue;
       }
@@ -1224,7 +1225,7 @@ export class Train {
       if (t.atStop === stop) return 0;
       const d = stop.head - t.s;
       if (d < 0) continue;
-      const s = d / 12 + Math.max(0, si - t.next) * (DWELL + 6) - (t.atStop ? t.dwell : 0);
+      const s = d / VAVG + Math.max(0, si - t.next) * (DWELL + 6) - (t.atStop ? t.dwell : 0);
       if (s < best) best = s;
     }
     return Math.max(0, best);

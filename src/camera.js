@@ -60,7 +60,8 @@ export class CameraRig {
     this.last = new THREE.Vector3();
     this.tmp = new THREE.Vector3();
     this.dist = PROFILES.foot.dist;
-    this.idle = 0; this.kick = 0; this.speedFov = 0;
+    this.kick = 0; this.speedFov = 0;
+    this.ridden = null; this.riddenNone = true; this.heading = 0; this.settle = false;
     this.landSeq = 0; this.dipT = 10; this.dipAmp = 0;
     this.ready = false;
     this.mode = 'foot';
@@ -143,7 +144,7 @@ export class CameraRig {
     }
     if (!this.trainView) {
       if (aboard && input?.hit?.('KeyV') && !g.hud?.full) {
-        this.trainView = true; this.armed = false; this.held = 0; this.idle = 0; this.walled = this.soft = false;
+        this.trainView = true; this.armed = false; this.held = 0; this.walled = this.soft = false;
         this.backYaw = wrap(this.yaw - this._behind()); this.backPitch = this.pitch; // the look inside, against the car
         this.yaw = this._behind(); this.pitch = -0.25;
       }
@@ -302,23 +303,28 @@ export class CameraRig {
     this.yaw = wrap(this.yaw - mx * this.sensitivity);
     this.pitch = clamp(this.pitch - my * this.sensitivity * (this.invertY ? -1 : 1), -1.35, 1.2);
 
-    // vehicles: swing back behind after a moment without the mouse
+    // In a vehicle and in the train view the look turns with what is ridden and keeps the angle the mouse gave it:
+    // it never comes back by itself. Only on getting in does it settle behind, until the mouse is moved.
     const v = player.vehicle;
-    this.idle = mx || my ? 0 : this.idle + dt;
-    if (seen) {
-      this.pitch = clamp(this.pitch, -1.2, SIDE_PITCH);
-      const t = this.train3;
-      if (this.idle > 1.5 && t.v > 2) {
-        const r = clamp((this.idle - 1.5) * 2, 0, 1) * 2.4;
-        this.yaw = wrap(this.yaw + wrap(this._behind() - this.yaw) * damp(r, dt));
-        this.pitch += (-0.25 - this.pitch) * damp(r * 0.6, dt);
+    const ride = seen ? this.car3 : v;
+    if (ride) {
+      const to = seen ? this._behind() : v.yaw;
+      if (ride !== this.ridden) {
+        this.ridden = ride; this.heading = to;
+        this.settle = !seen && this.riddenNone;
       }
-    }
-    if (v && this.idle > 1.5 && v.speed > 2) {
-      const r = clamp((this.idle - 1.5) * 2, 0, 1) * (mode === 'car' ? 3.2 : 2.2);
-      this.yaw = wrap(this.yaw + wrap(v.yaw - this.yaw) * damp(r, dt));
-      this.pitch += ((mode === 'heli' ? -0.28 : -0.17) - this.pitch) * damp(r * 0.6, dt);
-    }
+      const turn = wrap(to - this.heading) * damp(8, dt);
+      this.heading = wrap(this.heading + turn);
+      this.yaw = wrap(this.yaw + turn);
+      if (mx || my) this.settle = false;
+      if (this.settle) {
+        this.yaw = wrap(this.yaw + wrap(to - this.yaw) * damp(6, dt));
+        this.pitch += ((mode === 'heli' ? -0.28 : -0.17) - this.pitch) * damp(4, dt);
+        if (Math.abs(wrap(to - this.yaw)) < 0.02) this.settle = false;
+      }
+    } else this.ridden = null;
+    this.riddenNone = !ride;
+    if (seen) this.pitch = clamp(this.pitch, -1.2, SIDE_PITCH);
 
     // pivot follows the focus with lag that does not depend on the frame rate
     const tx = f.x, ty = f.y + p.height, tz = f.z, s = this.pivot, l = this.last;

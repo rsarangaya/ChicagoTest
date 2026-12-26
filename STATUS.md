@@ -12,6 +12,12 @@ Updated 2026-12-26. Plan and order of work: `PLAN.md`.
 | Calumet bridges and Skyway, harbours and beaches | WORLD | next, the last of PLAN 4d |
 | Underground, action, Godot | | after that, in the order of `PLAN.md` |
 
+**Owner's notes, 2026-12-26, fourth round**
+- Released: trains at the L's own speed (25 m/s top, 1.3 m/s2, 8 s stops); the camera in a car, helicopter, boat or train view no longer comes back by itself.
+- In progress: station signs behind columns, missing platform railings, platform benches that cannot be used.
+- Queued: one-way streets going the wrong way (example: Drake at Irving Park); Irving Park Road's lanes jumping between 1 and 4 east to west;
+  businesses on the wrong side of the road; drive-throughs; turn signals on the player's car. Check the whole city, not only the examples.
+
 **O'Hare and the road work are released (2026-12-26).** Roads (MAP): 6 missing links drawn (about 600 m), 904 short stubs taken up, 1,095 street ends with
 a kerb and a red and white barrier, park drives in one surface, tunnel mouths in building faces or as sunk ramps (MAP's counts). Reviewed: six tests, the
 dip, mouth and highway audits, and pictures of 4 ramps and 2 mouths near downtown; the other mouths were not looked at one by one.
