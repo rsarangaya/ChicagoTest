@@ -114,7 +114,9 @@ export class FarShadow {
       const st = vec2(dot(wp, vR).sub(lo.x).div(FW), float(1).sub(dot(wp, vU).sub(lo.y).div(FH)));
       const size = vec2(MAP_W, MAP_H);
       const tc = st.mul(size).sub(0.5), i = floor(tc).add(0.5), f = fract(tc);
-      const z = dot(wp, vF).sub(lo.z).div(FD).sub(bias);
+      // The picture reaches further over the ground than the depth range does (some 580 m on the side away from
+      // the sun). Past the far plane an empty texel (1) must still read as lit, or a dark strip lies across the land.
+      const z = min(dot(wp, vF).sub(lo.z).div(FD).sub(bias), 1);
       const tap = (x, y) => map.sample(i.add(vec2(x, y)).div(size)).level(0).x.greaterThanEqual(z).toFloat();
       const s = mix(mix(tap(0, 0), tap(1, 0), f.x), mix(tap(0, 1), tap(1, 1), f.x), f.y);
       const inside = st.x.greaterThan(0).and(st.x.lessThan(1)).and(st.y.greaterThan(0)).and(st.y.lessThan(1));
