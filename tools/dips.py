@@ -34,6 +34,61 @@ LINKS = {
 }
 
 
+# Repairs from tools/audit_roads.py (points are graph nodes).
+# one-way streets that the data has running into, or out of, the same point from both sides: open both ways
+TWO_WAY = [(-15891.1, -4115.4), (-14971.0, 2617.5), (933.4, 10440.9)]
+# 6 m of road left over beside the road it branches from: (its two ends)
+LEFT_OVER = [((-8339.1, 15605.7), (-8343.9, 15602.8)), ((2357.5, 8005.8), (2363.3, 8005.8))]
+# roads that meet at different heights: they all meet at this one
+STEPS = {(-1823.4, -11.1): 1.9, (-2154.2, 1472.5): 3.1, (994.8, -310.7): 4.7}
+BLEND = 0.06   # slope on which a road takes up such a difference
+
+
+def open_both_ways(city, p):
+    R = Region(city, p)
+    for k, e in enumerate(R.edges):
+        if e['o'] and min(math.dist(e['pts'][0], p), math.dist(e['pts'][-1], p)) < 0.6:
+            e['o'] = 0; R.flags[k] = 0
+    R.write()
+
+
+def drop(city, a, b):
+    R = Region(city, a)
+    gone = [k for k, e in enumerate(R.edges) if math.dist(e['pts'][0], a) < 0.6 and math.dist(e['pts'][-1], b) < 0.6
+            or math.dist(e['pts'][0], b) < 0.6 and math.dist(e['pts'][-1], a) < 0.6]
+    if not gone: return
+    heights = R.profiles()
+    assert gone[0] not in heights
+    heights = {k - (k > gone[0]): v for k, v in heights.items()}
+    R.dropped = gone[:1]
+    R.write(R.height_words(heights))
+
+
+def meet(city, p, y):
+    # the roads of one node may be filed in neighbouring regions
+    around = {(int((p[0] + dx) // REGION), int((p[1] + dz) // REGION)) for dx in (-300, 300) for dz in (-300, 300)}
+    for rx, rz in sorted(around):
+        if os.path.exists(f'{city}/r_{rx}_{rz}.json'): meet_in(city, (rx, rz), p, y)
+
+
+def meet_in(city, region, p, y):
+    R = Region(city, ((region[0] + 0.5) * REGION, (region[1] + 0.5) * REGION))
+    heights = R.profiles()
+    for k, e in enumerate(R.edges):
+        for end in (0, -1):
+            if math.dist(e['pts'][end], p) >= 0.6: continue
+            L = e['len']
+            prof = heights.get(k, [(0.0, 0.0), (L, 0.0)])
+            have = prof[end][1]
+            if abs(have - y) < 0.05: continue
+            reach = min(L, abs(y - have) / BLEND)
+            s0 = [v for v, _ in prof]; h0 = [h for _, h in prof]
+            far = (lambda v: v) if end == 0 else (lambda v: L - v)
+            marks = sorted(set(s0) | {round(far(reach), 1)})
+            heights[k] = [(v, float(np.interp(v, s0, h0)) + (y - have) * max(0.0, 1 - far(v) / reach)) for v in marks]
+    R.write(R.height_words(heights))
+
+
 class Region:
     """A region file opened for adding roads and cutting or paving its ground."""
     def __init__(self, city, p):
@@ -46,10 +101,29 @@ class Region:
         for e in self.edges: e['len'] = float(np.hypot(*np.diff(e['pts'], axis=0).T).sum())
         u = self.u = self.s.view('<u2')
         i = self.tiles[-1]['trees'][0][1]; self.ne_at = i + 1 + 3 * int(u[i]); j = self.ne_at + 1
+        self.spans, self.flags, self.dropped = [], {}, []
         for _ in range(int(u[self.ne_at])):
-            j += 5; j += 1 + 2 * int(u[j])
+            a = j; j += 5; j += 1 + 2 * int(u[j]); self.spans.append((a, j))
         self.edges_end, self.added, self.swaps = j, [], []
         self.nn_at, self.nn, self.nodes = i, int(u[i]), []
+
+    def profiles(self):
+        """edge -> [(metres along, height)] of the raised and sunk ones."""
+        u, j, out = self.u, self.heights_at, {}
+        for _ in range(int(u[j]) if j < len(u) else 0):
+            if j == self.heights_at: j += 1
+            k, n = int(u[j]), int(u[j + 1]); v = self.s[j + 2:j + 2 + 2 * n].astype(float).reshape(n, 2); j += 2 + 2 * n
+            out[k] = list(zip((np.cumsum(v[:, 0]) / 10).tolist(), (v[:, 1] / 10).tolist()))
+        return out
+
+    def height_words(self, profiles):
+        out = [len(profiles)]
+        for k in sorted(profiles):
+            out += [k, len(profiles[k])]
+            last = 0
+            for v, h in profiles[k]:
+                q = round(v * 10); out += [q - last, round(h * 10)]; last = q
+        return out
 
     def add_node(self, p):
         self.nodes += [int(v) for v in levels_writer(self.rx, self.rz).q(p)] + [0]
@@ -116,8 +190,13 @@ class Region:
         for a, b, new in order:   # what lies after the graph (parking lots) first: adding roads moves it
             if a >= self.edges_end: words[a:b] = new; heights_at += len(new) - (b - a)
         heights = height_words if height_words is not None else words[heights_at:]
-        out = words[:self.edges_end] + self.added + words[self.edges_end:heights_at] + heights
-        out[self.ne_at] = len(self.edges)
+        kept = []
+        for k, (a, b) in enumerate(self.spans):
+            if k in self.dropped: continue
+            record = words[a:b]
+            if k in self.flags: record[3] = self.flags[k]
+            kept += record
+        out = words[:self.ne_at] + [len(self.edges) - len(self.dropped)] + kept + self.added + words[self.edges_end:heights_at] + heights
         out[self.ne_at:self.ne_at] = self.nodes
         out[self.nn_at] = self.nn + len(self.nodes) // 3
         for a, b, new in order:
@@ -273,3 +352,6 @@ if __name__ == '__main__':
     city = sys.argv[sys.argv.index('--city') + 1] if '--city' in sys.argv else os.path.join(os.path.dirname(__file__), '..', 'public', 'city')
     for name, gap in DIPS.items(): apply(city, name, gap)
     for name, gap in LINKS.items(): link(city, name, gap)
+    for p in TWO_WAY: open_both_ways(city, p)
+    for a, b in LEFT_OVER: drop(city, a, b)
+    for p, y in STEPS.items(): meet(city, p, y)
