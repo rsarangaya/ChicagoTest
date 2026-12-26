@@ -16,8 +16,11 @@ const buffers = (o, list = []) => {
   return list;
 };
 
+// the bridges over the Calumet and the lakefront: many sites, two modules, so they are asked for by name
+const lakeAndRiver = (name) => () => import('./calumet.js').then(async (m) => ({ build: m.calumet(name) ?? (await import('./lakefront.js')).lakefront(name) }));
+
 async function answer(name) {
-  const job = (await MODULES[name]()).build();
+  const job = (await (MODULES[name] ?? lakeAndRiver(name))()).build();
   let step = job.next();
   while (!step.done) step = job.next();
   const made = step.value;

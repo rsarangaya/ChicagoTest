@@ -8,9 +8,14 @@ Updated 2026-12-26. Plan and order of work: `PLAN.md`.
 | Piece | Who | State |
 |---|---|---|
 | Helicopter and boat places | MOVE | released 2026-12-26 (tools/check_spawns.mjs); left: the Grand Tour helicopter starts beside a park tree |
-| Dark strip on the far land, seen from high up | WORLD | in progress; older than the airports, cause not confirmed (far shadow map?) |
-| Calumet bridges and Skyway, harbours and beaches | WORLD | next, the last of PLAN 4d |
+| Dark strip on the far land, seen from high up | WORLD | fixed, not live: land past the far shadow map's depth range read as shadowed |
+| Calumet bridges and Skyway, harbours and beaches | WORLD | built, not live: see below |
 | Underground, action, Godot | | after that, in the order of `PLAN.md` |
+
+**Calumet, Skyway, harbours, beaches** (WORLD): four bascule bridges, seven rail or road lift bridges, the Skyway's truss on the road's own deck (23 m over the
+water, the real one is 38 m), ten harbours with docks, gangways and about 5,600 boats, 16 beaches with chairs, umbrellas, nets and buoys, the North Avenue and
+63rd Street beach houses, the Chicago Harbor Lighthouse. Positions and docks are the map's; shapes, sizes, colours, which boats are where and which lift span
+stands raised are estimates. Not compared with photos. Landmark roofs are solid from above (they let the player and helicopters through).
 
 **Owner's notes, 2026-12-26, fourth round**
 - Released: trains at the L's own speed (25 m/s top, 1.3 m/s2, 8 s stops); the camera in a car, helicopter, boat or train view no longer comes back by itself.

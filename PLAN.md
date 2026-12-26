@@ -179,7 +179,8 @@ All of Chicago inside the city limits at 1:1 (O'Hare to Hegewisch), streamed aro
 - **Live:** Wrigley Field, United Center, Soldier Field, Museum Campus, Rate Field, Museum of Science and Industry, Garfield Park Conservatory, Chinatown gate, Logan Square column,
   Uptown and Aragon, Lincoln Park Zoo, University of Chicago, Pullman, Humboldt Park, Midway.
 - **Tested, not live yet:** O'Hare.
-- **Still to build:** Calumet bridges, Chicago Skyway, harbours and beaches.
+- **Built, not reviewed or live:** Calumet bridges and the Skyway's truss (`src/calumet.js`), harbours, beaches and the harbour light (`src/lakefront.js`;
+  `tools/lakefront.py` makes `src/lakefront_data.js` from the map's source).
 - Rules learnt: stand on the map's outline; openings over paths; no trees, signs or shop windows left from the building replaced (checked on the running game's lists, not on the
   rule alone); a view of each in `tools/audit_flicker.mjs`; what is not in a source is reported as an estimate.
 
