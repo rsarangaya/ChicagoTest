@@ -11,7 +11,7 @@ import { meshTracks, setTracks } from './tracks.js';
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
 export const S = {
   plain: 0, roof: 6, asphalt: 7, walk: 8, grass: 9, sand: 10, ballast: 11,
-  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18, lot: 19, track: 20,
+  stone: 12, paint: 13, metal: 14, wood: 15, under: 16, house: 17, industrial: 18, lot: 19, track: 20, lit: 21,
 };
 // building style bytes 6 (house) and 7 (industrial) of the map data
 const HOUSE = 6, INDUSTRIAL = 7;

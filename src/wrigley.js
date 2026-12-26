@@ -71,6 +71,12 @@ export class Build {
     m.vert(c[0], c[1], c[2], nx, ny, nz, c[0], c[2], col[0], col[1], col[2], st);
     m.ix.push(k, k + 1, k + 2);
   }
+  // what `draw` adds is lit from inside: `share` of its own colour is given off (materials.js)
+  lit(share, draw) {
+    const m = this.m, from = m.count;
+    draw();
+    for (let i = from; i < m.count; i++) { m.t[i * 4 + 3] = S.lit; m.uv[i * 2] = share; }
+  }
   quad(a, b, c, d, col, st) { this.tri(a, b, c, col, st); this.tri(a, c, d, col, st); }
   both(a, b, c, d, col, st) { this.quad(a, b, c, d, col, st); this.quad(d, c, b, a, col, st); }
   // a quad seen from above, whatever order it is given in; walk: also a floor
@@ -90,7 +96,7 @@ export class Build {
       this.c.tri(...p, ...x, ...y);
     }
   }
-  soffit(a, b, c, d, col = SOFFIT) { this.quad(...down(a, b, c, d), col); this.lid(a, b, c, d); }
+  soffit(a, b, c, d, col = SOFFIT) { this.lit(0.6, () => this.quad(...down(a, b, c, d), col)); this.lid(a, b, c, d); }
   // a box standing on the line a -> b (x, z), `w` thick
   bar(a, b, y0, y1, w, col) {
     const l = gap(a, b) || 1, nx = -(b[1] - a[1]) / l * w / 2, nz = (b[0] - a[0]) / l * w / 2;
@@ -164,7 +170,7 @@ function* grandstand(b) {
     const s = G[i], n = G[i + 1], stair = stairs.includes(s);
     // concourse floor and the walk along the field wall
     b.floor(at(s, 0, WALK), at(n, 0, WALK), at(n, LOW0, WALK), at(s, LOW0, WALK), CONCRETE, 1);
-    b.floor(at(s, INNER, WALK), at(n, INNER, WALK), at(n, n.W, WALK), at(s, s.W, WALK), CONCRETE, 1);
+    b.lit(0.2, () => b.floor(at(s, INNER, WALK), at(n, INNER, WALK), at(n, n.W, WALK), at(s, s.W, WALK), CONCRETE, 1));
     // lower bowl, its underside, the cross aisle
     b.floor(at(s, LOW0, WALK), at(n, LOW0, WALK), at(n, LOW1, CROSS), at(s, LOW1, CROSS), CONCRETE, 1);
     b.soffit(at(s, INNER, lowY(INNER) - 0.3), at(n, INNER, lowY(INNER) - 0.3), at(n, LOW1, CROSS - 0.3), at(s, LOW1, CROSS - 0.3));
@@ -188,8 +194,8 @@ function* grandstand(b) {
       b.bar(xz(at(s, CROSS1, 0)), xz(at(n, CROSS1, 0)), CROSS - 0.3, CROSS + 0.12, 0.16, CREAM);
     }
     // upper deck: floor, front fascia, underside, top walk and its rails
-    b.floor(at(s, UP0, UPPER0), at(n, UP0, UPPER0), at(n, UP1, UPPER1), at(s, UP1, UPPER1), CONCRETE, 1);
-    b.floor(at(s, UP1, UPPER1), at(n, UP1, UPPER1), at(n, BACK, UPPER1), at(s, BACK, UPPER1), CONCRETE, 1);
+    b.lit(0.15, () => b.floor(at(s, UP0, UPPER0), at(n, UP0, UPPER0), at(n, UP1, UPPER1), at(s, UP1, UPPER1), CONCRETE, 1));
+    b.lit(0.15, () => b.floor(at(s, UP1, UPPER1), at(n, UP1, UPPER1), at(n, BACK, UPPER1), at(s, BACK, UPPER1), CONCRETE, 1));
     b.soffit(at(s, UP0, UPPER0 - 0.4), at(n, UP0, UPPER0 - 0.4), at(n, UP1, UPPER1 - 0.4), at(s, UP1, UPPER1 - 0.4));
     b.soffit(at(s, UP1, UPPER1 - 0.4), at(n, UP1, UPPER1 - 0.4), at(n, BACK, UPPER1 - 0.4), at(s, BACK, UPPER1 - 0.4));
     b.both(at(s, UP0, UPPER0 - 0.5), at(n, UP0, UPPER0 - 0.5), at(n, UP0, UPPER0 + 0.5), at(s, UP0, UPPER0 + 0.5), TRIM);

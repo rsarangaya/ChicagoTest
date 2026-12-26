@@ -25,8 +25,9 @@ function paint(c, s, w, h) {
     fill('#14100c');
     write(s.lines[0], w / 2, h / 2, h * 0.62, '#ffb23a');
   } else if (s.kind === 'video') {
-    fill('#101820');
-    fill('#1d3550', w * 0.04, h * 0.08, w * 0.92, h * 0.84);
+    // bright: a screen that is on, indoors
+    fill(s.bright ? '#2a5f9e' : '#101820');
+    fill(s.bright ? '#4d9be6' : '#1d3550', w * 0.04, h * 0.08, w * 0.92, h * 0.84);
     write(s.lines[0] ?? 'WRIGLEY FIELD', w / 2, h / 2, h * 0.2, '#e8eef4');
   } else if (s.kind === 'clock') {
     fill('#1c4634');

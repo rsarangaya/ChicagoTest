@@ -335,6 +335,8 @@ const surface = Fn(() => {
     const V = normalize(cameraPosition.sub(P));
     const fres = pow(float(1).sub(clamp(dot(normalWorld, V), 0, 1)), 5);
     refl.assign(F0.add(float(1).sub(F0).mul(fres).mul(0.7)).mul(win));
+  }).ElseIf(st.greaterThan(20.5), () => { // lit from inside (landmarks): q.x is the share of its own light
+    col.assign(base);
   }).ElseIf(st.greaterThan(19.5), () => { // tracks (tracks.js): q is metres across and along, the tint says which ribbon
     const u = q.x, v = q.y, wu = max(fq.x, 1e-4), wv = fq.y;
     // share of a pixel wu wide at d that a band of half width h covers: thin rails fade instead of shimmering
@@ -434,7 +436,7 @@ const surface = Fn(() => {
 
   // street canyons: walls darken towards the ground
   const vertical = float(1).sub(abs(normalWorld.y));
-  const ao = mix(float(1), smoothstep(0, 22, P.y).mul(0.3).add(0.7), vertical.mul(st.lessThan(11.5).or(st.greaterThan(16.5)).select(float(1), float(0))));
+  const ao = mix(float(1), smoothstep(0, 22, P.y).mul(0.3).add(0.7), vertical.mul(st.lessThan(11.5).or(st.greaterThan(16.5).and(st.lessThan(20.5))).select(float(1), float(0))));
   return vec4(col.mul(ao).mul(float(1).sub(refl)), refl);
 });
 
@@ -455,6 +457,9 @@ const mirrored = Fn(() => {
   const block = float(1).sub(smoothstep(top.sub(aa), top.add(aa), R.y)).mul(float(1).sub(smoothstep(50, 350, dist)));
   return mix(soft, town.mul(0.85), block.mul(0.55));
 });
+
+// what a lit interior gives off of its own colour, without a light and in the same draw call
+const ownLight = styleNode.greaterThan(20.5).select(uv().x, float(0));
 
 const lambert = (opts) => new THREE.MeshLambertNodeMaterial(opts);
 
@@ -481,7 +486,7 @@ export function createMaterials(far) {
   const surf = surface();
   const city = lambert();
   city.colorNode = surf.xyz;
-  city.emissiveNode = mirrored().mul(surf.w);
+  city.emissiveNode = mirrored().mul(surf.w).add(surf.xyz.mul(ownLight));
   joinFarShadow(city, far);
 
   // paint and rails sit just above the road

@@ -26,6 +26,8 @@ const GLASS = [70, 100, 120], PANE = [112, 150, 170], FRAME = [206, 208, 204], S
 const ROOF = [146, 148, 146], CEIL = [88, 88, 92], RIB = [120, 122, 126], FLOOR = [168, 162, 150];
 const WOOD = [190, 142, 90], PAINT = [156, 40, 44], CHALK = [244, 242, 234], SEAT = [172, 34, 46], STEP = [150, 146, 138];
 const LAMP = [255, 244, 214], RIM = [230, 110, 30], BOARD = [30, 32, 38];
+// the own light of what is inside (Build.lit): the court brightest, the vault darkest, the lamps glowing
+const LIT = { court: 1, floor: 0.55, seat: 0.65, wall: 0.4, atrium: 0.35, vault: 0.12, lamp: 1.6 };
 
 const points = (list) => { const p = []; for (let i = 0; i < list.length; i += 2) p.push([list[i], list[i + 1]]); return p; };
 
@@ -62,7 +64,7 @@ function facade(b) {
       : [[0, w.l, 0]];
     for (const [t0, t1, y0] of pieces) {
       panel(b, w, t0, t1, y0, EAVE + 1, BUFF, 0);
-      face(b, ...[[t0, y0], [t1, y0], [t1, EAVE], [t0, EAVE]].map(([s, y]) => [w.a[0] + (w.b[0] - w.a[0]) * s / w.l - w.out[0] * 0.3, y, w.a[1] + (w.b[1] - w.a[1]) * s / w.l - w.out[1] * 0.3]), [-w.out[0], 0, -w.out[1]], INNER);
+      b.lit(LIT.wall, () => face(b, ...[[t0, y0], [t1, y0], [t1, EAVE], [t0, EAVE]].map(([s, y]) => [w.a[0] + (w.b[0] - w.a[0]) * s / w.l - w.out[0] * 0.3, y, w.a[1] + (w.b[1] - w.a[1]) * s / w.l - w.out[1] * 0.3]), [-w.out[0], 0, -w.out[1]], INNER));
       const at = (s) => [w.a[0] + (w.b[0] - w.a[0]) * s / w.l, w.a[1] + (w.b[1] - w.a[1]) * s / w.l];
       if (y0 === 0) { b.wall(at(t0), at(t1), 0, EAVE); panel(b, w, t0, t1, 0, 3.6, BASE, 0.06); }
     }
@@ -101,10 +103,10 @@ function roof(b, fine) {
   for (let i = 0; i < N; i++) {
     const [za, ya] = at(i), [zb, yb] = at(i + 1), n = [0, zb - za, -(yb - ya)];
     face(b, [x0, ya, za], [x1, ya, za], [x1, yb, zb], [x0, yb, zb], n, ROOF);
-    if (fine) face(b, [x0, ya - 0.2, za], [x1, ya - 0.2, za], [x1, yb - 0.2, zb], [x0, yb - 0.2, zb], n.map((v) => -v), CEIL);
+    if (fine) b.lit(LIT.vault, () => face(b, [x0, ya - 0.2, za], [x1, ya - 0.2, za], [x1, yb - 0.2, zb], [x0, yb - 0.2, zb], n.map((v) => -v), CEIL));
     for (const [x, side] of [[x0, -1], [x1, 1]]) {
       face(b, [x, EAVE, za], [x, EAVE, zb], [x, yb, zb], [x, ya, za], [side, 0, 0], BUFF);
-      if (fine) face(b, [x - side * 0.2, EAVE, za], [x - side * 0.2, EAVE, zb], [x - side * 0.2, yb, zb], [x - side * 0.2, ya, za], [-side, 0, 0], INNER);
+      if (fine) b.lit(LIT.vault * 2, () => face(b, [x - side * 0.2, EAVE, za], [x - side * 0.2, EAVE, zb], [x - side * 0.2, yb, zb], [x - side * 0.2, ya, za], [-side, 0, 0], INNER));
     }
   }
   if (!fine) return;
@@ -113,7 +115,7 @@ function roof(b, fine) {
     for (let i = 0; i < N; i++) {
       const [za, ya] = at(i), [zb, yb] = at(i + 1), n = [0, zb - za, -(yb - ya)];
       face(b, [x - 0.3, ya + 0.12, za], [x + 0.3, ya + 0.12, za], [x + 0.3, yb + 0.12, zb], [x - 0.3, yb + 0.12, zb], n, BUFF2);
-      face(b, [x - 0.25, ya - 0.5, za], [x + 0.25, ya - 0.5, za], [x + 0.25, yb - 0.5, zb], [x - 0.25, yb - 0.5, zb], n.map((v) => -v), RIB);
+      b.lit(LIT.vault, () => face(b, [x - 0.25, ya - 0.5, za], [x + 0.25, ya - 0.5, za], [x + 0.25, yb - 0.5, zb], [x - 0.25, yb - 0.5, zb], n.map((v) => -v), RIB));
     }
   }
 }
@@ -133,7 +135,7 @@ function atrium(b, fine) {
     face(b, [a[0], y0, a[1]], [c[0], y0, c[1]], [c[0], AH, c[1]], [a[0], AH, a[1]], [n[0], 0, n[1]], PANE);
     if (!fine) return;
     const q = (v, y) => [v[0] - n[0] * 0.1, y, v[1] - n[1] * 0.1];
-    face(b, q(a, y0), q(c, y0), q(c, AH), q(a, AH), [-n[0], 0, -n[1]], GLASS);
+    b.lit(LIT.atrium, () => face(b, q(a, y0), q(c, y0), q(c, AH), q(a, AH), [-n[0], 0, -n[1]], PANE));
     for (let i = 0; i <= k; i++) b.post(a[0] + (c[0] - a[0]) * i / k + n[0] * 0.08, a[1] + (c[1] - a[1]) * i / k + n[1] * 0.08, y0, AH, 0.08, FRAME);
     for (let y = 4.6; y < AH; y += 4.5) if (y > y0 + 0.1) b.bar([a[0] + n[0] * 0.08, a[1] + n[1] * 0.08], [c[0] + n[0] * 0.08, c[1] + n[1] * 0.08], y - 0.15, y + 0.15, 0.12, FRAME);
     if (y0 === 0) b.wall(a, c, 0, AH);
@@ -146,7 +148,7 @@ function atrium(b, fine) {
   }
   b.m.flat(ATRIUM.slice(), null, AH, 1, ROOF[0], ROOF[1], ROOF[2], S.roof, null);
   if (!fine) return;
-  b.m.flat(ATRIUM.slice(), null, AH - 0.2, -1, FRAME[0], FRAME[1], FRAME[2], S.plain, null);
+  b.lit(LIT.atrium, () => b.m.flat(ATRIUM.slice(), null, AH - 0.2, -1, FRAME[0], FRAME[1], FRAME[2], S.plain, null));
   const x = EAST((GATE[0] + GATE[1]) / 2);
   b.bar([x + 1.6, GATE[0] - 1], [x + 1.6, GATE[1] + 1], 4.9, 5.3, 3.4, FRAME);
   for (const z of [GATE[0] - 0.8, GATE[1] + 0.8]) { b.post(EAST(z) + 3, z, 0, 5, 0.14, STEEL); b.c.post(EAST(z) + 3, z, 0.14, 5); }
@@ -174,11 +176,11 @@ function bowl(b) {
       for (let k = 0; k < N; k++) {
         const p = R[i][k], q = R[i][(k + 1) % N], u = R[i + 1][k], v = R[i + 1][(k + 1) % N];
         if (open && tunnel(R[0][k], R[0][(k + 1) % N])) continue;
-        b.floor([p[0], ya, p[1]], [q[0], ya, q[1]], [v[0], yb, v[1]], [u[0], yb, u[1]], k % 9 === 0 ? STEP : CEIL, 1);
+        b.lit(k % 9 === 0 ? LIT.floor : LIT.wall, () => b.floor([p[0], ya, p[1]], [q[0], ya, q[1]], [v[0], yb, v[1]], [u[0], yb, u[1]], k % 9 === 0 ? STEP : CEIL, 1));
         if (k % 9 === 0) continue; // an aisle
         const m = (s, t, f) => [s[0] + (t[0] - s[0]) * f, s[1] + (t[1] - s[1]) * f];
         const a = m(p, u, 0.45), c = m(q, v, 0.45), y = ya + (yb - ya) * 0.45;
-        b.both([a[0], y, a[1]], [c[0], y, c[1]], [c[0], y + 0.55, c[1]], [a[0], y + 0.55, a[1]], SEAT);
+        b.lit(LIT.seat, () => b.both([a[0], y, a[1]], [c[0], y, c[1]], [c[0], y + 0.55, c[1]], [a[0], y + 0.55, a[1]], SEAT));
       }
     }
     return R;
@@ -188,14 +190,14 @@ function bowl(b) {
   for (let k = 0; k < N; k++) {
     const j = (k + 1) % N, p = back[k], q = back[j], u = mid[k], v = mid[j];
     // the walk between the tiers, and the walls that close the lower one's back and the upper one's top
-    b.floor([p[0], 10, p[1]], [q[0], 10, q[1]], [v[0], 10, v[1]], [u[0], 10, u[1]], FLOOR, 1);
+    b.lit(LIT.floor, () => b.floor([p[0], 10, p[1]], [q[0], 10, q[1]], [v[0], 10, v[1]], [u[0], 10, u[1]], FLOOR, 1));
     const cut = tunnel(low[0][k], low[0][j]);
-    b.both([p[0], cut ? 4.6 : 0, p[1]], [q[0], cut ? 4.6 : 0, q[1]], [q[0], 10, q[1]], [p[0], 10, p[1]], INNER);
+    b.lit(LIT.wall, () => b.both([p[0], cut ? 4.6 : 0, p[1]], [q[0], cut ? 4.6 : 0, q[1]], [q[0], 10, q[1]], [p[0], 10, p[1]], INNER));
     if (!cut) b.wall(p, q, 0, 8.6);
     const s = up[10][k], t = up[10][j];
-    b.both([s[0], 19, s[1]], [t[0], 19, t[1]], [t[0], 21, t[1]], [s[0], 21, s[1]], INNER);
+    b.lit(LIT.wall, () => b.both([s[0], 19, s[1]], [t[0], 19, t[1]], [t[0], 21, t[1]], [s[0], 21, s[1]], INNER));
     b.wall(s, t, 19, 21);
-    if (k % 2 === 0) b.both([s[0], 21, s[1]], [t[0], 21, t[1]], [t[0], 21.5, t[1]], [s[0], 21.5, s[1]], LAMP);
+    if (k % 2 === 0) b.lit(LIT.lamp, () => b.both([s[0], 21, s[1]], [t[0], 21, t[1]], [t[0], 21.5, t[1]], [s[0], 21.5, s[1]], LAMP));
   }
   // the cheeks of the way in: the ends of the rows it cuts
   for (let k = 0; k < N; k++) {
@@ -203,7 +205,7 @@ function bowl(b) {
     if (a === c) continue;
     for (let i = 0; i < 18; i++) {
       const p = low[i][k], q = low[i + 1][k], y0 = 0.14 + 9.86 * i / 18, y1 = 0.14 + 9.86 * (i + 1) / 18;
-      b.both([p[0], 0, p[1]], [q[0], 0, q[1]], [q[0], y1, q[1]], [p[0], y0, p[1]], BASE);
+      b.lit(LIT.wall, () => b.both([p[0], 0, p[1]], [q[0], 0, q[1]], [q[0], y1, q[1]], [p[0], y0, p[1]], BASE));
       b.wall(p, q, 0, y0 + 0.2);
     }
   }
@@ -211,9 +213,9 @@ function bowl(b) {
 
 // the court and what stands on it, and the board that hangs over it
 function court(b) {
-  const flat = (x0, z0, x1, z1, y, col) => b.floor([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], col);
+  const flat = (x0, z0, x1, z1, y, col, share = LIT.court) => b.lit(share, () => b.floor([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], col));
   const L = 14.325, W = 7.62;
-  flat(OX - COURT[0] - 2, OZ - COURT[1] - 2, OX + COURT[0] + 2, OZ + COURT[1] + 2, 0.14, FLOOR);
+  flat(OX - COURT[0] - 2, OZ - COURT[1] - 2, OX + COURT[0] + 2, OZ + COURT[1] + 2, 0.14, FLOOR, LIT.floor);
   flat(OX - L - 1.5, OZ - W - 1.5, OX + L + 1.5, OZ + W + 1.5, 0.152, PAINT);
   flat(OX - L, OZ - W, OX + L, OZ + W, 0.165, WOOD);
   for (const k of [-1, 1]) {
@@ -235,24 +237,24 @@ function court(b) {
   flat(OX - 0.05, OZ - W, OX + 0.05, OZ + W, 0.18, CHALK);
   for (let i = 0; i < 24; i++) {
     const a = i / 24 * Math.PI * 2, c = (i + 1) / 24 * Math.PI * 2, P = (t, r) => [OX + Math.cos(t) * r, 0.182, OZ + Math.sin(t) * r];
-    b.floor(P(a, 1.75), P(c, 1.75), P(c, 1.85), P(a, 1.85), CHALK);
+    b.lit(LIT.court, () => b.floor(P(a, 1.75), P(c, 1.75), P(c, 1.85), P(a, 1.85), CHALK));
   }
   // the board and its lines up to the vault
   b.bar([OX - 4, OZ], [OX + 4, OZ], 16, 22, 8, BOARD);
-  for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) b.signs.push({ c: [OX + nx * 4.08, 19, OZ + nz * 4.08], n: [nx, nz], w: 7.2, h: 4.4, kind: 'video', lines: ['CHICAGO'] });
+  for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) b.signs.push({ c: [OX + nx * 4.08, 19, OZ + nz * 4.08], n: [nx, nz], w: 7.2, h: 4.4, kind: 'video', bright: true, lines: ['CHICAGO'] });
   for (const [x, z] of [[-3.8, -3.8], [3.8, -3.8], [3.8, 3.8], [-3.8, 3.8]]) b.post(OX + x, OZ + z, 22, TOP - 1, 0.04, STEEL);
 }
 
 // floors of the concourse and the atrium, pylons of lamps under the vault
 function inside(b) {
-  b.m.flat(OUTLINE.slice(), null, 0.125, 1, FLOOR[0], FLOOR[1], FLOOR[2], S.plain, null);
-  b.m.flat(ATRIUM.slice(), null, 0.142, 1, BUFF2[0], BUFF2[1], BUFF2[2], S.plain, null);
+  b.lit(LIT.wall, () => b.m.flat(OUTLINE.slice(), null, 0.125, 1, FLOOR[0], FLOOR[1], FLOOR[2], S.plain, null));
+  b.lit(LIT.atrium, () => b.m.flat(ATRIUM.slice(), null, 0.142, 1, BUFF2[0], BUFF2[1], BUFF2[2], S.plain, null));
   // a ceiling over the margin between the walls and the vault: each wall to the nearest edge of the vault
   const under = (p) => [Math.min(VAULT.x1, Math.max(VAULT.x0, p[0])), EAVE - 0.1, Math.min(VAULT.z1, Math.max(VAULT.z0, p[1]))];
-  for (const w of walls()) face(b, [w.a[0], EAVE - 0.1, w.a[1]], [w.b[0], EAVE - 0.1, w.b[1]], under(w.b), under(w.a), [0, -1, 0], CEIL);
+  for (const w of walls()) b.lit(LIT.vault, () => face(b, [w.a[0], EAVE - 0.1, w.a[1]], [w.b[0], EAVE - 0.1, w.b[1]], under(w.b), under(w.a), [0, -1, 0], CEIL));
   for (let x = -34; x <= 34; x += 17) for (const z of [-20, 0, 20]) {
     if (!x && !z) continue;
-    b.bar([OX + x - 1.6, OZ + z], [OX + x + 1.6, OZ + z], 33, 33.4, 1.2, LAMP);
+    b.lit(LIT.lamp, () => b.bar([OX + x - 1.6, OZ + z], [OX + x + 1.6, OZ + z], 33, 33.4, 1.2, LAMP));
     b.post(OX + x, OZ + z, 33.4, EAVE + (TOP - EAVE) * Math.sin(Math.acos(z / ((VAULT.z1 - VAULT.z0) / 2))) - 0.3, 0.05, STEEL);
   }
 }
