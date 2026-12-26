@@ -2,6 +2,7 @@
 // into the tile's own mesh and collision. Runs in the worker; pure, importable from Node.
 // A tile draws the pieces whose middle lies in it, so neighbours agree without seeing each other.
 import { S, inRing, AUDIT } from './city.worker.js';
+import { LINES } from './cta.js';
 import { heightAt } from './regions.js';
 
 const INSET = 0.14, THICK = 0.9, PARAPET = 0.85, CAP = 0.25; // deck, parapet, its width
@@ -14,6 +15,39 @@ const CLEAR = 1.1, TAPER = 16;
 const BLEND = 1.5, FADE = 8; // m: heights closer than BLEND are draped onto one another, over FADE m along
 const STEP = 4; // m: the grain of the look-up of which pieces drape an edge
 const AHEAD = 4.5; // m: how far past a road's end another road still makes a crossing of it
+// The trains' tracks, so that no deck's side, parapet or wall stands where a car passes: cell -> segments with rail heights
+const RAIL = 16;
+let rails = null;
+function trackAt(x, z, r = 1.55) {
+  if (!rails) {
+    rails = new Map();
+    for (const L of LINES) for (let i = 0, k = 0; i + 3 < L.pts.length; i += 2, k++) {
+      const s = [L.pts[i], L.pts[i + 1], L.pts[i + 2], L.pts[i + 3], L.y[k], L.y[k + 1]];
+      for (let cx = Math.floor((Math.min(s[0], s[2]) - 2) / RAIL); cx <= Math.floor((Math.max(s[0], s[2]) + 2) / RAIL); cx++) {
+        for (let cz = Math.floor((Math.min(s[1], s[3]) - 2) / RAIL); cz <= Math.floor((Math.max(s[1], s[3]) + 2) / RAIL); cz++) {
+          const key = `${cx},${cz}`;
+          if (!rails.has(key)) rails.set(key, []);
+          rails.get(key).push(s);
+        }
+      }
+    }
+  }
+  let found = null;
+  for (const [ax, az, bx, bz, ay, by] of rails.get(`${Math.floor(x / RAIL)},${Math.floor(z / RAIL)}`) ?? []) {
+    const dx = bx - ax, dz = bz - az, u = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    const y = ay + (by - ay) * u;
+    if (y > -0.2 && Math.hypot(x - ax - dx * u, z - az - dz * u) < r && (found === null || y < found)) found = y;
+  }
+  return found;
+}
+// What is left of an upright piece from y0 to y1 at (x, z) when the train's space is taken out: [y0, y1], or null. A piece
+// that reaches over the train keeps its part above it; any other keeps what is under the rails.
+function clearOfTrains(x, z, y0, y1) {
+  const r = trackAt(x, z);
+  if (r === null || y1 <= r + 0.35 || y0 >= r + 3.65) return [y0, y1];
+  if (y1 > r + 3.75) return [r + 3.7, y1];
+  return r - 0.02 - y0 > 0.1 ? [y0, r - 0.02] : null;
+}
 const ASPHALT = [90, 85, 80], CONCRETE = [170, 166, 157], SOFFIT = [128, 124, 118];
 
 const models = new WeakMap();
@@ -416,13 +450,28 @@ export function meshDecks(m, col, t, city, simple, bare = false) {
         // the side of the deck wherever no asphalt goes on beyond it, and the parapet on its long runs
         for (const [s0, s1, rail] of runs[k]) {
           if (s1 <= a.s || s0 >= b.s) continue;
-          const t0 = Math.max(0, (s0 - a.s) / span), t1 = Math.min(1, (s1 - a.s) / span);
+          const from = Math.max(0, (s0 - a.s) / span), to = Math.min(1, (s1 - a.s) / span);
+          // where a track is near, in pieces of a metre or so, each cut clear of the train
+          const ends = [at(from), at(to)], len = Math.hypot(ends[1][0] - ends[0][0], ends[1][2] - ends[0][2]);
+          let bits = 1;
+          for (let j = 0, n = Math.ceil(len / 2); j <= n; j++) {
+            const c = at(from + (to - from) * j / (n || 1));
+            if (trackAt(c[0], c[2], 3) !== null) { bits = Math.ceil(len) || 1; break; }
+          }
+          if (bits > 500 || !Number.isFinite(len)) throw new Error('bits ' + bits + ' len ' + len + ' ' + ends.join(' ') + ' from ' + from + ' to ' + to);
+          for (let bit = 0; bit < bits; bit++) {
+          const t0 = from + (to - from) * bit / bits, t1 = from + (to - from) * (bit + 1) / bits;
           const p = at(t0), q = at(t1);
           const foot = (y) => (wall ? 0 : y - THICK);
           const h0 = rail ? up(p[1]) : 0, h1 = rail ? up(q[1]) : 0;
           const p1 = p[1] + h0, q1 = q[1] + h1, top = Math.max(p1, q1);
-          quad(m, [p[0], foot(p[1]), p[2]], [q[0], foot(q[1]), q[2]], [q[0], q1, q[2]], [p[0], p1, p[2]], nx, 0, nz, CONCRETE, S.plain);
-          if (!simple && Math.max(h0, h1) > 0.05) {
+          const mx = (p[0] + q[0]) / 2, mz = (p[2] + q[2]) / 2;
+          const kept = clearOfTrains(mx, mz, Math.min(foot(p[1]), foot(q[1])), Math.max(p1, q1));
+          if (!kept) continue;
+          const cut = kept[0] !== Math.min(foot(p[1]), foot(q[1])) || kept[1] !== top;
+          const within = (y) => (cut ? Math.max(kept[0], Math.min(kept[1], y)) : y);
+          quad(m, [p[0], within(foot(p[1])), p[2]], [q[0], within(foot(q[1])), q[2]], [q[0], within(q1), q[2]], [p[0], within(p1), p[2]], nx, 0, nz, CONCRETE, S.plain);
+          if (!cut && !simple && Math.max(h0, h1) > 0.05) {
             // a sloped inner face meets the outer one at the top, like a concrete barrier
             const pi = [p[0] - mix(a.rx, b.rx, t0) * CAP * side, p[2] - mix(a.rz, b.rz, t0) * CAP * side];
             const qi = [q[0] - mix(a.rx, b.rx, t1) * CAP * side, q[2] - mix(a.rz, b.rz, t1) * CAP * side];
@@ -437,8 +486,10 @@ export function meshDecks(m, col, t, city, simple, bare = false) {
             // a parapet's inner face slopes in by CAP at its foot: the wall stands half way up that slope
             const iu = rail ? mix(a.rx, b.rx, mix(t0, t1, u)) * INSET * side : 0, ju = rail ? mix(a.rz, b.rz, mix(t0, t1, u)) * INSET * side : 0;
             const iv = rail ? mix(a.rx, b.rx, mix(t0, t1, v)) * INSET * side : 0, jv = rail ? mix(a.rz, b.rz, mix(t0, t1, v)) * INSET * side : 0;
-            if (rail) col.wall(mix(p[0], q[0], u), mix(p[2], q[2], u), mix(p[0], q[0], v), mix(p[2], q[2], v), Math.min(y, z) - THICK, Math.max(mix(p1, q1, u), mix(p1, q1, v))); // the outer face
-            col.wall(mix(p[0], q[0], u) - iu, mix(p[2], q[2], u) - ju, mix(p[0], q[0], v) - iv, mix(p[2], q[2], v) - jv, wall ? 0 : Math.min(y, z) - THICK, Math.max(mix(p1, q1, u), mix(p1, q1, v)));
+            const hi = within(Math.max(mix(p1, q1, u), mix(p1, q1, v))), lo = (h) => within(h);
+            if (rail && !cut) col.wall(mix(p[0], q[0], u), mix(p[2], q[2], u), mix(p[0], q[0], v), mix(p[2], q[2], v), Math.min(y, z) - THICK, hi); // the outer face
+            col.wall(mix(p[0], q[0], u) - iu, mix(p[2], q[2], u) - ju, mix(p[0], q[0], v) - iv, mix(p[2], q[2], v) - jv, lo(wall ? 0 : Math.min(y, z) - THICK), hi);
+          }
           }
         }
       }

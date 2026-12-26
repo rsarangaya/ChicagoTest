@@ -11,6 +11,9 @@ const i = lines.findIndex((l) => l.includes('"name":"Kimball"'));
 const st = JSON.parse(lines[i].trim().replace(/,$/, ''));
 const main = st.platforms[0];
 Object.assign(main, { island: 1, mid: r(1.6 + main.w / 2), cover: 63 });
+// open on both sides: no railing, the name boards and benches down the middle, the boards between the canopy's posts
+const middle = (z) => r(-7227.9 + (z + 8797.07) * 0.0236 + main.mid);
+Object.assign(main, { rails: [], bench: r(main.mid - 0.25), signs: [-8763.4, -8736.4, -8700.4].map((z) => ({ x: middle(z), y: r(main.floor + 2.1), z, yaw: -1.547 })) });
 
 // beside track 3 of the map, which runs from (-7216.85, -8788) to (-7213.8, -8659)
 const track = (z) => -7213.8 + (z + 8658) * 3 / 128, z0 = -8794, z1 = -8663, len = z1 - z0;

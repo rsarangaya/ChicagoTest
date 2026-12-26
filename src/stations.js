@@ -285,7 +285,7 @@ function fittings(m, f, pl, name, from) {
   }
   const po = pl.island ? 0 : 0.5;
   for (const a of pl.benches) {   // back rest and legs; the seat is a city.json box
-    const v = pl.island ? f.edge(a) - 1 : f.o1 - (['Sedgwick', 'Chicago', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy'].includes(name) ? 0.45 : 0.95);
+    const v = pl.island ? pl.bench ?? f.edge(a) - 1 : f.o1 - (['Sedgwick', 'Chicago', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy'].includes(name) ? 0.45 : 0.95);
     const wood = name === 'Quincy' || name === 'LaSalle/Van Buren' ? 0x6a4a34 : name === 'Roosevelt' ? 0xd8d6cc : 0xb8c0c4;
     flip(m, f, [[a - 0.9, v + 0.2, 8.15], [a + 0.9, v + 0.2, 8.15], [a + 0.9, v + 0.27, 8.55], [a - 0.9, v + 0.27, 8.55]], wood);
   }

@@ -85,6 +85,11 @@ function car(b, a, c, far) {
 
 // up to two cars on each long straight yard track east of the shop
 function trains(b, far) {
+  // a train laid up on track 3, beside the island platform
+  for (let k = 0; k < 4; k++) {
+    const at = (z) => [-7213.8 + (z + 8658) * 3 / 128, z], z = -8782 + k * 15.1;
+    car(b, at(z), at(z + 14.6), far);
+  }
   let cars = 0, track = 0;
   for (const p of YARDS) {
     for (let i = 0; i + 3 < p.length && cars < 32; i += 2) {

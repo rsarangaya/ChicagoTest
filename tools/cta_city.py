@@ -15,6 +15,8 @@ import pack
 
 GRADE, HIGH, LOW, DEEP = 0.045, 6.6, 0.3, -8.0
 SUBWAY = 500   # m across: anything shorter tagged as tunnel is not one
+# short tunnels that are real, by name: (x0, z0, x1, z1) around them
+UNDERPASS = {"Red Line under the Dan Ryan's lanes into its median": (-460, 5150, -370, 5480)}
 MIDWAY = (-9283, 11361)
 EMBANK = [box(-4600, -14700, -2500, -10000),     # Red and Purple north of Bryn Mawr
           box(-15000, -60, -11000, 520),         # Green along the Union Pacific west of Laramie
@@ -173,7 +175,8 @@ def heights(E, stations):
                     q = (min(n, m), max(n, m))
                     if E[q][0] == "T" and q not in seen: seen.add(q); part.append(q); todo.append(q)
         xs, zs = [p[0] for q in part for p in q], [p[1] for q in part for p in q]
-        if math.hypot(max(xs) - min(xs), max(zs) - min(zs)) < SUBWAY:
+        real = any(a <= x <= c and b <= z <= d for a, b, c, d in UNDERPASS.values() for x, z in zip(xs, zs))
+        if not real and math.hypot(max(xs) - min(xs), max(zs) - min(zs)) < SUBWAY:
             for q in part: E[q][0] = "S"
     val = {"T": DEEP, "E": HIGH, "S": LOW}
     raw = collections.defaultdict(list)
