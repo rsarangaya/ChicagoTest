@@ -41,7 +41,8 @@ export const panel = (b, w, s0, s1, y0, y1, col, o = 0) => face(b, at(w, s0, y0,
 export function ledge(b, w, y0, y1, o, col) {
   b.bar([w.a[0] + w.out[0] * o / 2, w.a[1] + w.out[1] * o / 2], [w.b[0] + w.out[0] * o / 2, w.b[1] + w.out[1] * o / 2], y0, y1, o, col);
 }
-export const roof = (b, list, y, col) => b.m.flat(list.slice(), null, y, 1, col[0], col[1], col[2], 6, null);
+// a flat roof: stood on from above; whoever is under it (the walk-in halls) is far below and never lifted onto it
+export const roof = (b, list, y, col) => b.m.flat(list.slice(), null, y, 1, col[0], col[1], col[2], 6, b.c);
 // a flight of steps: from (x0..x1) at z0 and y 0 up to y at z1; walked as a ramp
 export function stair(b, x0, x1, z0, z1, y, n, col) {
   for (let i = 0; i < n; i++) {

@@ -98,11 +98,13 @@ function facade(b) {
 // the flat margin at the eave and the vault over it, ends and all
 function roof(b, fine) {
   const { x0, x1, z0, z1 } = VAULT, zc = (z0 + z1) / 2, hw = (z1 - z0) / 2, N = fine ? 18 : 7;
-  b.m.flat(OUTLINE.slice(), null, EAVE, 1, ROOF[0] - 20, ROOF[1] - 20, ROOF[2] - 20, S.roof, null);
+  b.m.flat(OUTLINE.slice(), null, EAVE, 1, ROOF[0] - 20, ROOF[1] - 20, ROOF[2] - 20, S.roof, b.c);
   const at = (i) => [zc - Math.cos(i / N * Math.PI) * hw, EAVE + 0.05 + Math.sin(i / N * Math.PI) * (TOP - EAVE)];
   for (let i = 0; i < N; i++) {
     const [za, ya] = at(i), [zb, yb] = at(i + 1), n = [0, zb - za, -(yb - ya)];
     face(b, [x0, ya, za], [x1, ya, za], [x1, yb, zb], [x0, yb, zb], n, ROOF);
+    // the vault is stood on from above, like the eaves under it (corners in the order that faces up)
+    b.c.tri(x0, ya, za, x0, yb, zb, x1, yb, zb); b.c.tri(x0, ya, za, x1, yb, zb, x1, ya, za);
     if (fine) b.lit(LIT.vault, () => face(b, [x0, ya - 0.2, za], [x1, ya - 0.2, za], [x1, yb - 0.2, zb], [x0, yb - 0.2, zb], n.map((v) => -v), CEIL));
     for (const [x, side] of [[x0, -1], [x1, 1]]) {
       face(b, [x, EAVE, za], [x, EAVE, zb], [x, yb, zb], [x, ya, za], [side, 0, 0], BUFF);
@@ -146,7 +148,7 @@ function atrium(b, fine) {
       run(p[3], g0, 0); run(g0, g1, DOOR.h); run(g1, p[4], 0);
     } else run(p[i], p[i + 1], 0);
   }
-  b.m.flat(ATRIUM.slice(), null, AH, 1, ROOF[0], ROOF[1], ROOF[2], S.roof, null);
+  b.m.flat(ATRIUM.slice(), null, AH, 1, ROOF[0], ROOF[1], ROOF[2], S.roof, b.c);
   if (!fine) return;
   b.lit(LIT.atrium, () => b.m.flat(ATRIUM.slice(), null, AH - 0.2, -1, FRAME[0], FRAME[1], FRAME[2], S.plain, null));
   const x = EAST((GATE[0] + GATE[1]) / 2);
