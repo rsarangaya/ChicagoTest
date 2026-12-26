@@ -7,6 +7,7 @@ import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey, heightAt
 import { meshDecks, deckModel } from './decks.js';
 import { meshDips } from './dips.js';
 import { meshTracks, setTracks } from './tracks.js';
+import { DECK_Y, DECK_HOLES, outside } from './stationmore.js';
 
 // Style ids, stored in tint.a. 0..5 are the building styles of build_map.py. Keep in sync with materials.js.
 export const S = {
@@ -457,15 +458,48 @@ function bigFront(m, col, b, rnd) {
   m.flat(ring, null, roofY(b), 1, grey, grey - 2, grey - 5, S.roof, col);
 }
 
+// what is left of a convex polygon [[x, z], ..] after the stair openings are taken out of it
+const cutOut = (poly, holes) => holes.reduce((list, h) => list.flatMap((p) => outside(p, h)), [poly]);
+// the openings in this block, if it is the track deck: none for any other
+function deckHoles(b) {
+  if (Math.abs(b.hi - DECK_Y) > 0.05 || b.lo < 4) return [];
+  return DECK_HOLES.filter((h) => inRing(b.ring, h.x + h.dx * h.len / 2, h.z + h.dz * h.len / 2));
+}
+// its top, drawn and walked on alike, less the openings; and the cut edges of the deck down to its underside at lo
+function openTop(m, col, ring, y, holes, r, g, b, lo) {
+  for (const h of holes) {
+    for (const side of [1, -1]) {
+      for (let i = 0, n = Math.ceil(h.len); i < n; i++) {
+        const at = (k) => [h.x + h.dx * h.len * k / n - h.dz * h.half * side, h.z + h.dz * h.len * k / n + h.dx * h.half * side];
+        if (!inRing(ring, ...at(i + 0.5))) continue;
+        const p = at(side > 0 ? i : i + 1), q = at(side > 0 ? i + 1 : i);
+        m.wall(...p, ...q, lo, y, 0, 0, 0, 0, 0x5B, 0x46, 0x36, S.plain);
+      }
+    }
+  }
+  const idx = earcut(ring, null, 2);
+  for (let j = 0; j < idx.length; j += 3) {
+    for (const p of cutOut([0, 1, 2].map((i) => [ring[idx[j + i] * 2], ring[idx[j + i] * 2 + 1]]), holes)) {
+      m.flat(p.flat(), null, y, 1, r, g, b, S.roof, col);
+    }
+  }
+}
+
 // Under the L: open steel, not a ceiling. Ties across the track with daylight between them, a heavier cross girder
 // every sixth, a plate girder along each side. The whole underside still stops the camera and feet.
-function openDeck(m, col, ring, y) {
+function openDeck(m, col, ring, y, holes) {
   const n = ring.length / 2;
   const idx = earcut(ring, null, 2);
-  for (let j = 0; j < idx.length; j += 3) col.tri(ring[idx[j] * 2], y, ring[idx[j] * 2 + 1], ring[idx[j + 1] * 2], y, ring[idx[j + 1] * 2 + 1], ring[idx[j + 2] * 2], y, ring[idx[j + 2] * 2 + 1]);
+  for (let j = 0; j < idx.length; j += 3) {
+    for (const p of cutOut([0, 1, 2].map((i) => [ring[idx[j + i] * 2], ring[idx[j + i] * 2 + 1]]), holes)) {
+      for (let i = 2; i < p.length; i++) col.tri(p[0][0], y, p[0][1], p[i - 1][0], y, p[i - 1][1], p[i][0], y, p[i][1]);
+    }
+  }
   const quad = (a, b, c, d, k) => {
-    m.tri(a, b, c, 0x5B * k, 0x46 * k, 0x36 * k, S.under, -1);
-    m.tri(a, c, d, 0x5B * k, 0x46 * k, 0x36 * k, S.under, -1);
+    const up = a[1];
+    for (const p of cutOut([a, b, c, d].map((v) => [v[0], v[2]]), holes)) {
+      for (let i = 2; i < p.length; i++) m.tri([p[0][0], up, p[0][1]], [p[i - 1][0], up, p[i - 1][1]], [p[i][0], up, p[i][1]], 0x5B * k, 0x46 * k, 0x36 * k, S.under, -1);
+    }
   };
   let longest = 0, ux = 1, uz = 0;   // the longest side runs with the track
   for (let i = 0; i < n; i++) {
@@ -516,7 +550,7 @@ function building(m, col, b, rnd, details) {
     });
   }
   if (lo > 0.3) {
-    if (r === 0x5B && g === 0x46 && bl === 0x36) openDeck(m, col, ring, lo);
+    if (r === 0x5B && g === 0x46 && bl === 0x36) openDeck(m, col, ring, lo, deckHoles(b));
     else m.flat(ring, null, lo, -1, r * 0.85, g * 0.85, bl * 0.85, S.under, col);
   }
   // roof colour: wall colour greyed, varied per building
@@ -540,7 +574,9 @@ function building(m, col, b, rnd, details) {
   // overlapping footprints must not share a roof plane (plain parts end at hi)
   rnd(); // keeps the seeded colours and roof boxes as they were
   const top = style === 0 ? hi : roofY(b);
-  m.flat(ring, null, top, 1, rr, rg, rb, S.roof, col);
+  const holes = deckHoles(b);
+  if (holes.length) openTop(m, col, ring, top, holes, rr, rg, rb, lo);
+  else m.flat(ring, null, top, 1, rr, rg, rb, S.roof, col);
   if (!details || style === 0 || hi < 9) return;
   const area = Math.abs(ringArea(ring));
   // parapet rim: a low band just above the roof edge

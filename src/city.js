@@ -219,11 +219,9 @@ class Props {
 // the map's station boxes have only as a top bar or not at all. One collision tile for those whose middle lies in the
 // square, or null. Pieces stay shorter than Collision.ray looks at, so the camera does not catch on them.
 const PLATFORM_Y = 7.6, PLATFORM_IN = 1.6, RAIL_PIECE = 0.38; // as stations.js
-const DECK_Y = 6.6; // the top of the track deck (tools/build_map.py)
 export function stationRails(x0, z0, x1, z1) {
   const b = new ColBuilder();
   let any = false;
-  const holes = [];
   const run = (ax, az, bx, bz, ya, yb, high) => {
     const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / RAIL_PIECE));
     for (let i = 0; i < n; i++) {
@@ -253,9 +251,6 @@ export function stationRails(x0, z0, x1, z1) {
         if (l < 0.1) continue;
         const nx = -(tz - fz) / l * (w / 2 - 0.04), nz = (tx - fx) / l * (w / 2 - 0.04);
         for (const k of [-1, 1]) run(fx + nx * k, fz + nz * k, tx + nx * k, tz + nz * k, ya, yb, 1.12);
-        // up to an island platform from below: the track deck under it must not be a floor across the stair
-        const mx = (fx + tx) / 2, mz = (fz + tz) / 2;
-        if (pl.island && ya < 1 && mx >= x0 && mx < x1 && mz >= z0 && mz < z1) holes.push({ x: fx, z: fz, dx: (tx - fx) / l, dz: (tz - fz) / l, len: l, half: w / 2, y: DECK_Y });
       }
       const floor = pl.floor ?? PLATFORM_Y, o = PLATFORM_IN + pl.w - 0.07, half = pl.len / 2;
       // a metres along the platform from its middle, o from the track towards it: as stations.js frameOf
@@ -278,10 +273,7 @@ export function stationRails(x0, z0, x1, z1) {
       }
     }
   }
-  if (!any && !holes.length) return null;
-  const tile = b.build();
-  if (holes.length) tile.holes = holes;
-  return tile;
+  return any ? b.build() : null;
 }
 
 // which segments of a region's street index belong to a raised edge, and how far along it they start

@@ -4,22 +4,16 @@ const EPS = 1e-4;
 export class Collision {
   constructor() {
     this.tiles = [];
-    this.holes = []; // of all tiles: where a stair comes up through a deck, which is then no floor
     this.nx = 0;
     this.nz = 0;
     this.surf = 1; // of the surface floor() last returned
   }
 
-  addTile(t) {
-    this.tiles.push(t);
-    if (t.holes) this.holes.push(...t.holes);
-  }
+  addTile(t) { this.tiles.push(t); }
 
   removeTile(t) {
     const i = this.tiles.indexOf(t);
-    if (i < 0) return;
-    this.tiles.splice(i, 1);
-    if (t.holes) this.holes = this.holes.filter((h) => !t.holes.includes(h));
+    if (i >= 0) this.tiles.splice(i, 1);
   }
 
   // highest walkable surface y <= yMax, or -Infinity; this.surf is then what that surface is (see ColBuilder.tri)
@@ -47,23 +41,11 @@ export class Collision {
         const w = 1 - u - v;
         if (u < -EPS || v < -EPS || w < -EPS) continue;
         const y = u * T[o + 1] + v * T[o + 4] + w * T[o + 7];
-        if (y > best && y <= yMax && !(this.holes.length && this._open(x, y, z))) { best = y; surf = t.kind[j]; }
+        if (y > best && y <= yMax) { best = y; surf = t.kind[j]; }
       }
     }
     this.surf = surf;
     return best;
-  }
-
-  // is the surface at height y here taken out by a hole { x, z, dx, dz, len, half, y }: from (x, z) along (dx, dz)?
-  _open(x, y, z) {
-    const holes = this.holes;
-    for (let i = 0; i < holes.length; i++) {
-      const h = holes[i];
-      if (y < h.y - 0.05 || y > h.y + 0.05) continue;
-      const u = (x - h.x) * h.dx + (z - h.z) * h.dz, v = (z - h.z) * h.dx - (x - h.x) * h.dz;
-      if (u > 0 && u < h.len && v < h.half && v > -h.half) return true;
-    }
-    return false;
   }
 
   // move p.x / p.z out of walls that overlap [y0, y1]
