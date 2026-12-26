@@ -5,12 +5,14 @@
 // Sources (text only):
 // - Doric colonnades of 1924 above the east and west sides, kept in 2003 with a new bowl that reaches over them:
 //   https://en.wikipedia.org/wiki/Soldier_Field, https://www.nps.gov/subjects/nationalhistoriclandmarks/grant-park-stadium-soldier-field.htm
-// - the suites stacked on one side, which keeps the bowl within the old walls:
-//   https://www.aisc.org/globalassets/modern-steel/archives/2004/07/2004v07_field_goals.pdf
-// Unconfirmed, no source says: every height and the count of the columns, which side the suite wall is on (west
-// here, the upper deck being taller on the east), the ends, the boards and the colours. The field is the standard
-// 120 x 53 1/3 yards, goals north and south.
+// - general seats all on one side and the suites stacked on the other, the suites on the east; the western
+//   grandstand cantilevered about 60 ft out over the western colonnade (from search summaries of
+//   https://www.aisc.org/globalassets/modern-steel/archives/2004/07/2004v07_field_goals.pdf and
+//   https://www.structuremag.org/wp-content/uploads/2014/09/D-SL-Soldier-Field-Feb-061.pdf)
+// Unconfirmed, no source says: every height and the count of the columns, the ends, the boards and the colours. The
+// field is the standard 120 x 53 1/3 yards, goals north and south.
 import { Build } from './wrigley.js';
+import { S } from './city.worker.js';
 
 const CX = 769, CZ = 2960;
 const HX = 33, HZ = 65; // half sizes of the grass inside the first row
@@ -111,21 +113,23 @@ function deck(b, ks, { d0, d1, y0, y1, rows, dBase, yBase, dTop }, fine) {
   }
 }
 
-const EAST = { d0: 28, d1: 46, y0: 17, y1: 40, rows: 16, dBase: 45, yBase: 13, dTop: 58 };
-const WESTD = { d0: 30, d1: 44, y0: 25, y1: 36, rows: 9, dBase: 46, yBase: 13, dTop: 50 };
+// The general seats are all on the west, cantilevered 60 ft (18 m) out over the western colonnade; the suites are
+// stacked on the east, behind glass over the eastern one.
+const EAST = { d0: 30, d1: 46, y0: 28, y1: 37, rows: 8, dBase: 46, yBase: 13, dTop: 56 };
+const WESTD = { d0: 28, d1: 58, y0: 17, y1: 42, rows: 18, dBase: 46, yBase: 13, dTop: 64 };
 const SOUTHD = { d0: 28, d1: 40, y0: 15, y1: 24, rows: 9, dBase: 40, yBase: 12, dTop: 43 };
 
-// the suite wall under the west deck: floors of dark windows between pale slabs, facing the field
+// the suite wall under the east deck: floors of dark windows between pale slabs, facing the field
 function suites(b, fine) {
   const front = ring(26), back = ring(31);
-  band(b, WEST_SIDE, front, front, 11, 24, PANE);
-  strip(b, WEST_SIDE, front, back, 24, 24, CONC);
-  for (const y of fine ? [11, 14.2, 17.4, 20.6, 23.6] : [11, 23.6]) for (const k of WEST_SIDE) b.bar(front[k], front[(k + 1) % M], y, y + 0.55, 0.6, STONE2);
-  if (fine) for (const k of WEST_SIDE) for (let f = 0; f < 1; f += 0.34) {
+  band(b, EAST_SIDE, front, front, 11, 27, PANE);
+  strip(b, EAST_SIDE, front, back, 27, 27, CONC);
+  for (const y of fine ? [11, 14.2, 17.4, 20.6, 23.8, 26.6] : [11, 26.6]) for (const k of EAST_SIDE) b.bar(front[k], front[(k + 1) % M], y, y + 0.55, 0.6, STONE2);
+  if (fine) for (const k of EAST_SIDE) for (let f = 0; f < 1; f += 0.34) {
     const p = front[k], q = front[(k + 1) % M];
-    b.post(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, 11, 24, 0.12, DARK);
+    b.post(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, 11, 27, 0.12, DARK);
   }
-  for (const k of [WEST_SIDE[0], WEST_SIDE[WEST_SIDE.length - 1] + 1]) cheek(b, k, [[26, 10], [26, 24], [31, 24], [31, 10]]);
+  for (const k of [EAST_SIDE[0], EAST_SIDE[EAST_SIDE.length - 1] + 1]) cheek(b, k, [[26, 10], [26, 27], [31, 27], [31, 10]]);
 }
 
 // the lower bowl all round, cut at the south for the way in, and the wall behind it
@@ -156,6 +160,15 @@ function lower(b) {
   b.soffit(P(R[10][GATE], 6), P(R[10][GATE + 1], 6), P(outer[GATE + 1], 4.6), P(outer[GATE], 4.6), STEEL);
   const s = ring(26.4), x = (s[GATE][0] + s[GATE + 1][0]) / 2, z = s[GATE][1];
   b.signs.push({ c: [x, 7.4, z], n: [0, 1], w: 15, h: 2.2, kind: 'name', lines: ['SOLDIER FIELD'] });
+}
+
+// the paved plaza before the south gate and the walk that leads to it
+function plaza(b) {
+  const z = ring(26)[GATE][1], pave = (x0, z0, x1, z1, y) => b.floor([x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], [192, 184, 170], 0, S.walk);
+  pave(CX - 24, z, CX + 24, z + 30, 0.15);
+  pave(CX - 5, z + 30, CX + 5, CZ + 172, 0.15);
+  b.bar([CX - 24, z + 30], [CX - 5, z + 30], 0.12, 0.3, 0.4, STONE);
+  b.bar([CX + 5, z + 30], [CX + 24, z + 30], 0.12, 0.3, 0.4, STONE);
 }
 
 function field(b, fine) {
@@ -264,6 +277,7 @@ function far() {
   band(b, ALL, ring(26), ring(26), 0, 11.2, BASE);
   strip(b, ALL, ring(24), ring(26), 10, 10, CONC);
   field(b, false);
+  plaza(b);
   deck(b, EAST_SIDE, EAST, false);
   deck(b, WEST_SIDE, WESTD, false);
   deck(b, SOUTH_END, SOUTHD, false);
@@ -280,6 +294,7 @@ export function* build() {
   structures(b, true);
   yield;
   lower(b);
+  plaza(b);
   yield;
   field(b, true);
   boards(b, true);
