@@ -7,7 +7,7 @@ Updated 2026-12-26. Plan and order of work: `PLAN.md`.
 ## Now
 | Piece | Who | State |
 |---|---|---|
-| Helicopter and boat places | MOVE | in progress; the O'Hare helicopter starts inside the garage and cannot get out |
+| Helicopter and boat places | MOVE | released 2026-12-26 (tools/check_spawns.mjs); left: the Grand Tour helicopter starts beside a park tree |
 | Dark strip on the far land, seen from high up | WORLD | in progress; older than the airports, cause not confirmed (far shadow map?) |
 | Calumet bridges and Skyway, harbours and beaches | WORLD | next, the last of PLAN 4d |
 | Underground, action, Godot | | after that, in the order of `PLAN.md` |
