@@ -303,11 +303,22 @@ function fittings(m, f, pl, name, from) {
     if (!pickets) for (const y of [7.85, 8.12]) steps(a0, a1, 6, (s, t) => stick(m, f, [s, o, y], [t, o, y], 0.03, col, 3));
   }
   const po = pl.island ? 0 : 0.5;
-  for (const a of pl.benches) {   // back rest and legs; the seat is a city.json box
-    const v = pl.island ? pl.bench ?? f.edge(a) - 1 : f.o1 - (['Sedgwick', 'Chicago', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy'].includes(name) ? 0.45 : 0.95);
+  pl.benches.forEach((a, k) => {   // back rest and legs; the seat is a city.json box, at benchAt from the track
+    const v = pl.benchAt[k];
     const wood = name === 'Quincy' || name === 'LaSalle/Van Buren' ? 0x6a4a34 : name === 'Roosevelt' ? 0xd8d6cc : 0xb8c0c4;
     flip(m, f, [[a - 0.9, v + 0.2, 8.15], [a + 0.9, v + 0.2, 8.15], [a + 0.9, v + 0.27, 8.55], [a - 0.9, v + 0.27, 8.55]], wood);
+  });
+  // the railings of tools/platforms_place.mjs (ends, stair wells, walkways), and posts under the map's bare rail bars.
+  // Plain beams: they stand on the edge of a floor, which is out of the trains' way.
+  for (const [ax, az, bx, bz, y] of pl.guards ?? []) {
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 1.8));
+    for (let i = 0; i <= n; i++) {
+      const x = ax + (bx - ax) * i / n, z = az + (bz - az) * i / n;
+      m.beam([x, y, z], [x, y + 1.12, z], 0.045, col, 0.045, 3, false);
+    }
+    for (const [h, t] of [[1.1, 0.055], [0.75, 0.03], [0.4, 0.03]]) m.beam([ax, y + h, az], [bx, y + h, bz], t, col, t, 3, false);
   }
+  for (const [x, z, y] of pl.posts ?? []) m.beam([x, y, z], [x, y + 0.78, z], 0.045, col, 0.045, 3, false);
   for (const a of pl.breaks) {   // glazed windbreak: frame and panes around the city.json screen
     const frame = name === 'Roosevelt' ? 0x5e9c82 : col;
     const v = (pl.island ? f.edge(a) - 1 : f.o1 - (po && ['Sedgwick', 'Chicago', 'State/Lake', 'Adams/Wabash', 'LaSalle/Van Buren', 'Quincy'].includes(name) ? 0.45 : 0.95)) + 0.22;
@@ -1087,7 +1098,8 @@ function outlying(m, st, n) {
   if (walk) { const [a, b, c, d] = crosswalk(walk).map(([x, z]) => [x, FLOOR + 0.004, z]); m.both(a, b, c, d, 0x5a554c); }
   st.platforms.forEach((pl, i) => {
     const from = m.p.length, dy = pl.floor - FLOOR;
-    const local = { ...pl, signs: pl.signs.map((s) => ({ ...s, y: s.y - dy })), flights: pl.flights.map((q) => [...q.slice(0, 5), q[5] - dy, q[6] - dy]) };
+    const local = { ...pl, signs: pl.signs.map((s) => ({ ...s, y: s.y - dy })), flights: pl.flights.map((q) => [...q.slice(0, 5), q[5] - dy, q[6] - dy]),
+      guards: pl.guards?.map((q) => [...q.slice(0, 4), q[4] - dy]), posts: pl.posts?.map(([x, z, y]) => [x, z, y - dy]) };
     const f = frameOf(local);
     (special ?? BY_TYPE[st.type] ?? BY_TYPE.elevated)(m, f, local, i, line, n);
     if (st.type === 'elevated' && pl.floor > 6) underside(m, f, local, ...structureOf(st));

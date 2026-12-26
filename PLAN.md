@@ -116,6 +116,9 @@ F enters/exits anything, including traffic cars.
 - **Map:** CTA lines in their colours and station names on the minimap and a full-screen map (M).
 - **Later (phase 3):** Red and Blue line subways, which need an underground level.
 
+**Platforms (2026-12-26).** After every city build run `node tools/kimball.mjs`, then `node tools/platforms_place.mjs` (adds `benchAt`, `guards`, `posts` and clear name-board
+spots to `src/cta.js`), and check with `tools/audit_platforms.mjs` (boards hidden, open edges, benches without a seat). Platform benches register with `player.seats` in `src/city.js`.
+
 ## NPCs
 - **Crowd:** instanced pedestrians with states: walk, wait at crossings, stand and chat, sit, look at phone, run from danger, get knocked down and get up, wait on platforms, board and leave trains.
 - **Named characters:** ~8 people at fixed places, each with a look, a name and a few lines. F talks (small dialogue box with choices). They give the missions and hints, and react to your results.

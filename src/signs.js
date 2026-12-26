@@ -307,24 +307,28 @@ export class StreetSigns {
 
 // ---------------------------------------------------------------- station name boards
 const hex = (c) => css(c, '#888888');
+// every board and post stays out of the trains' way: moved straight from the track until both ends are clear
+export function outOfTheWay(x, y, z, yaw, w, h, d) {
+  for (let round = 0; round < 3; round++) {
+    let mx = 0, mz = 0;
+    for (const a of [-0.5, -0.25, 0, 0.25, 0.5]) {
+      for (const v of [-h / 2, h / 2]) {
+        const [px, pz] = shove(x + Math.cos(yaw) * a * w, y + v, z - Math.sin(yaw) * a * w, d / 2 + 0.02);
+        if (Math.hypot(px, pz) > Math.hypot(mx, mz)) { mx = px; mz = pz; }
+      }
+    }
+    if (!mx && !mz) break;
+    x += mx;
+    z += mz;
+  }
+  return [x, z];
+}
 // appends boards to items / labels: names on the platforms and at the foot of each stair
 export function stationBoards(labels, items) {
   const cta = labels.push({ text: 'cta', bg: '#00458c', fg: '#ffffff', w: 130, h: 92 }) - 1;
   const colours = new Map(LINES.map((l) => [l.name, hex(l.color)]));
-  // every board and post stays out of the trains' way: moved straight from the track until both ends are clear
   const add = (x, y, z, yaw, w, h, d, l) => {
-    for (let round = 0; round < 3; round++) {
-      let mx = 0, mz = 0;
-      for (const a of [-0.5, -0.25, 0, 0.25, 0.5]) {
-        for (const v of [-h / 2, h / 2]) {
-          const [px, pz] = shove(x + Math.cos(yaw) * a * w, y + v, z - Math.sin(yaw) * a * w, d / 2 + 0.02);
-          if (Math.hypot(px, pz) > Math.hypot(mx, mz)) { mx = px; mz = pz; }
-        }
-      }
-      if (!mx && !mz) break;
-      x += mx;
-      z += mz;
-    }
+    [x, z] = outOfTheWay(x, y, z, yaw, w, h, d);
     items.push(x, y, z, yaw, w, h, d, l);
   };
   for (const st of STATIONS) {
@@ -372,7 +376,8 @@ export function stationBoards(labels, items) {
       const len = Math.hypot(pl.dirx, pl.dirz) || 1, dx = pl.dirx / len, dz = pl.dirz / len;
       // along the track like every other name board (front and back both lettered), above head height on a post
       // at the side of the steps
-      const x = foot.x - dz * 1.5, z = foot.z + dx * 1.5, yaw = Math.atan2(-dz, dx);
+      // (tools/platforms_place.mjs gives another spot where a post or a stair would stand in front of it)
+      const [x, z] = foot.sign ?? [foot.x - dz * 1.5, foot.z + dx * 1.5], yaw = Math.atan2(-dz, dx);
       add(x, 2.95, z, yaw, 2.2, 0.46, 0.07, big);
       add(x, 1.42, z, yaw, 0.09, 2.6, 0.09, 0);
     }

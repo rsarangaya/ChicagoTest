@@ -265,6 +265,7 @@ export function stationRails(x0, z0, x1, z1) {
         const c = [[-h, -w], [h, -w], [h, w], [-h, w]].map(([da, dv]) => at(lift.a + da, PLATFORM_IN + pl.w / 2 + dv));
         c.forEach(([x, z], i) => run(x, z, ...c[(i + 1) % 4], floor, floor, 2.7));
       }
+      for (const [ax, az, bx, bz, y] of pl.guards ?? []) run(ax, az, bx, bz, y, y, 1.15);
       for (const [a0, a1] of pl.rails ?? []) {
         for (let a = a0; a < a1 - 0.01; a += 3) {
           const [ax, az] = at(a), [bx, bz] = at(Math.min(a1, a + 3));
@@ -274,6 +275,31 @@ export function stationRails(x0, z0, x1, z1) {
     }
   }
   return any ? b.build() : null;
+}
+
+// The seats on the platforms' benches: two to a bench, the sitter facing the track. x, z, floor, yaw.
+const PLATFORM_SEATS = [];
+for (const st of STATIONS) for (const pl of st.platforms) pl.benches?.forEach((a, k) => {
+  const o = pl.benchAt?.[k];
+  if (o === undefined) return;
+  const half = pl.len / 2, t = Math.max(0, Math.min(19.999, (a + half) / pl.len * 20)), i = Math.floor(t), q = pl.axis;
+  const dx = q[i * 2 + 2] - q[i * 2], dz = q[i * 2 + 3] - q[i * 2 + 1], l = Math.hypot(dx, dz), ux = dx / l, uz = dz / l;
+  const x = q[i * 2] + dx * (t - i) - uz * o * pl.side, z = q[i * 2 + 1] + dz * (t - i) + ux * o * pl.side;
+  // the sitter looks along (-sin yaw, -cos yaw), here (uz, -ux) * side
+  const yaw = Math.atan2(-uz * pl.side, ux * pl.side);
+  for (const e of [-0.45, 0.45]) PLATFORM_SEATS.push(x + ux * e, z + uz * e, pl.floor ?? PLATFORM_Y, yaw);
+});
+/** player.seats provider: the nearest platform bench seat within 1.4 m of pos, or false. */
+export function stationSeats(pos, out) {
+  let best = SEAT_REACH;
+  const s = PLATFORM_SEATS;
+  for (let i = 0; i < s.length; i += 4) {
+    const dx = s[i] - pos.x, dz = s[i + 1] - pos.z;
+    if (dx > SEAT_REACH || dx < -SEAT_REACH || dz > SEAT_REACH || dz < -SEAT_REACH || Math.abs(s[i + 2] - pos.y) > 0.6) continue;
+    const d = Math.hypot(dx, dz);
+    if (d < best) { best = d; out.x = s[i]; out.y = s[i + 2]; out.z = s[i + 1]; out.yaw = s[i + 3]; out.car = null; }
+  }
+  return best < SEAT_REACH;
 }
 
 // which segments of a region's street index belong to a raised edge, and how far along it they start
@@ -852,6 +878,7 @@ export class City {
     if (!this._seats && this.game.player?.seats) {
       this._seats = true;
       this.game.player.seats.add((at, out) => this.seatAt(at, out));
+      this.game.player.seats.add(stationSeats);
     }
 
     const s = this.stats;
