@@ -309,13 +309,23 @@ if (!isMainThread) {
     }
   }
   // green exit signs: x, z, way of travel, height (cm), then the words of its boards
-  const exits = JSON.parse(readFileSync(join(root, 'tools/exits.json')));
+  const exits = JSON.parse(readFileSync(join(root, 'tools/exits.json'))), standingSigns = [];
   for (const exit of exits.sort((a, b) => a.x - b.x || a.z - b.z)) {
     const near = new Map(), tx = Math.floor(exit.x / 512), tz = Math.floor(exit.z / 512);
-    for (const [a, b] of regionsFor(tx, tz)) { const r = await region(a, b); if (r) near.set(regionKey(a, b), r); }
-    const signs = near.size ? exitSigns(context(near, tx, tz).city, exit) : [];
+    for (const du of [-1, 0, 1]) {
+      for (const dv of [-1, 0, 1]) for (const [a, b] of regionsFor(tx + du, tz + dv)) { const r = await region(a, b); if (r) near.set(regionKey(a, b), r); }
+    }
+    const cities = new Map(), cityAt = (x, z) => {
+      const i = Math.floor(x / 512), j = Math.floor(z / 512), k = `${i},${j}`;
+      if (!cities.has(k)) cities.set(k, context(near, i, j).city);
+      return cities.get(k);
+    };
+    const signs = near.size ? exitSigns(cityAt(exit.x, exit.z), exit, cityAt) : [];
     count(`exit: ${signs.length} of 2 signs`);
     for (const s of signs) {
+      // never two boards on one spot (two ramps off one gore)
+      if (standingSigns.some((o) => Math.hypot(o.x - s.x, o.z - s.z) < 8 && o.tx * s.tx + o.tz * s.tz > 0.3)) { count('exit: on top of another'); continue; }
+      standingSigns.push({ x: s.x, z: s.z, tx: s.tx, tz: s.tz, gap: 25 });
       const i = Math.floor(s.x / 512), j = Math.floor(s.z / 512), f = file(regionKey(i >> 2, j >> 2));
       const tile = (f.T[`${i & 3},${j & 3}`] ??= {});
       (tile.x ??= []).push([cm(s.x - i * 512), cm(s.z - j * 512), angle(s.tx, s.tz), cm(s.y), s.side, ...s.lines]);
@@ -323,7 +333,7 @@ if (!isMainThread) {
   }
   // everything else on the expressways: a post [x, z, way, height, rows] or a gantry [.., legs, panels], cm
   const ways = JSON.parse(readFileSync(join(root, 'tools/highway.json')));
-  const up = exits.map((e) => ({ x: e.x, z: e.z, tx: e.dx, tz: e.dz, gap: 25 }));
+  const up = standingSigns;
   const order = ['guide', 'board', 'entrance', 'wrong', 'express', 'marker', 'merge', 'curve', 'speed', 'name'];
   ways.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k) || a.x - b.x || a.z - b.z);
   const taken = (x, z, tx, tz) => up.some((o) => Math.abs(o.x - x) < o.gap && Math.abs(o.z - z) < o.gap && Math.hypot(o.x - x, o.z - z) < o.gap && o.tx * tx + o.tz * tz > 0.3);
@@ -335,7 +345,7 @@ if (!isMainThread) {
     const s = near.size ? highwaySign(context(near, tx, tz).city, way, taken) : null;
     count(`${way.k}: ${s ? 'placed' : 'no room'}`);
     if (!s) continue;
-    up.push({ x: s.x, z: s.z, tx: s.tx, tz: s.tz, gap: s.panels ? 60 : way.k === 'wrong' ? 40 : 18 });
+    up.push({ x: s.x, z: s.z, tx: s.tx, tz: s.tz, gap: s.panels ? 60 : way.k === 'wrong' || way.k === 'entrance' ? 40 : 18 });
     const i = Math.floor(s.x / 512), j = Math.floor(s.z / 512);
     if (!mapped.has(regionKey(i >> 2, j >> 2))) continue;
     const f = file(regionKey(i >> 2, j >> 2));

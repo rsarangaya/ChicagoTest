@@ -1,5 +1,6 @@
 // Region data for streaming: reading public/city/*.json and the jobs the worker runs on it. Pure functions,
 // importable from Node.
+import { sightsNear, hides } from './sightlines.js';
 import {
   decode, unpackCity, prepareRoads, meshTile, meshMarks, placeProps, streetSigns, roadSigns, meshFar, shortName,
 } from './city.worker.js';
@@ -195,18 +196,19 @@ export function context(regions, tx, tz) {
 function exitBoards(list, col, standing, s) {
   // the boards reach away from the road: to the right of travel, or to the left (side -1)
   // motorway size (they all stand on motorways and their ramps): to be read from about 100 m
-  const yaw = Math.atan2(-s.tx, -s.tz), k = s.side, mid = 2.9, W = 6.1, H = 1.5, low = s.y + 3.4;
+  const yaw = Math.atan2(-s.tx, -s.tz), k = s.side, mid = s.y >= 1.5 ? 3.05 : 2.9, W = 6.1, H = 1.5, low = s.y + 3.4;
+  const foot = s.y >= 1.5 ? s.y + 0.8 : s.y; // up on a deck the post stands on the parapet
   const top = low + H * s.lines.length;
   const boxes = new Float32Array(list.boxes.length + (s.lines.length + 1) * 8);
   boxes.set(list.boxes);
   let o = list.boxes.length;
-  boxes.set([s.x, (s.y + top) / 2, s.z, yaw, 0.28, top - s.y, 0.2, 0], o);
+  boxes.set([s.x, (foot + top) / 2, s.z, yaw, 0.28, top - foot, 0.2, 0], o);
   s.lines.forEach((text, i) => {
     const label = list.labels.push({ text, bg: '#00694e', fg: '#ffffff', border: '#e8f2ee', size: 0.86, w: 352, h: 80 }) - 1;
     boxes.set([s.x - s.tz * k * mid, top - H * (i + 0.5), s.z + s.tx * k * mid, yaw, W, H, 0.16, label], o += 8);
   });
   list.boxes = boxes;
-  col.post(s.x, s.z, 0.14, top, s.y);
+  if (s.y < 1.5) col.post(s.x, s.z, 0.14, top, s.y); // on a parapet the wall itself stops the car
   if (s.y < 0.3) standing.push(s.x, s.z);
 }
 
@@ -247,8 +249,9 @@ function waySign(list, col, standing, s) {
   };
   const pole = (off, top, thick) => {
     const x = s.x + rx * off + s.tx * 0.16, z = s.z + rz * off + s.tz * 0.16; // behind the plates
-    boxes.push(x, (s.y + top) / 2, z, yaw, thick, top - s.y, thick, 0);
-    col.post(x, z, thick / 2, top, s.y);
+    const foot = s.y >= 1.5 ? s.y + 0.8 : s.y; // on a deck: on top of the parapet, which stops the car itself
+    boxes.push(x, (foot + top) / 2, z, yaw, thick, top - foot, thick, 0);
+    if (s.y < 1.5) col.post(x, z, thick / 2, top, s.y);
     if (s.y < 0.3) standing.push(x, z);
   };
   if (s.panels) {
@@ -339,7 +342,15 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     const props = placeProps(t, city, roads, at, bare ? null : spots);
     // nothing of the street's on a landmark's ground
     const outside = (list, stride) => (list.some((v, i) => !(i % stride) && cleared(v, list[i + 1])) ? list.filter((v, i) => !cleared(list[i - i % stride], list[i - i % stride + 1])) : list);
-    const trees = outside(props.trees, 4), lamps = outside(props.lamps, 3), placed = outside(props.cans, 3), benches = farFrom(outside(props.benches, 3), avoid, 6); // no loose bench beside a bus shelter
+    // and no tree where a driver looks for an expressway sign
+    const lines = sightsNear(places, t.x0, t.z0);
+    let trees = outside(props.trees, 4);
+    if (lines.length) {
+      const all = trees.length;
+      trees = trees.filter((_, i) => !hides(lines, trees[i - i % 4], trees[i - i % 4 + 1], trees[i - i % 4 + 2]));
+      msg.hidden = (all - trees.length) / 4;
+    }
+    const lamps = outside(props.lamps, 3), placed = outside(props.cans, 3), benches = farFrom(outside(props.benches, 3), avoid, 6); // no loose bench beside a bus shelter
     // under and beside raised roads the map's ground is all pavement: no can may stand in a lane there
     const D = deckModel(city), cans = !D ? placed : Float32Array.from(placed).filter((_, i) => !D.inLane(null, placed[i - i % 3], placed[i - i % 3 + 1], 1.1, (h) => h < 0.5));
     Object.assign(msg, { trees, lamps, cans, benches });

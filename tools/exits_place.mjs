@@ -36,9 +36,12 @@ export function at(e, s) {
 
 // may a sign stand here? (x, z) its post, (ox, oz) the way its boards reach, y the road's height
 function free(city, x, z, ox, oz, y) {
-  const E = city.graph.edges;
-  for (const k of [0, BOARD / 3, BOARD * 2 / 3, BOARD - 0.1]) {
-    const px = x + ox * k, pz = z + oz * k, room = k ? 0.1 : 0.05;
+  const E = city.graph.edges, wall = y >= 1.5, mid = wall ? 3.05 : 2.9; // as in regions.js
+  const steps = [0];
+  for (let i = 0; i <= 12; i++) steps.push(mid - BOARD / 2 + BOARD * i / 12);
+  for (const k of steps) {
+    // the post 0.6 m clear of every carriageway (on a deck: on the parapet), the boards' edges 0.3 m
+    const px = x + ox * k, pz = z + oz * k, room = k ? 0.3 : wall ? 0.3 : 0.74;
     for (const e of E) {
       if (!e) continue;
       const h = on(e, px, pz);
@@ -58,7 +61,7 @@ function free(city, x, z, ox, oz, y) {
  * The signs of one exit on the graph round it: [{x, z, tx, tz, y, lines}], (tx, tz) the way its drivers travel.
  * Fewer than two where there is no room.
  */
-export function exitSigns(city, exit) {
+export function exitSigns(city, exit, cityAt = () => city) {
   const { edges, nx, nz } = city.graph, { x, z, dx, dz, side } = exit;
   let node = -1, nd = 6;
   for (let n = 0; n < nx.length; n++) {
@@ -79,9 +82,10 @@ export function exitSigns(city, exit) {
   const out = [];
   // the post's spot beside road e at p, on the exit's side of travel
   const beside = (e, p, s, tx, tz) => {
-    const y = heightAt(e, s), ox = -tz * side, oz = tx * side, off = e.w / 2 + (y > 0.3 ? 0.2 : 0.8);
+    const y = heightAt(e, s), ox = -tz * side, oz = tx * side, off = e.w / 2 + (y >= 1.5 ? 0.35 : 0.8);
+    if (y > 0.3 && y < 1.5) return null; // neither ground to stand on nor a full wall
     const q = { x: p.x + ox * off, z: p.z + oz * off, tx, tz, y, side };
-    return free(city, q.x, q.z, ox, oz, y) ? q : null;
+    return free(cityAt(q.x, q.z), q.x, q.z, ox, oz, y) ? q : null; // a spot up the road may be in another tile
   };
 
   // at the gore: along the ramp (and what follows it) until its outer shoulder is clear of the main road

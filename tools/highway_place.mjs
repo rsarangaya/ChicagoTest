@@ -7,6 +7,10 @@ import { inRing } from '../src/city.worker.js';
 import { on, at, toSeg } from './exits_place.mjs';
 
 const CLEAR = 5.6; // m above the road: the underside of a gantry's plates (the law asks 5.2)
+// From the edge of a carriageway to a post's middle and to a plate's edge, so that a car keeping right clips neither. A
+// deck has no room past its parapet: there the post stands on top of that wall, behind where a car is stopped. Between
+// the ground and a full wall (up a ramp's first metre and a half) there is neither, and no sign.
+export const POST = 0.7, PLATE = 0.3, ON_WALL = 0.32, WALL_FROM = 1.5;
 
 const shield = (n, size) => [size, n === '41' ? 'U' : 'I', n];
 const shields = (rt, size) => rt.map((n) => shield(n, size));
@@ -93,18 +97,19 @@ const SHIFTS = [0, 10, -10, 20, -20, 32, -32, 45, -45, 60, -60];
 
 function post(city, s, p, y, w, taken) {
   const rows = rowsOf(s), width = Math.max(...rows.map((r) => r[1].reduce((a, c) => a + c[0], 0)));
-  const height = 2.2 + rows.reduce((a, r) => a + r[0], 0);
+  const height = 2.2 + rows.reduce((a, r) => a + r[0], 0), wall = y >= WALL_FROM;
+  if (y > 0.3 && !wall) return null;
   for (const side of [1, -1]) {
-    const ox = -p.tz * side, oz = p.tx * side, off = w / 2 + (y > 0.3 ? 0.3 : 0.8);
-    const x = p.x + ox * off, z = p.z + oz * off, mid = width / 2 - 0.2; // the plates' middle from the shoulder spot
+    const ox = -p.tz * side, oz = p.tx * side, off = w / 2 + (wall ? ON_WALL : 0.8);
+    // the plates' middle from the post's spot: on the ground the post is under it, on a wall under the plates' inner end
+    const x = p.x + ox * off, z = p.z + oz * off, mid = wall ? width / 2 + 0.03 : width / 2 - 0.2;
     if (taken(x + ox * mid, z + oz * mid, p.tx, p.tz)) continue;
     let ok = true;
-    // the whole width of the plates, which begin a little inside the shoulder spot, and the post under their middle
     const n = Math.ceil(width / 0.4);
-    for (let i = 0; i <= n && ok; i++) { const k = -0.2 + width * i / n; ok = open(city, x + ox * k, z + oz * k, y, 2, height, 0.05); }
-    // the post stands under the middle of the plates; up on a deck at their inner end, on the deck's own edge
+    for (let i = 0; i <= n && ok; i++) { const k = mid - width / 2 + width * i / n; ok = open(city, x + ox * k, z + oz * k, y, 2, height, PLATE); }
+    const stem = wall ? 0 : mid;
+    ok &&= open(city, x + ox * stem, z + oz * stem, y, 0, height, wall ? 0.3 : POST);
     // shift: how far right of the post (to the left < 0) the plates' middle hangs
-    const stem = y > 0.3 ? 0 : mid;
     if (ok) return { x: x + ox * stem, z: z + oz * stem, tx: p.tx, tz: p.tz, y, rows, shift: side * (mid - stem) };
   }
   return null;
@@ -126,7 +131,8 @@ function gantry(city, s, e, p, y, taken) {
       if (off + o.w / 2 > lo - 1.5 && off - o.w / 2 < lo - 0.5) { lo = off - o.w / 2; grown = true; }
     }
   }
-  const out = y > 0.3 ? 0.3 : 0.9, L = lo - out, R = hi + out;
+  const wall = y >= WALL_FROM, out = wall ? ON_WALL + 0.04 : 0.9, L = lo - out, R = hi + out; // legs 0.3 m thick
+  if (y > 0.3 && !wall) return null;
   if (R - L > 40 || R - L < 6) return null;
   const lanes = Math.max(2, Math.round((hi - lo) / 3.6));
   const panels = panelsOf(s, lanes);
@@ -149,7 +155,7 @@ function gantry(city, s, e, p, y, taken) {
   const last = panels[panels.length - 1];
   if (last.off + last.w / 2 > R) return null;
   const top = CLEAR + Math.max(...panels.map((q) => q.rows.reduce((a, r) => a + r[0], 0)));
-  for (const leg of [L, R]) if (!open(city, p.x + rx * leg, p.z + rz * leg, y, 0, top, 0.1)) return null;
+  for (const leg of [L, R]) if (!open(city, p.x + rx * leg, p.z + rz * leg, y, 0, top, wall ? 0.3 : POST + 0.07)) return null;
   for (let k = L + 0.8; k < R; k += 0.8) if (!open(city, p.x + rx * k, p.z + rz * k, y, CLEAR - 0.2, top + 0.2, 0)) return null;
   return { x: p.x, z: p.z, tx: p.tx, tz: p.tz, y, legs: [L, R], panels: panels.map((q) => [q.off, q.rows]) };
 }
