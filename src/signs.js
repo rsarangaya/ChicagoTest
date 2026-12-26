@@ -2,6 +2,7 @@
 import * as THREE from 'three/webgpu';
 import { attribute, float, frontFacing, mix, step, texture, uv, vec2, vec3 } from 'three/tsl';
 import { STATIONS, LINES } from './cta.js';
+import { frontWall } from './stationmore.js';
 import { ROAD, SPEEDS } from './stops.js';
 import { culled } from './cull.js';
 import { shove } from './clearance.js';
@@ -345,13 +346,10 @@ export function stationBoards(labels, items) {
     for (const h of st.houses) {   // on each station house: the CTA mark and the name over the doors (stations.js)
       if (!h.ring) continue;
       const r = h.ring, n = r.length / 2;
-      let longest = 0, x = 0, z = 0, ux = 1, uz = 0;
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n, l = Math.hypot(r[j * 2] - r[i * 2], r[j * 2 + 1] - r[i * 2 + 1]);
-        if (l <= longest) continue;
-        longest = l; ux = (r[j * 2] - r[i * 2]) / l; uz = (r[j * 2 + 1] - r[i * 2 + 1]) / l;
-        x = (r[i * 2] + r[j * 2]) / 2; z = (r[i * 2 + 1] + r[j * 2 + 1]) / 2;
-      }
+      const i = frontWall(r, `${st.name}/${st.lines[0]}`), j = (i + 1) % n;
+      const longest = Math.hypot(r[j * 2] - r[i * 2], r[j * 2 + 1] - r[i * 2 + 1]);
+      const ux = (r[j * 2] - r[i * 2]) / longest, uz = (r[j * 2 + 1] - r[i * 2 + 1]) / longest;
+      const x = (r[i * 2] + r[j * 2]) / 2, z = (r[i * 2 + 1] + r[j * 2 + 1]) / 2;
       const y = h.y0 ? h.y1 - 0.45 : Math.max(3.0, Math.min(3.35, h.y1 - 0.45)), yaw = Math.atan2(uz, -ux), out = 0.16;
       const w = Math.min(3.6, longest - 0.9);
       if (w < 1.4) continue;

@@ -101,3 +101,11 @@ apart from the corners written below they are **unconfirmed**, and may not match
   Line stations other than 35th and Garfield, and house colours not named above.
 - Still unlike the real stations (needs tools/stations.py): side platforms stand where Belmont and Fullerton have
   two wide islands; most platforms are one length (130 m) and narrow; no piers or concrete columns of the real shapes.
+
+## Addison (Red Line; rebuilt 1994)
+- One island platform between the Red Line tracks, the Purple Line Express on the outside tracks. A plain tan brick
+  station house on the north side of Addison, under the structure; stairs, a lift, an exit across the street.
+- Sources (text only): https://www.chicago-l.org/stations/addison-howard.html,
+  https://en.wikipedia.org/wiki/Addison_station_(CTA_Red_Line)
+- Model: the house in tan brick with its front and name on Addison, the lift shaft on the platform (it does not move).
+  The canopy's colours and shape are the generic elevated one: **unconfirmed**. The murals are not copied.

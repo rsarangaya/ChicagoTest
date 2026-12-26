@@ -5,6 +5,7 @@ import { shove } from './clearance.js';
 import * as THREE from 'three/webgpu';
 import { vertexColor, normalWorld } from 'three/tsl';
 import { STATIONS, LINES } from './cta.js';
+import { FRONTS, LIFTS, frontWall } from './stationmore.js';
 
 const FLOOR = 7.6, IN = 1.6, TAU = Math.PI * 2;
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
@@ -262,6 +263,24 @@ function above(m, from, [x, y, z]) {
     if (h > y && (best === null || h < best)) best = h;
   }
   return best;
+}
+
+// a lift's shaft on an island platform: glazed on a steel frame, the door at its south end, a flat cap
+function liftShaft(m, f, { a, len, wide }) {
+  const steel = 0xaab0b4, pane = 0x9fc0cc, top = 10.35;
+  const a0 = a - len / 2, a1 = a + len / 2, o0 = f.oc - wide / 2, o1 = f.oc + wide / 2;
+  const c = [[a0, o0], [a1, o0], [a1, o1], [a0, o1]];
+  c.forEach(([u, v], i) => {
+    const [s, t] = c[(i + 1) % 4], P = (x, y, k = 0) => f.P(u + (s - u) * x, v + (t - v) * x, y);
+    stick(m, f, [u, v, FLOOR], [u, v, top], 0.07, steel);
+    flip(m, f, [[u, v, FLOOR], [s, t, FLOOR], [s, t, top], [u, v, top]], pane);
+    for (const y of [FLOOR + 0.12, 8.7, top - 0.1]) m.beam(P(0, y), P(1, y), 0.05, steel, 0.05, 4, false);
+    stick(m, f, [(u + s) / 2, (v + t) / 2, FLOOR], [(u + s) / 2, (v + t) / 2, top], 0.03, steel);
+  });
+  const e = a1 + 0.03;   // the door, a finger proud of the end
+  flip(m, f, [[e, f.oc - 0.55, FLOOR], [e, f.oc + 0.55, FLOOR], [e, f.oc + 0.55, 9.75], [e, f.oc - 0.55, 9.75]], 0x747c82);
+  stick(m, f, [e + 0.01, f.oc, FLOOR], [e + 0.01, f.oc, 9.75], 0.015, 0x30363a);
+  flip(m, f, [[a0 - 0.12, o0 - 0.12, top], [a1 + 0.12, o0 - 0.12, top], [a1 + 0.12, o1 + 0.12, top], [a0 - 0.12, o1 + 0.12, top]], 0x6a7278);
 }
 
 // ---------------------------------------------------------------- platform fittings shared by all stations
@@ -797,7 +816,7 @@ const HOUSES = {
   'Cermak-McCormick Place': { skin: 0xc2c8cc, frame: 0xeef0f2, glass: 0x7fa4b4, fascia: 0xd8dde0, over: 0.9, full: true },
   'Morgan': { skin: 0x7a848a, frame: 0xd8dde0, glass: 0x8fbcc0, fascia: 0xd8dde0, over: 0.6, full: true },
   'Kimball': { skin: 0xbab2a2, frame: 0x8a9092, glass: 0x5c7884, fascia: 0xd8d4c8, over: 1.4, full: true },
-  'Addison/Red': { skin: 0x8a4c38, frame: 0xe8e4da, glass: 0x40525a, fascia: 0xd8d0bc, over: 0.3 },
+  'Addison/Red': { skin: 0xb49a76, frame: 0xaab0b4, glass: 0x40525a, fascia: 0x8c7a60, over: 0.3 },   // tan brick, stainless steel
   'Damen/Blue': { skin: 0x84392c, frame: 0xd8cdb4, glass: 0x31444c, fascia: 0xd8cdb4, over: 0.35, arches: true },
   'Western/Blue': { skin: 0xe6e2d4, frame: 0x33463c, glass: 0x40585c, fascia: 0xd8d2c0, over: 0.3 },
   ...Object.fromEntries(['Jarvis', 'Morse', 'Loyola', 'Granville', 'Thorndale'].map((n) => [`${n}/Red`, { skin: 0xc0a67a, frame: 0xece4d0, glass: 0x40525a, fascia: 0xece4d0, over: 0.3 }])),
@@ -818,11 +837,7 @@ function stationHouse(m, st, h, line) {
   const s = HOUSES[h.style] ?? st.lines.map((l) => HOUSES[`${st.name}/${l}`]).find(Boolean) ?? HOUSES[st.name] ?? { frame: 0xe4e2da, glass: 0x4a6472, fascia: line, over: median ? 0.9 : 0.35, full: median };
   const r = h.ring, n = r.length / 2, base = h.y0 || 0, top = h.y1 - base;
   if (base && s.ceiling !== undefined) ceiling(m, h, s.ceiling);
-  let longest = 0, at = 0;
-  for (let i = 0; i < n; i++) {
-    const l = Math.hypot(r[(i + 1) % n * 2] - r[i * 2], r[(i + 1) % n * 2 + 1] - r[i * 2 + 1]);
-    if (l > longest) { longest = l; at = i; }
-  }
+  const key = `${st.name}/${st.lines[0]}`, at = frontWall(r, key);
   for (let i = 0; i < n; i++) {
     const x0 = r[i * 2], z0 = r[i * 2 + 1], x1 = r[(i + 1) % n * 2], z1 = r[(i + 1) % n * 2 + 1];
     const l = Math.hypot(x1 - x0, z1 - z0);
@@ -856,12 +871,12 @@ function stationHouse(m, st, h, line) {
     }
     if (l < 2.2) continue;
     if (base) panel(0, l, 0.02, -0.35, 0.05, s.fascia);
-    const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at && !base ? bays >> 1 : -1;
+    const bays = Math.max(1, Math.floor(l / 2.4)), w = l / bays, door = i === at && !base ? bays >> 1 : -1, wide = i === at && FRONTS[key] ? 1 : 0;   // a front with three pairs of doors
     const head = s.full ? top - 0.7 : Math.min(2.9, top - 0.8), sill = s.full ? 0.25 : 0.7;
     if (head < 1.6) continue;
     for (let b = 0; b < bays; b++) {
       const a = w * b + w / 2, hw = s.full ? w / 2 - 0.06 : Math.min(0.85, w / 2 - 0.3);
-      if (b === door) {   // double doors in a deep frame
+      if (door >= 0 && Math.abs(b - door) <= wide) {   // double doors in a deep frame
         panel(a - 1.15, a + 1.15, 0.05, 0.13, 2.85, s.frame);
         for (const k of [-1, 1]) { panel(a + k * 0.5 - 0.45, a + k * 0.5 + 0.45, 0.08, 0.14, 2.45, 0x252e34); panel(a + k * 0.5 - 0.3, a + k * 0.5 + 0.3, 0.1, 1.0, 2.25, s.glass); }
         panel(a - 1.0, a + 1.0, 0.09, 2.5, 2.75, s.glass);
@@ -1075,6 +1090,8 @@ function outlying(m, st, n) {
     (special ?? BY_TYPE[st.type] ?? BY_TYPE.elevated)(m, f, local, i, line, n);
     if (st.type === 'elevated' && pl.floor > 6) underside(m, f, local, ...structureOf(st));
     fittings(m, f, local, st.name, from);
+    const lift = pl.island && LIFTS[`${st.name}/${st.lines[0]}`];
+    if (lift) liftShaft(m, f, lift);
     if (pl.island) steps(-f.half, f.half, 3, (s, t) => {   // the second tactile edge
       const q = [[s, f.o1 - 0.55], [s, f.o1], [t, f.o1], [t, f.o1 - 0.55]].map(([a, o]) => f.P(a, o, FLOOR + 0.03));
       m.quad(...(pl.side > 0 ? q : q.reverse()), 0x2f7fd0);

@@ -5,6 +5,7 @@ import { culled } from './cull.js';
 import * as THREE from 'three/webgpu';
 import { StreetSigns, stationSigns, RoadSigns } from './signs.js';
 import { STATIONS, LINES } from './cta.js';
+import { LIFTS } from './stationmore.js';
 import { ColBuilder } from './city.worker.js';
 import { ShopSigns } from './shops.js';
 import { FAR_MASK } from './materials.js';
@@ -243,11 +244,17 @@ export function stationRails(x0, z0, x1, z1) {
       }
       const floor = pl.floor ?? PLATFORM_Y, o = PLATFORM_IN + pl.w - 0.07, half = pl.len / 2;
       // a metres along the platform from its middle, o from the track towards it: as stations.js frameOf
-      const at = (a) => {
+      const at = (a, out = o) => {
         const t = Math.max(0, Math.min(19.999, (a + half) / pl.len * 20)), i = Math.floor(t), f = t - i, q = pl.axis;
         const dx = q[i * 2 + 2] - q[i * 2], dz = q[i * 2 + 3] - q[i * 2 + 1], l = Math.hypot(dx, dz);
-        return [q[i * 2] + dx * f - dz / l * o * pl.side, q[i * 2 + 1] + dz * f + dx / l * o * pl.side];
+        return [q[i * 2] + dx * f - dz / l * out * pl.side, q[i * 2 + 1] + dz * f + dx / l * out * pl.side];
       };
+      const lift = pl.island && LIFTS[`${st.name}/${st.lines[0]}`];
+      if (lift) { // its four glazed sides, a finger out from what is drawn
+        const h = lift.len / 2 + 0.05, w = lift.wide / 2 + 0.05;
+        const c = [[-h, -w], [h, -w], [h, w], [-h, w]].map(([da, dv]) => at(lift.a + da, PLATFORM_IN + pl.w / 2 + dv));
+        c.forEach(([x, z], i) => run(x, z, ...c[(i + 1) % 4], floor, floor, 2.7));
+      }
       for (const [a0, a1] of pl.rails ?? []) {
         for (let a = a0; a < a1 - 0.01; a += 3) {
           const [ax, az] = at(a), [bx, bz] = at(Math.min(a1, a + 3));
