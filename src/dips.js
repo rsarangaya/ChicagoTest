@@ -3,9 +3,10 @@
 // ground's, which stays there) with the portals at both ends.
 import { heightAt } from './regions.js';
 import { S } from './city.worker.js';
-import { PORTALS } from './portals.js';
+import { PORTALS, ENDS } from './portals.js';
 
 const DEPTH = 4.9, SLAB = 0.6, SIDE = 0.5, PARAPET = 1.0, STEP = 2;
+const PAVE = [184, 178, 168], KERB = [205, 200, 190];
 const RED = [186, 52, 40], WHITE = [226, 224, 216], DARK = [22, 21, 20];
 const ASPHALT = [90, 85, 80], DIM = [58, 55, 53], CONCRETE = [170, 166, 157], SHADE = [104, 101, 96], SOFFIT = [78, 76, 73];
 
@@ -41,6 +42,11 @@ export function meshDips(m, col, t, city, simple) {
   const wall = (ax, az, bx, bz, y0, y1, c, st = S.plain) => {
     m.wall(ax, az, bx, bz, y0, y1, 0, 0, 0, 0, ...c, st);
     m.wall(bx, bz, ax, az, y0, y1, 0, 0, 0, 0, ...c, st);
+  };
+  // the collider walks on what faces up and only stops rays on what faces down
+  const deck = (u, v, w, up) => {
+    const faces = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) > 0;
+    col.tri(...u, ...(faces === up ? v : w), ...(faces === up ? w : v));
   };
   // a low red and white barrier from (ax, az) to (bx, bz): boards a metre long, on posts
   const barrier = (ax, az, bx, bz, y) => {
@@ -78,11 +84,23 @@ export function meshDips(m, col, t, city, simple) {
     col.wall(l[0], l[2], r[0], r[2], y, lintel);
     if (!simple) barrier(l[0], l[2], r[0], r[2], y);
   }
-  // the collider walks on what faces up and only stops rays on what faces down
-  const deck = (u, v, w, up) => {
-    const faces = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) > 0;
-    col.tri(...u, ...(faces === up ? v : w), ...(faces === up ? w : v));
-  };
+  // streets that stop on open ground: a kerb and pavement round the end and a low barrier, made only near the player
+  if (!simple) for (const [px, pz, dx, dz, w] of ENDS) {
+    if (!own(px, pz)) continue;
+    const hw = w / 2, at = (side, u, h) => [px - dz * side + dx * u, h, pz + dx * side + dz * u];
+    const slab = (a0, a1, u0, u1) => {
+      const q = [at(a0, u0, 0.125), at(a0, u1, 0.125), at(a1, u1, 0.125), at(a1, u0, 0.125)];
+      m.tri(q[0], q[1], q[2], ...PAVE, S.walk); m.tri(q[0], q[2], q[3], ...PAVE, S.walk);
+      deck(q[0], q[1], q[2], true); deck(q[0], q[2], q[3], true);
+    };
+    slab(-hw - 1.6, hw + 1.6, 0, 1.8);
+    for (const k of [-1, 1]) slab(k * hw, k * (hw + 1.6), -2.5, 0);
+    const a = at(-hw, 0, 0), b = at(hw, 0, 0);
+    wall(a[0], a[2], b[0], b[2], 0, 0.125, KERB);
+    const l = at(-hw + 0.3, 0.6, 0), r = at(hw - 0.3, 0.6, 0);
+    barrier(l[0], l[2], r[0], r[2], 0);
+    col.wall(l[0], l[2], r[0], r[2], 0, 0.95);
+  }
   for (const e of city.graph.edges) {
     if (!sunk(e)) continue;
     const R = rows(e), hw = e.w / 2 + SIDE;

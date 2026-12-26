@@ -81,10 +81,49 @@ def main(D, city):
             deep += 1
         out.append([round(float(p[0]), 1), round(float(p[1]), 1), round(float(y), 1), round(float(d[0]), 3), round(float(d[1]), 3), round(w, 1), max(deep, SHORT)])
     out.sort()
+    ends = street_ends(D, city, dead, out, boundary, wtree, walls)
     with open(os.path.join(ROOT, 'src', 'portals.js'), 'w') as f:
         f.write('// Written by tools/portals.py: closed tunnel mouths, each [x, z, road height, way in x, z, road width, depth].\n')
         f.write('export const PORTALS = [\n' + ''.join(f'  {json.dumps(v)},\n' for v in out) + '];\n')
-    print(f'{len(dead)} road ends, {len(out)} closed with a tunnel mouth ({sum(v[6] < 3 for v in out)} shallow)')
+        f.write('// Streets that stop on open ground: [x, z of the asphalt\'s end, way out x, z, width].\n')
+        f.write('export const ENDS = [\n' + ''.join(f'  {json.dumps(v)},\n' for v in ends) + '];\n')
+    print(f'{len(dead)} road ends, {len(out)} closed with a tunnel mouth ({sum(v[6] < 3 for v in out)} shallow), {len(ends)} streets ending on open ground')
+
+
+def street_ends(D, city, dead, mouths, boundary, wtree, walls):
+    """Dead ends of streets with nothing beyond: no other asphalt, building, car park or way in. Where their asphalt ends."""
+    black = []
+    for f in sorted(os.listdir(city)):
+        if not f.startswith('r_'): continue
+        rx, rz = map(int, f[2:-5].split('_'))
+        for tile in levels.walk(levels.read_words(f'{city}/{f}')[0])[0]:
+            black += [shapely.make_valid(shapely.Polygon(r[0] / 10 + (rx * REGION, rz * REGION), [q / 10 + (rx * REGION, rz * REGION) for q in r[1:]]))
+                      for r in tile['layers'][0][2]]
+    black_t = STRtree(black)
+    t = table(f'{D}/d_seg.parquet', columns='class subtype geometry'.split(), extra=pc.field('class') == 'service')
+    service = STRtree([s['g'] for s in rows(t) if s['g'].geom_type == 'LineString'])
+    lots = STRtree([r['g'] for r in rows(table(f'{D}/d_infra.parquet', columns=['class', 'geometry'])) if r['class'] == 'parking'])
+    have = {tuple(map(int, f[2:-5].split('_'))) for f in os.listdir(city) if f.startswith('r_')}
+    shut = {(v[0], v[1]) for v in mouths}
+    out = []
+    for e, k, p in dead:
+        P = Point(*p)
+        if e.cls <= 1 or (round(float(p[0]), 1), round(float(p[1]), 1)) in shut or not boundary.contains(P): continue
+        if any((int((p[0] + dx) // REGION), int((p[1] + dz) // REGION)) not in have for dx in (-60, 60) for dz in (-60, 60)): continue
+        if len(service.query(P, predicate='dwithin', distance=4)) or len(lots.query(P, predicate='dwithin', distance=6)): continue
+        d = p - (e.pts[1] if k == 0 else e.pts[-2]); d = d / np.linalg.norm(d)
+        # how far the asphalt goes on past the node
+        far = 0.0
+        while far < e.w / 2 + 3 and len(black_t.query(Point(*(p + d * (far + 0.25))), predicate='intersects')): far += 0.25
+        if far >= e.w / 2 + 3: continue   # it runs on into something paved
+        q = p + d * far
+        ahead = LineString([q, q + d * 4]).buffer(e.w / 2, cap_style='flat')
+        if any(walls[j].intersects(ahead) for j in wtree.query(ahead)): continue
+        side = np.array((-d[1], d[0])) * e.w / 4
+        if any(len(black_t.query(Point(*(q + d * 2 + side * s)), predicate='intersects')) for s in (-1, 0, 1)): continue
+        out.append([round(float(q[0]), 1), round(float(q[1]), 1), round(float(d[0]), 3), round(float(d[1]), 3), round(e.w, 1)])
+    out.sort()
+    return out
 
 
 def city_limits(D):
