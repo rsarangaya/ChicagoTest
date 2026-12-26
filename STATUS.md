@@ -15,7 +15,10 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released 2026-12-26: **United Center** (src/unitedcenter.js; walk in at Gate 4 to the court and the stands; lit interiors by style S.lit, no lights; from
   written sources, not compared with photos) and **stairs**: all 349 station stairs, bridges and ramps walked by the real step code
   (tools/audit_stairs.mjs), 63 of 4,188 walks stuck -> 0; the track deck is open over Roosevelt's stairs.
-- In work: Soldier Field, Museum Campus, Rate Field (WORLD).
+- Released 2026-12-26: **Soldier Field** (src/soldierfield.js: colonnades, cantilevered west stands, suites on the east, walk in at the south gate to the
+  field and the lower seats) and the **Museum Campus** (Field Museum with a hall to walk through, Shedd Aquarium, Adler Planetarium). From the map's
+  outlines and written sources; heights, colours and column counts are estimates, not compared with photos.
+- In work: Rate Field (WORLD).
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
