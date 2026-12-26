@@ -7,8 +7,8 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 
 ## Owner's notes, third round (in work, 2026-12-26)
 - Released: everything in the next two sections.
-- Roads that go nowhere (MAP): the ramp under Lake Shore Drive at Oak Street was left out as a tunnel; build it, then the other missing links, stubs in
-  parks, and a kerb and barrier where a street really ends.
+- Roads that go nowhere (MAP). Released 2026-12-26: the ramp under Lake Shore Drive at Oak Street (tools/dips.py, src/dips.js, tools/audit_dips.mjs), driven
+  through by script at 50 to 110 km/h. In work: the other missing links, stubs in parks, a kerb and barrier where a street really ends.
 - Wrigleyville round the ballpark (WORLD, PLAN 4e).
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
