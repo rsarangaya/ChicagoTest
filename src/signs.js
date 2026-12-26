@@ -60,6 +60,7 @@ function drawLabel(ctx, l, c) {
   // the padding carries the background colour, so mipmaps never bleed a neighbour in
   ctx.fillStyle = bg;
   ctx.fillRect(x - PAD, y - PAD, w + PAD * 2, h + PAD * 2);
+  if (l.shape) return drawShield(ctx, l, c);
   let textH = h;
   const stripes = l.stripe === undefined ? [] : [].concat(l.stripe);
   if (stripes.length) {
@@ -92,6 +93,36 @@ function drawLabel(ctx, l, c) {
   const lines = String(l.text).split('\n');
   const size = textH * (lines.length > 1 ? 0.84 / lines.length : l.size || 0.74);
   lines.forEach((s, k) => fitText(ctx, s, left + width / 2, y + textH / 2 + (k - (lines.length - 1) / 2) * size * 1.08 + size * 0.04, width, size));
+}
+
+// the square plates of the expressways: interstate and US route shields, do not enter
+function drawShield(ctx, l, { x, y, w, h }) {
+  const path = (points) => { ctx.beginPath(); points.forEach(([a, b], i) => ctx[i ? 'lineTo' : 'moveTo'](x + a * w, y + b * h)); ctx.closePath(); ctx.fill(); };
+  const band = (colour, a, b, ww, hh) => { ctx.fillStyle = colour; ctx.fillRect(x + a * w, y + b * h, ww * w, hh * h); };
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (l.shape === 'N') {
+    band('#f2f2ee', 0, 0, 1, 1);
+    ctx.fillStyle = '#b5121b';
+    ctx.beginPath();
+    ctx.arc(x + w / 2, y + h / 2, h * 0.47, 0, Math.PI * 2);
+    ctx.fill();
+    band('#f2f2ee', 0.18, 0.41, 0.64, 0.18);
+    return;
+  }
+  band(l.shape === 'I' ? '#00694e' : '#111214', 0, 0, 1, 1);
+  const outline = [[0.08, 0.1], [0.3, 0.14], [0.5, 0.06], [0.7, 0.14], [0.92, 0.1], [0.97, 0.3], [0.9, 0.62], [0.74, 0.82], [0.5, 0.96], [0.26, 0.82], [0.1, 0.62], [0.03, 0.3]];
+  ctx.fillStyle = '#f2f2ee';
+  path(outline);
+  const inner = outline.map(([a, b]) => [0.5 + (a - 0.5) * 0.9, 0.5 + (b - 0.5) * 0.9]);
+  if (l.shape === 'I') {
+    ctx.fillStyle = '#1f3f8f';
+    path(inner);
+    ctx.fillStyle = '#b5121b';
+    path([...inner.slice(0, 6), [0.89, 0.31], [0.11, 0.31], inner[11]]);
+  }
+  ctx.fillStyle = l.shape === 'I' ? '#ffffff' : '#111214';
+  fitText(ctx, String(l.text), x + w / 2, y + h * (l.shape === 'I' ? 0.6 : 0.52), w * 0.7, h * 0.46);
 }
 
 export function makeTextAtlas(labels) {
@@ -263,7 +294,7 @@ export class StreetSigns {
           if (!near(boxes, o, mx, mz)) continue;
           const l = labels[boxes[o + 7]];
           const slot = !l.text ? this.blank
-            : this._slot(l.w > 100 ? this.names : this.numbers, `${l.w > 100 ? 'n' : 'b'}${l.border ? 'x' : ''}${l.text}`, l);
+            : this._slot(l.w > 100 ? this.names : this.numbers, `${l.w > 100 ? 'n' : 'b'}${l.border ? 'x' : ''}${l.shape ?? ''}${l.bg}${l.text}`, l);
           this.boxes.add(boxes, o, slot.rect);
         }
       }

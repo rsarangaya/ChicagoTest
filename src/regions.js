@@ -210,6 +210,63 @@ function exitBoards(list, col, standing, s) {
   if (s.y < 0.3) standing.push(s.x, s.z);
 }
 
+// plate styles of the expressway signs (tools/highway_place.mjs): [ground, lettering]
+const PLATE = {
+  G: ['#00694e', '#ffffff'], W: ['#f2f2ee', '#111214'], Y: ['#f2b81e', '#111214'], R: ['#b5121b', '#ffffff'],
+  K: ['#0b0c0d', '#ffb02e'], I: ['#1f3f8f', '#ffffff'], U: ['#111214', '#111214'], N: ['#b5121b', '#ffffff'],
+};
+const PX = 64; // label height in pixels: the atlas cell of a name is 4 by 1, of a shield square
+
+// One expressway sign into the street signs' own boxes: rows of plates on a post, or hung from a gantry over the road.
+function waySign(list, col, standing, s) {
+  const yaw = Math.atan2(-s.tx, -s.tz), rx = -s.tz, rz = s.tx, boxes = [], known = new Map();
+  const label = (st, text) => {
+    const key = `${st} ${text}`;
+    let i = known.get(key);
+    if (i === undefined) {
+      const [bg, fg] = PLATE[st], square = st === 'I' || st === 'U' || st === 'N';
+      i = list.labels.push({
+        text, bg, fg, shape: square ? st : undefined, border: st === 'G' || st === 'W' || st === 'Y' ? fg : undefined,
+        size: 0.8, w: square ? PX : 4 * PX, h: PX,
+      }) - 1;
+      known.set(key, i);
+    }
+    return i;
+  };
+  // a stack of rows, its middle off to the right of (s.x, s.z) and its underside at height low
+  const stack = (rows, off, low) => {
+    let y = low + rows.reduce((a, r) => a + r[0], 0);
+    for (const [h, cells] of rows) {
+      y -= h;
+      let a = off - cells.reduce((v, c) => v + c[0], 0) / 2;
+      for (const [w, st, text] of cells) {
+        boxes.push(s.x + rx * (a + w / 2), y + h / 2, s.z + rz * (a + w / 2), yaw, w, h, 0.14, label(st, text));
+        a += w;
+      }
+    }
+  };
+  const pole = (off, top, thick) => {
+    const x = s.x + rx * off + s.tx * 0.16, z = s.z + rz * off + s.tz * 0.16; // behind the plates
+    boxes.push(x, (s.y + top) / 2, z, yaw, thick, top - s.y, thick, 0);
+    col.post(x, z, thick / 2, top, s.y);
+    if (s.y < 0.3) standing.push(x, z);
+  };
+  if (s.panels) {
+    const low = s.y + 5.6, top = low + Math.max(...s.panels.map((p) => p[1].reduce((a, r) => a + r[0], 0)));
+    const [L, R] = s.legs, m = (L + R) / 2;
+    for (const leg of s.legs) pole(leg, top + 0.3, 0.3);
+    boxes.push(s.x + rx * m + s.tx * 0.16, top + 0.15, s.z + rz * m + s.tz * 0.16, yaw, R - L, 0.3, 0.16, 0);
+    for (const [off, rows] of s.panels) stack(rows, off, top - rows.reduce((a, r) => a + r[0], 0));
+  } else {
+    pole(0, s.y + 2.2 + s.rows.reduce((a, r) => a + r[0], 0), 0.16);
+    stack(s.rows, s.shift, s.y + 2.2); // up on a deck the post stands under the plates' inner end
+  }
+  const out = new Float32Array(list.boxes.length + boxes.length);
+  out.set(list.boxes);
+  out.set(boxes, list.boxes.length);
+  list.boxes = out;
+}
+
 /** The (x, z, yaw) entries of list that are at least r from every (x, z) of spots. */
 function farFrom(list, spots, r) {
   if (!spots.length) return list;
@@ -276,6 +333,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
       list.boxes = boxes;
     }
     for (const s of shops?.exits ?? []) if (!bare) exitBoards(list, col, standing, s);
+    for (const s of shops?.ways ?? []) if (!bare) waySign(list, col, standing, s);
     const at = [];
     for (let i = 0; i < standing.length; i += 2) at.push([standing[i], standing[i + 1]]);
     const props = placeProps(t, city, roads, at, bare ? null : spots);

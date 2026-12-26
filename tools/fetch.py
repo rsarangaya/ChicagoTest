@@ -15,7 +15,7 @@ LAYERS = dict(
     hoodarea=("divisions/type=division_area", "id division_id names subtype country region geometry bbox"),
     building=("buildings/type=building", "id names class subtype height num_floors min_height min_floor is_underground facade_color roof_shape roof_height has_parts geometry bbox"),
     part=("buildings/type=building_part", "id building_id names height num_floors min_height min_floor is_underground facade_color roof_shape roof_height geometry bbox"),
-    seg=("transportation/type=segment", "id names class subclass subtype connectors road_flags rail_flags level_rules access_restrictions destinations geometry bbox"),
+    seg=("transportation/type=segment", "id names class subclass subtype connectors road_flags rail_flags level_rules access_restrictions destinations routes speed_limits geometry bbox"),
     water=("base/type=water", "id names class subtype geometry bbox"),
     landuse=("base/type=land_use", "id names class subtype geometry bbox"),
     land=("base/type=land", "id names class subtype geometry bbox"),

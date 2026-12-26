@@ -67,7 +67,13 @@ export function decodeShops(file, t, lod) {
   for (let i = 0; i < h.length; i += 3) hsigns.push({ x: x0 + h[i] * CM, z: z0 + h[i + 1] * CM, tx: Math.cos(h[i + 2] * A), tz: Math.sin(h[i + 2] * A) });
   // green exit signs (tools/exits_place.mjs): where the post stands, the way its drivers travel, the road's height
   const exits = (tile.x ?? []).map(([x, z, a, y, side, ...lines]) => ({ side, x: x0 + x * CM, z: z0 + z * CM, tx: Math.cos(a * A), tz: Math.sin(a * A), y: y * CM, lines }));
-  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns, exits };
+  // the other expressway signs (tools/highway_place.mjs): posts and gantries, their rows of plates from the top
+  const rows = (list) => list.map(([h, cells]) => [h * CM, cells.map(([w, st, text]) => [w * CM, st, text])]);
+  const ways = (tile.w ?? []).map(([x, z, a, y, b, c]) => ({
+    x: x0 + x * CM, z: z0 + z * CM, tx: Math.cos(a * A), tz: Math.sin(a * A), y: y * CM,
+    ...(Array.isArray(c) ? { legs: b.map((v) => v * CM), panels: c.map(([off, r]) => [off * CM, rows(r)]) } : { rows: rows(b), shift: (c ?? 0) * CM }),
+  }));
+  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns, exits, ways };
 }
 
 function shapes(q, x0, z0, colour) {

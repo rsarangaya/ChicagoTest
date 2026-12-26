@@ -7,12 +7,12 @@ import { inRing } from '../src/city.worker.js';
 export const BOARD = 6.1; // width of a board, as in regions.js
 const AHEAD = 300;
 
-const toSeg = (x, z, ax, az, bx, bz) => {
+export const toSeg = (x, z, ax, az, bx, bz) => {
   const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1, u = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
   return { d: Math.hypot(x - ax - dx * u, z - az - dz * u), u: u * Math.sqrt(l2), tx: dx / Math.sqrt(l2), tz: dz / Math.sqrt(l2) };
 };
 // the nearest place on edge e: distance, metres along it, and its direction there
-function on(e, x, z) {
+export function on(e, x, z) {
   let best = null;
   for (let k = 0, s0 = 0; k + 3 < e.pts.length; k += 2) {
     const p = e.pts, h = toSeg(x, z, p[k], p[k + 1], p[k + 2], p[k + 3]);
@@ -22,7 +22,7 @@ function on(e, x, z) {
   return best;
 }
 // point and direction of edge e, s metres along it
-function at(e, s) {
+export function at(e, s) {
   const p = e.pts;
   let k = 0;
   for (; k < p.length - 4; k += 2) {

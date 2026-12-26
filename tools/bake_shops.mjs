@@ -12,6 +12,7 @@ import { unpackCity, prepareRoads } from '../src/city.worker.js';
 import { BOX, QUAD, LOT, DROP, FRONT, WARD, WARD_STYLE } from '../src/shopsite.js';
 import { placeShops, TALLY, isCanopy, onCta, hospitalBuildings } from './shops_place.mjs';
 import { exitSigns } from './exits_place.mjs';
+import { highwaySign } from './highway_place.mjs';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { inRing } from '../src/city.worker.js';
 
@@ -319,6 +320,28 @@ if (!isMainThread) {
       const tile = (f.T[`${i & 3},${j & 3}`] ??= {});
       (tile.x ??= []).push([cm(s.x - i * 512), cm(s.z - j * 512), angle(s.tx, s.tz), cm(s.y), s.side, ...s.lines]);
     }
+  }
+  // everything else on the expressways: a post [x, z, way, height, rows] or a gantry [.., legs, panels], cm
+  const ways = JSON.parse(readFileSync(join(root, 'tools/highway.json')));
+  const up = exits.map((e) => ({ x: e.x, z: e.z, tx: e.dx, tz: e.dz, gap: 25 }));
+  const order = ['guide', 'board', 'entrance', 'wrong', 'express', 'marker', 'merge', 'curve', 'speed', 'name'];
+  ways.sort((a, b) => order.indexOf(a.k) - order.indexOf(b.k) || a.x - b.x || a.z - b.z);
+  const taken = (x, z, tx, tz) => up.some((o) => Math.abs(o.x - x) < o.gap && Math.abs(o.z - z) < o.gap && Math.hypot(o.x - x, o.z - z) < o.gap && o.tx * tx + o.tz * tz > 0.3);
+  const mapped = new Set(JSON.parse(readFileSync(join(city, 'index.json'))).regions.map(([a, b]) => regionKey(a, b)));
+  const rows = (list) => list.map(([h, cells]) => [cm(h), cells.map(([w, st, text]) => [cm(w), st, text])]);
+  for (const way of ways) {
+    const near = new Map(), tx = Math.floor(way.x / 512), tz = Math.floor(way.z / 512);
+    for (const [a, b] of regionsFor(tx, tz)) { const r = await region(a, b); if (r) near.set(regionKey(a, b), r); }
+    const s = near.size ? highwaySign(context(near, tx, tz).city, way, taken) : null;
+    count(`${way.k}: ${s ? 'placed' : 'no room'}`);
+    if (!s) continue;
+    up.push({ x: s.x, z: s.z, tx: s.tx, tz: s.tz, gap: s.panels ? 60 : way.k === 'wrong' ? 40 : 18 });
+    const i = Math.floor(s.x / 512), j = Math.floor(s.z / 512);
+    if (!mapped.has(regionKey(i >> 2, j >> 2))) continue;
+    const f = file(regionKey(i >> 2, j >> 2));
+    const tile = (f.T[`${i & 3},${j & 3}`] ??= {});
+    const head = [cm(s.x - i * 512), cm(s.z - j * 512), angle(s.tx, s.tz), cm(s.y)];
+    (tile.w ??= []).push(s.panels ? [...head, s.legs.map(cm), s.panels.map(([off, r]) => [cm(off), rows(r)])] : [...head, rows(s.rows), ...(s.shift ? [cm(s.shift)] : [])]);
   }
   for (const old of readdirSync(city)) if (/^p_-?\d+_-?\d+\.json$/.test(old)) unlinkSync(join(city, old));
   // a file for every region of the map, empty where there is nothing: the game asks for each as it comes near
