@@ -12,7 +12,10 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Wrigleyville (WORLD, PLAN 4e): released 2026-12-26 (src/wrigleyville.js; greystones are a house variant in city.worker.js, GREYSTONE_AREAS): rooftop
   seats on 11 houses, Gallagher Way with benches, bar fronts on Clark, greystones with bays, Addison's tan station house and lift shaft (does not move).
   From the map and written sources, not compared with photos.
-- In work: the United Center (WORLD); every station stair walked by script, as the north stair at Addison stops the player 1.5 m up (MOVE).
+- Released 2026-12-26: **United Center** (src/unitedcenter.js; walk in at Gate 4 to the court and the stands; lit interiors by style S.lit, no lights; from
+  written sources, not compared with photos) and **stairs**: all 349 station stairs, bridges and ramps walked by the real step code
+  (tools/audit_stairs.mjs), 63 of 4,188 walks stuck -> 0; the track deck is open over Roosevelt's stairs.
+- In work: Soldier Field, Museum Campus, Rate Field (WORLD).
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
