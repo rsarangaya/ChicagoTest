@@ -90,7 +90,7 @@ function tower(b, [x, z, H], fine) {
 
 // ---- buildings on their outlines
 function building(b, { t, h, lo, ring }, fine) {
-  const base = t === 'bridge' ? lo : 0;
+  const base = t === 'bridge' || (t === 'garage' && lo > 1) ? lo : 0; // decks on stilts leave the ground under them free
   if (t === 'garage') {
     // open decks: slabs with a parapet, on columns round the edge
     const floors = Math.max(2, Math.round((h - base) / 3.3)), step = (h - base) / floors;

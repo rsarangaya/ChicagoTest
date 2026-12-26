@@ -308,8 +308,10 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   const shops = decodeShops(places, t, lod); // baked by tools/bake_shops.mjs
   if (shops) {
     if (shops.edits.length) t.buildings = editBuildings(t.buildings, shops.edits);
-    if (shops.added.length) t.buildings = t.buildings.concat(shops.added);
-    t.site = shops.site;
+    // no business on an airfield or in a terminal: they are drawn as the airport's own (airports.js)
+    const added = shops.added.filter((b) => !treeless(...middle(b.ring)));
+    if (added.length) t.buildings = t.buildings.concat(added);
+    t.site = shops.site.filter((q) => !treeless(...(q.quad ? q.quad[0] : q.lot ?? [q.x, q.z])));
     t.hsigns = shops.hsigns;
   }
   // what a hand-built landmark stands on is its own (src/sites.js)
@@ -378,6 +380,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
     const D = deckModel(city), cans = !D ? placed : Float32Array.from(placed).filter((_, i) => !D.inLane(null, placed[i - i % 3], placed[i - i % 3 + 1], 1.1, (h) => h < 0.5));
     Object.assign(msg, { trees, lamps, cans, benches });
     msg.deckLamps = Float32Array.from(deckLamps(t, city));
+    if (msg.deckLamps.some((v, i) => !(i % 4) && treeless(v, msg.deckLamps[i + 1]))) msg.deckLamps = msg.deckLamps.filter((v, i) => !treeless(msg.deckLamps[i - i % 4], msg.deckLamps[i - i % 4 + 1]));
     for (let i = 0; i < msg.deckLamps.length; i += 4) col.post(msg.deckLamps[i], msg.deckLamps[i + 1], 0.1, msg.deckLamps[i + 3] + 6.2, msg.deckLamps[i + 3]);
     for (let i = 0; i < trees.length; i += 4) col.post(trees[i], trees[i + 1], Math.min(0.38, 0.17 * trees[i + 2]), 2.6 * trees[i + 2]);
     for (let i = 0; i < lamps.length; i += 3) col.post(lamps[i], lamps[i + 1], 0.1, 6.2);
