@@ -24,8 +24,9 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
 - Released 2026-12-26: **Chinatown gate**, **Logan Square column**, **Uptown** (Aragon, Green Mill board). Sizes, colours and the characters on the gate's
   board are not checked against photos.
 - Released 2026-12-26: **Lincoln Park Zoo** (three gates, Lion House, seven paddocks with 28 animals, Conservatory, pond arch). Buildings in parks have no
-  shop windows. Where gates, paddocks and arch stand is a guess; the rhinos are still boxy.
-- In work: University of Chicago, Pullman, Humboldt Park (WORLD); closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
+  shop windows. Where gates, paddocks and arch stand is a guess; the rhinos were reshaped one build later.
+- Released 2026-12-26: **University of Chicago** (main quadrangles, Harper Library, Rockefeller Chapel, Mansueto dome, Robie House; outsides only).
+- In work: Pullman, Humboldt Park (WORLD); closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
