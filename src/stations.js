@@ -5,7 +5,7 @@ import { shove } from './clearance.js';
 import * as THREE from 'three/webgpu';
 import { vertexColor, normalWorld } from 'three/tsl';
 import { STATIONS, LINES } from './cta.js';
-import { FRONTS, LIFTS, frontWall } from './stationmore.js';
+import { FRONTS, LIFTS, CROSSWALKS, frontWall, crosswalk } from './stationmore.js';
 
 const FLOOR = 7.6, IN = 1.6, TAU = Math.PI * 2;
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
@@ -1083,6 +1083,8 @@ function outlying(m, st, n) {
   const special = st.lines.map((l) => SPECIAL[`${st.name}/${l}`]).find(Boolean);
   RAIL[st.name] ??= st.type === 'elevated' ? 0x6a7278 : 0x9aa2a6;
   if (/^(Ashland|Conservatory|35th|Kedzie|California|Cicero|Pulaski)/.test(st.name) && st.lines.includes('Green')) PLANKS.add(st.name);
+  const walk = CROSSWALKS[`${st.name}/${st.lines[0]}`];
+  if (walk) { const [a, b, c, d] = crosswalk(walk).map(([x, z]) => [x, FLOOR + 0.004, z]); m.both(a, b, c, d, 0x5a554c); }
   st.platforms.forEach((pl, i) => {
     const from = m.p.length, dy = pl.floor - FLOOR;
     const local = { ...pl, signs: pl.signs.map((s) => ({ ...s, y: s.y - dy })), flights: pl.flights.map((q) => [...q.slice(0, 5), q[5] - dy, q[6] - dy]) };

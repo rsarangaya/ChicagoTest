@@ -817,7 +817,8 @@ export class Player {
     }
     // in the air a little more is stepped over, so jumping up a staircase carries you up it
     const step = was ? STEP : AIR_STEP;
-    this._collide(p.y + step, p.y + tall);
+    const vx = v.x, vz = v.z;
+    if (this._collide(p.y + step, p.y + tall) && was && v.y <= 0) this._stairUp(vx, vz, tall);
 
     const yMax = Math.max(oldY, p.y) + step;
     const gc = this.game.col ? this.game.col.floor(p.x, p.z, yMax) : 0;
@@ -880,7 +881,27 @@ export class Player {
     }
   }
 
+  // Held back by the riser two treads up, the body being wider than a tread: onto the next tread, just ahead, if from
+  // there nothing is in the way. (A wall, a fence or a kerb has no such tread in front of it.)
+  _stairUp(vx, vz, tall) {
+    const col = this.game.col, p = this.p, s = Math.hypot(vx, vz);
+    if (!col || s < 0.3 || this.state === 'knocked') return;
+    for (let d = 0.05; d < 0.31; d += 0.05) {
+      const x = p.x + vx / s * d, z = p.z + vz / s * d, f = col.floor(x, z, p.y + STEP);
+      if (!(f > p.y + 0.05)) continue;
+      const q = this.q.set(x, f, z);
+      // a handrail beside: slide along it, as long as that still gets somewhere
+      if (col.push(q, R - 0.01, f + STEP, f + tall) &&
+        !(((q.x - p.x) * vx + (q.z - p.z) * vz) / s > 0.03 && col.floor(q.x, q.z, p.y + STEP) >= f - 0.01)) continue;
+      this.stepOff = clamp(this.stepOff + p.y - f, -0.5, 0.5);
+      p.set(q.x, f, q.z);
+      this.v.x = vx; this.v.z = vz;
+      return;
+    }
+  }
+
   _collide(y0, y1) {
+    let hitAny = false;
     const train = this.game.train, p = this.p, v = this.v;
     // below ground the car walls are the only walls: river walls and foundations do not reach into the subway
     const col = this.riding && p.y < -0.3 ? null : this.game.col;
@@ -890,6 +911,7 @@ export class Player {
       let hit = col ? col.push(p, R, y0, y1) : false;
       if (train?.push?.(p, R, y0, y1)) hit = true;
       if (!hit) break;
+      hitAny = true;
       let nx = p.x - x, nz = p.z - z;
       const l = Math.hypot(nx, nz);
       if (l < 1e-6) break;
@@ -902,6 +924,7 @@ export class Player {
       this.wallX = nx; this.wallZ = nz; this.wallT = 0.15;
       if (this.state === 'dash' && nx * this.dashX + nz * this.dashZ < -0.9) this.dashT = Math.min(this.dashT, 0.03);
     }
+    return hitAny;
   }
 
   /* ---------------------------------------------------------------- animation */

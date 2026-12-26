@@ -456,6 +456,13 @@ if (part !== 'sim') {
     `${looks} looks, ${islands} platforms differ from side to side${bad.length ? '; ' + bad.slice(0, 3).join('; ') : ''}`);
 }
 
+// ---------------------------------------------------------------- stairs walked with the real step (tools/audit_stairs.mjs)
+if (part !== 'sim' && part !== 'rides') {
+  const { auditAll } = await import('./audit_stairs.mjs');
+  const t = performance.now(), r = await auditAll({ quick: true });
+  check(r.bad.length === 0, 'stairs walked up and down with the player', `${r.paths} stairs, ${r.runs} walks, ${r.bad.length} stopped somewhere, ${((performance.now() - t) / 1000).toFixed(1)} s ${r.bad.slice(0, 4).map((b) => `${b.name}: ${b.fails[0]}`).join('; ')}`);
+}
+
 // ---------------------------------------------------------------- the train seen from outside (V): camera.js
 if (part !== 'sim') {
   const { CameraRig } = await import('../src/camera.js');

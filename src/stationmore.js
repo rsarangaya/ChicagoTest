@@ -5,6 +5,15 @@
 
 // the face of the station house that is its front, where that is not its longest wall
 export const FRONTS = { 'Addison/Red': 'south' };
+// Boards over a track, as at a level crossing, where the walk from a stair to its platform crosses one and the map's
+// platform stops short of it: from (ax, az) to (bx, bz), half to either side, at platform height. Sheridan's east
+// stair lands beyond the Purple Line express track.
+export const CROSSWALKS = { 'Sheridan/Red': { ax: -2360.64, az: -7216.1, bx: -2360.97, bz: -7213.3, half: 1.1 } };
+/** Their four corners, x and z. */
+export function crosswalk({ ax, az, bx, bz, half }) {
+  const l = Math.hypot(bx - ax, bz - az), nx = -(bz - az) / l * half, nz = (bx - ax) / l * half;
+  return [[ax + nx, az + nz], [bx + nx, bz + nz], [bx - nx, bz - nz], [ax - nx, az - nz]];
+}
 // lifts standing on an island platform: metres along it from its middle, how long and how wide
 export const LIFTS = { 'Addison/Red': { a: 9.33, len: 2, wide: 1.8 } };
 
