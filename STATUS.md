@@ -20,7 +20,10 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
   outlines and written sources; heights, colours and column counts are estimates, not compared with photos.
 - Released 2026-12-26: **Rate Field** (src/ratefield.js: in at the gate on 35th Street, field, lower seats). Shop signs are dropped where a landmark
   replaced their building (29 of them); each landmark has a view in tools/audit_flicker.mjs.
-- In work: Museum of Science and Industry, Garfield Park Conservatory, Chinatown gate and Logan Square column, Uptown (WORLD).
+- Released 2026-12-26: **Museum of Science and Industry** and **Garfield Park Conservatory** (outsides only).
+- Released 2026-12-26: **Chinatown gate**, **Logan Square column**, **Uptown** (Aragon, Green Mill board). Sizes, colours and the characters on the gate's
+  board are not checked against photos.
+- In work: Lincoln Park Zoo, University of Chicago, Pullman, Humboldt Park (WORLD); closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
