@@ -18,13 +18,16 @@ function paint(c, s, w, h) {
   } else if (s.kind === 'number') {
     fill('#964e3a');
     write(s.lines[0], w / 2, h * 0.53, h * 0.78, '#ffd21f', w * 0.94);
+  } else if (s.kind === 'name') { // a landmark's name in white on red, plain lettering
+    fill('#a81c2c');
+    write(s.lines[0], w / 2, h * 0.54, h * 0.68, '#fff', w * 0.94);
   } else if (s.kind === 'ticker') {
     fill('#14100c');
     write(s.lines[0], w / 2, h / 2, h * 0.62, '#ffb23a');
   } else if (s.kind === 'video') {
     fill('#101820');
     fill('#1d3550', w * 0.04, h * 0.08, w * 0.92, h * 0.84);
-    write('WRIGLEY FIELD', w / 2, h / 2, h * 0.2, '#e8eef4');
+    write(s.lines[0] ?? 'WRIGLEY FIELD', w / 2, h / 2, h * 0.2, '#e8eef4');
   } else if (s.kind === 'clock') {
     fill('#1c4634');
     c.fillStyle = '#f4f1e4';

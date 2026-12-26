@@ -17,6 +17,11 @@ export const SITES = [
     clear: [],
   },
   {
+    name: 'United Center', x: -3970, z: 924,
+    // the arena and its atrium, which unitedcenter.js draws in the map's stead
+    clear: [-4080, 853, -3850, 853, -3850, 992, -4080, 992],
+  },
+  {
     name: 'Kimball', x: -7190, z: -8720,
     // the inspection shop as mapped stands on the east platform: it is drawn by kimball.js beside it
     // (and the yard behind it, where the map's tracks through buildings had become tunnel walls)
