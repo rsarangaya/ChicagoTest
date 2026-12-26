@@ -118,7 +118,7 @@ function makeCar() {
     active: false, type: 0, kind: 0, dw: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
     p: new Float32Array(10), x: 0, z: 0, hx: 0, hz: 1, v: 0, a: 0, vx: 0, vz: 0, spin: 0, age: 0, pace: 1, color: 0,
     y: 0, slope: 0, gap: 1e3, waited: 0, blocker: -1, turnV: 20, turnDot: 1, turnSide: 0, honkT: 0, dwell: 0,
-    route: null, ri: 0, stops: null, atLight: 0, passed: -1, halt: 0,
+    route: null, ri: 0, stops: null, atLight: 0, passed: -1, halt: 0, held: 0, holds: null, leaving: null, // (the last three: crossings.js)
     claim: [], odo: 0, claimAt: 0, claimLane: 0, why: 0, retry: 0, side: 0, sideTo: 0, keep: 0, again: 0, claimFrom: -1, claimTo: -1, // way through junctions that is this car's alone: x, z, odometer, height, ...
     plan: [],                                      // the roads chosen beyond this one
   };
