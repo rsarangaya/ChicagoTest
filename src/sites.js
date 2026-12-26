@@ -16,6 +16,11 @@ export const SITES = [
     name: 'Rate Field', x: -640, z: 6570,
     clear: [-752, 6455, -662, 6455, -662, 6444, -620, 6444, -620, 6455, -510, 6455, -510, 6681, -752, 6681],
   },
+  {
+    // msi.js: in place of the map's footprint (the little block east of it stays)
+    name: 'Museum of Science and Industry', x: 3569, z: 10915,
+    clear: [3390, 10826, 3748, 10826, 3748, 10885, 3690, 10885, 3690, 10928, 3748, 10928, 3748, 11002, 3390, 11002],
+  },
   // the Museum Campus (museums.js), each in place of the map's footprint
   { name: 'Field Museum', x: 752, z: 2530, clear: [630, 2458, 878, 2458, 878, 2605, 630, 2605] },
   { name: 'Shedd Aquarium', x: 1012, z: 2377, clear: [928, 2300, 1106, 2300, 1106, 2448, 928, 2448] },

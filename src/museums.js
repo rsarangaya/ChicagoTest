@@ -16,9 +16,9 @@ const GLASS = [92, 130, 152], PANE = [120, 164, 188], ROOF = [156, 150, 138], ST
 const GRANITE = [156, 132, 122], GRANITE2 = [182, 160, 148], COPPER = [96, 148, 128], COPPER2 = [118, 168, 146];
 const HALL = [214, 204, 184], FLOOR = [198, 188, 170], SKY = [220, 236, 248];
 
-const points = (list) => { const p = []; for (let i = 0; i < list.length; i += 2) p.push([list[i], list[i + 1]]); return p; };
+export const points = (list) => { const p = []; for (let i = 0; i < list.length; i += 2) p.push([list[i], list[i + 1]]); return p; };
 // an outline's edges, each with its outward direction
-function edges(list) {
+export function edges(list) {
   const p = points(list), n = p.length;
   let area = 0;
   for (let i = 0; i < n; i++) area += p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1];
@@ -30,20 +30,20 @@ function edges(list) {
 }
 const at = (w, s, y, o = 0) => [w.a[0] + w.t[0] * s + w.out[0] * o, y, w.a[1] + w.t[1] * s + w.out[1] * o];
 // a quad seen from the side n points to, whatever order it is given in
-function face(b, p, q, r, s, n, col) {
+export function face(b, p, q, r, s, n, col) {
   const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
   const up = (u[1] * v[2] - u[2] * v[1]) * n[0] + (u[2] * v[0] - u[0] * v[2]) * n[1] + (u[0] * v[1] - u[1] * v[0]) * n[2];
   if (up >= 0) b.quad(p, q, r, s, col); else b.quad(s, r, q, p, col);
 }
 // a flat panel on the wall w: metres s0..s1 along it, y0..y1, `o` out of it
-const panel = (b, w, s0, s1, y0, y1, col, o = 0) => face(b, at(w, s0, y0, o), at(w, s1, y0, o), at(w, s1, y1, o), at(w, s0, y1, o), [w.out[0], 0, w.out[1]], col);
+export const panel = (b, w, s0, s1, y0, y1, col, o = 0) => face(b, at(w, s0, y0, o), at(w, s1, y0, o), at(w, s1, y1, o), at(w, s0, y1, o), [w.out[0], 0, w.out[1]], col);
 // a moulding standing `o` out of the wall, seen from above and below as well
-function ledge(b, w, y0, y1, o, col) {
+export function ledge(b, w, y0, y1, o, col) {
   b.bar([w.a[0] + w.out[0] * o / 2, w.a[1] + w.out[1] * o / 2], [w.b[0] + w.out[0] * o / 2, w.b[1] + w.out[1] * o / 2], y0, y1, o, col);
 }
-const roof = (b, list, y, col) => b.m.flat(list.slice(), null, y, 1, col[0], col[1], col[2], 6, null);
+export const roof = (b, list, y, col) => b.m.flat(list.slice(), null, y, 1, col[0], col[1], col[2], 6, null);
 // a flight of steps: from (x0..x1) at z0 and y 0 up to y at z1; walked as a ramp
-function stair(b, x0, x1, z0, z1, y, n, col) {
+export function stair(b, x0, x1, z0, z1, y, n, col) {
   for (let i = 0; i < n; i++) {
     const za = z0 + (z1 - z0) * i / n, zb = z0 + (z1 - z0) * (i + 1) / n, yb = y * (i + 1) / n;
     b.floor([x0, yb, za], [x1, yb, za], [x1, yb, zb], [x0, yb, zb], col);
@@ -61,7 +61,7 @@ function stair(b, x0, x1, z0, z1, y, n, col) {
   }
 }
 // entablature and pediment over a row of columns: x0..x1 across, front at z, back at zb, from height y
-function pediment(b, x0, x1, z, zb, y, rise) {
+export function pediment(b, x0, x1, z, zb, y, rise) {
   const back = [(x0 + x1) / 2, (z + zb) / 2], d = Math.abs(z - zb);
   b.bar([x0, back[1]], [x1, back[1]], y, y + 1.1, d, MARBLE);
   b.bar([x0 + 0.2, back[1]], [x1 - 0.2, back[1]], y + 1.1, y + 2, d - 0.4, MARBLE2);
@@ -282,7 +282,7 @@ function adlerParts(b, fine) {
 }
 
 // ------------------------------------------------------------
-const made = (ox, oz, parts, inside) => function* () {
+export const made = (ox, oz, parts, inside) => function* () {
   const f = new Build();
   parts(f, false);
   const far = f.m.arrays(ox, oz);
