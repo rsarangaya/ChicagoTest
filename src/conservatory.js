@@ -15,7 +15,7 @@ const DOOR = [56, 62, 66], BRICK = [150, 98, 78], FLAT = [128, 124, 118];
 const HAY = [[1, 0], [0.96, 0.24], [0.84, 0.52], [0.64, 0.76], [0.38, 0.92], [0, 1]];
 
 // a glass house over the rectangle, its ridge along x or z: a base wall, glass walls to the eave, the curved roof
-function house(b, x0, z0, x1, z1, along, eave, rise, fine) {
+export function house(b, x0, z0, x1, z1, along, eave, rise, fine) {
   const ax = along === 'x', L = ax ? x1 - x0 : z1 - z0, half = (ax ? z1 - z0 : x1 - x0) / 2, mid = ax ? (z0 + z1) / 2 : (x0 + x1) / 2;
   const P = (s, c, y) => (ax ? [x0 + s, y, mid + c] : [mid + c, y, z0 + s]);
   const prof = [[-half, 1.2], [-half, eave], ...HAY.slice(1).map(([c, y]) => [-c * half, eave + y * rise])];

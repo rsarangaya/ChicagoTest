@@ -61,6 +61,19 @@ export class Sites {
     e.state = 'ready';
     e.far = this._mesh(made.far, made.origin, false);
     e.near = this._mesh(made.near, made.origin, true);
+    // the animals: one mesh a kind, drawn many times; shown with the near mesh only
+    e.herds = (made.herds ?? []).map(({ data, at }) => {
+      const n = at.length / 5, mesh = new THREE.InstancedMesh(geometry(data), this.materials.city, n), m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < n; i++) {
+        const [x, y, z, yaw, k] = at.subarray(i * 5, i * 5 + 5);
+        mesh.setMatrixAt(i, m.compose(new THREE.Vector3(x, y, z), q.setFromAxisAngle(up, yaw), new THREE.Vector3(k, k, k)));
+      }
+      mesh.computeBoundingSphere();
+      mesh.receiveShadow = true;
+      mesh.visible = false;
+      this.game.scene.add(mesh);
+      return mesh;
+    });
     if (made.text) {
       const text = e.text = lettering(made.text);
       text.position.set(made.origin[0], 0, made.origin[1]);
@@ -93,6 +106,8 @@ export class Sites {
       mesh.geometry.dispose();
       if (mesh === e.text) { mesh.material.colorNode = null; mesh.material.dispose(); }
     }
+    for (const mesh of e.herds ?? []) { this.game.scene.remove(mesh); mesh.geometry.dispose(); mesh.dispose(); }
+    e.herds = [];
     for (const c of e.casters) if (c) this.farShadow.removeCaster(c);
     e.worker?.terminate();
     if (e.solid) this.game.col.removeTile(e.made.col);
@@ -139,6 +154,7 @@ export class Sites {
         e.near.visible = near;
         e.far.visible = !near;
         if (e.text) e.text.visible = near;
+        for (const mesh of e.herds) mesh.visible = near;
       }
     }
   }
