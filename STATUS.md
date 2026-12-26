@@ -30,7 +30,9 @@ Updated 2026-12-25. Plan and order of work: `PLAN.md`.
   Division Street). Sizes, colours and the flags' exact places are estimates.
 - Released 2026-12-26: **Midway** (marked runways, fence, terminal and concourses, tower, 27 parked airliners). Gates, tower, fence line and colours are estimates.
 - Open: from high up (seen at Midway) a straight strip of the far land is drawn darker; older than the airport, cause not confirmed (far shadow map?).
-- In work: O'Hare, Calumet bridges and Skyway, harbours and beaches (WORLD), the last of PLAN 4d; closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
+- Released 2026-12-26: **O'Hare** (whole airfield, marked runways, fence, terminals 1, 2, 3 and 5, tower, garage, 79 parked airliners). Details are estimates.
+- Open: the O'Hare helicopter starts inside the garage (older); all helicopter and boat places are being checked (MOVE).
+- In work: Calumet bridges and Skyway, harbours and beaches (WORLD), the last of PLAN 4d; closed tunnel mouths as sunk ramps (MAP), then the road work goes live.
 - Later: missing line ends (Dempster-Skokie, Evanston to Linden, Forest Park's other platforms); arrivals at Kimball do not alternate.
 
 ## Kimball, tracks, highway signs, people off the rails (released 2026-12-26)
