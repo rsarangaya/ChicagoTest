@@ -12,6 +12,11 @@ export const SITES = [
     clear: [-2486, -6476, -2350, -6476, -2350, -6669, -2546, -6669, -2550, -6600, -2546, -6530, -2532, -6502, -2512, -6484],
   },
   {
+    // the streets round it: built on and before the map's own houses, so nothing of the map is cleared
+    name: 'Wrigleyville', x: -2450, z: -6550,
+    clear: [],
+  },
+  {
     name: 'Kimball', x: -7190, z: -8720,
     // the inspection shop as mapped stands on the east platform: it is drawn by kimball.js beside it
     // (and the yard behind it, where the map's tracks through buildings had become tunnel walls)

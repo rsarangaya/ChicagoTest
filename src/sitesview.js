@@ -99,8 +99,29 @@ export class Sites {
     Object.assign(e, { state: 'none', worker: null, made: null, far: null, near: null, text: null, casters: [], solid: false });
   }
 
+  // the free seat of a landmark's bench within 1.4 m (player.seats); made.seats: x, z, yaw for each bench of two
+  _seatAt(pos, out) {
+    let best = 1.4;
+    for (const e of this.list) {
+      const b = e.solid && e.made.seats;
+      if (!b || Math.abs(pos.y - 0.12) > 1) continue;
+      for (let i = 0; i < b.length; i += 3) {
+        const c = Math.cos(b[i + 2]), s = Math.sin(b[i + 2]);
+        for (const k of [-0.45, 0.45]) {
+          const x = b[i] + c * k, z = b[i + 1] - s * k, d = Math.hypot(x - pos.x, z - pos.z);
+          if (d < best) { best = d; out.x = x; out.y = 0.12; out.z = z; out.yaw = b[i + 2]; out.car = null; }
+        }
+      }
+    }
+    return best < 1.4;
+  }
+
   /** focus: where the player is; eye: the camera. */
   update(focus, eye) {
+    if (!this._seats && this.game.player?.seats) {
+      this._seats = true;
+      this.game.player.seats.add((at, out) => this._seatAt(at, out));
+    }
     for (const e of this.list) {
       const d = Math.hypot(focus.x - e.site.x, focus.z - e.site.z);
       if (e.state === 'none') {

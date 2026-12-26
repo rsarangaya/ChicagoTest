@@ -1,7 +1,7 @@
 // Builds one landmark of src/sites.js off the main thread: the message is its name, the answer what build() returns.
 import { lettering } from './signpaint.js';
 
-const MODULES = { 'Wrigley Field': () => import('./wrigley.js'), Kimball: () => import('./kimball.js') };
+const MODULES = { 'Wrigley Field': () => import('./wrigley.js'), Kimball: () => import('./kimball.js'), Wrigleyville: () => import('./wrigleyville.js') };
 
 // the buffers of everything typed in the answer, handed over rather than copied
 const buffers = (o, list = []) => {
