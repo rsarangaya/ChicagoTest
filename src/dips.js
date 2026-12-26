@@ -3,8 +3,11 @@
 // ground's, which stays there) with the portals at both ends.
 import { heightAt } from './regions.js';
 import { S } from './city.worker.js';
+import { PORTALS, RAMPS, RAISED, ENDS } from './portals.js';
 
 const DEPTH = 4.9, SLAB = 0.6, SIDE = 0.5, PARAPET = 1.0, STEP = 2;
+const PAVE = [184, 178, 168], KERB = [205, 200, 190];
+const RED = [186, 52, 40], WHITE = [226, 224, 216], DARK = [22, 21, 20];
 const ASPHALT = [90, 85, 80], DIM = [58, 55, 53], CONCRETE = [170, 166, 157], SHADE = [104, 101, 96], SOFFIT = [78, 76, 73];
 
 const sunk = (e) => !!e?.lv && e.lv.some((v, i) => i & 1 && v < -0.05);
@@ -34,7 +37,7 @@ function rows(e) {
   return out;
 }
 
-export function meshDips(m, col, t, city) {
+export function meshDips(m, col, t, city, simple) {
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
   const wall = (ax, az, bx, bz, y0, y1, c, st = S.plain) => {
     m.wall(ax, az, bx, bz, y0, y1, 0, 0, 0, 0, ...c, st);
@@ -45,6 +48,81 @@ export function meshDips(m, col, t, city) {
     const faces = (v[2] - u[2]) * (w[0] - u[0]) - (v[0] - u[0]) * (w[2] - u[2]) > 0;
     col.tri(...u, ...(faces === up ? v : w), ...(faces === up ? w : v));
   };
+  // a low red and white barrier from (ax, az) to (bx, bz): boards a metre long, on posts
+  const barrier = (ax, az, bx, bz, y) => {
+    const l = Math.hypot(bx - ax, bz - az), n = Math.max(2, Math.round(l));
+    for (let k = 0; k < n; k++) {
+      const x0 = ax + (bx - ax) * k / n, z0 = az + (bz - az) * k / n, x1 = ax + (bx - ax) * (k + 1) / n, z1 = az + (bz - az) * (k + 1) / n;
+      wall(x0, z0, x1, z1, y + 0.55, y + 0.95, k & 1 ? WHITE : RED);
+      if (!(k & 1)) wall(x0, z0, x0 + (x1 - x0) * 0.15, z0 + (z1 - z0) * 0.15, y, y + 0.55, CONCRETE);
+    }
+  };
+  // closed tunnel mouths (tools/mouths.py) in the face of the building the road runs into: a dark opening in a concrete
+  // frame, the asphalt brought up to it and a barrier in front; nothing stands out from the face
+  for (const [cx, cz, nx, nz, tx, tz, left, right, h, px, pz] of PORTALS) {
+    if (!own(cx, cz)) continue;
+    const at = (a, out, y) => [cx + tx * a + nx * out, y, cz + tz * a + nz * out];
+    const face = (a0, a1, out, y0, y1, c, st) => { const p = at(a0, out, 0), q = at(a1, out, 0); wall(p[0], p[2], q[0], q[2], y0, y1, c, st); };
+    face(-left, right, 0.08, 0, h, DARK);
+    face(-left - 0.4, -left, 0.12, 0, h + 0.4, CONCRETE, S.stone);
+    face(right, right + 0.4, 0.12, 0, h + 0.4, CONCRETE, S.stone);
+    face(-left, right, 0.12, h, h + 0.4, CONCRETE, S.stone);
+    const gap = (px - cx) * nx + (pz - cz) * nz;
+    if (gap > 0.3 && gap < 8) {
+      const q = [at(-left, 0, 0.135), at(right, 0, 0.135), at(right, gap, 0.135), at(-left, gap, 0.135)];
+      m.tri(q[0], q[1], q[2], ...ASPHALT, S.asphalt, 1); m.tri(q[0], q[2], q[3], ...ASPHALT, S.asphalt, 1);
+    }
+    const l = at(-left, 0.6, 0), r = at(right, 0.6, 0);
+    col.wall(l[0], l[2], r[0], r[2], 0, h);
+    if (!simple) barrier(l[0], l[2], r[0], r[2], 0);
+  }
+  // the low end of a ramp: the dark closed mouth under the street, a parapet along the street's edge above it; and at the
+  // top a barrier over part of the way down, so that only a car that means to gets past it
+  for (const [px, pz, dx, dz, depth, w, sx, sz, ux, uz] of RAMPS) {
+    const hw = w / 2;
+    if (own(px, pz)) {
+      const at = (side) => [px - dz * side, pz + dx * side];
+      const face = (a, b, y0, y1, c, st) => { const p = at(a), q = at(b); wall(p[0], p[1], q[0], q[1], y0, y1, c, st); };
+      face(-hw, hw, -depth, -0.45, DARK);
+      face(-hw - 0.5, -hw, -depth, 0, CONCRETE, S.stone);
+      face(hw, hw + 0.5, -depth, 0, CONCRETE, S.stone);
+      face(-hw, hw, -0.45, 0, CONCRETE, S.stone);
+      face(-hw - 0.5, hw + 0.5, 0, PARAPET, CONCRETE, S.stone);
+      const l = at(-hw - 0.5), r = at(hw + 0.5);
+      col.wall(l[0], l[1], r[0], r[1], -depth, PARAPET);
+    }
+    if (own(sx, sz)) {
+      const at = (side) => [sx - uz * side + ux, sz + ux * side + uz];
+      const l = at(hw + 0.3), r = at(hw - Math.max(1, w - 2.9));
+      col.wall(l[0], l[1], r[0], r[1], -0.1, 0.9);
+      if (!simple) barrier(l[0], l[1], r[0], r[1], -0.07);
+    }
+  }
+  // a raised road that stops: a barrier across it
+  for (const [px, pz, y, dx, dz, w] of RAISED) {
+    if (!own(px, pz)) continue;
+    const at = (side) => [px - dz * side - dx * 0.6, pz + dx * side - dz * 0.6];
+    const l = at(-w / 2 + 0.3), r = at(w / 2 - 0.3);
+    col.wall(l[0], l[1], r[0], r[1], y, y + 0.95);
+    if (!simple) barrier(l[0], l[1], r[0], r[1], y);
+  }
+  // streets that stop on open ground: a kerb and pavement round the end and a low barrier, made only near the player
+  if (!simple) for (const [px, pz, dx, dz, w] of ENDS) {
+    if (!own(px, pz)) continue;
+    const hw = w / 2, at = (side, u, h) => [px - dz * side + dx * u, h, pz + dx * side + dz * u];
+    const slab = (a0, a1, u0, u1) => {
+      const q = [at(a0, u0, 0.125), at(a0, u1, 0.125), at(a1, u1, 0.125), at(a1, u0, 0.125)];
+      m.tri(q[0], q[1], q[2], ...PAVE, S.walk); m.tri(q[0], q[2], q[3], ...PAVE, S.walk);
+      deck(q[0], q[1], q[2], true); deck(q[0], q[2], q[3], true);
+    };
+    slab(-hw - 1.6, hw + 1.6, 0, 1.8);
+    for (const k of [-1, 1]) slab(k * hw, k * (hw + 1.6), -2.5, 0);
+    const a = at(-hw, 0, 0), b = at(hw, 0, 0);
+    wall(a[0], a[2], b[0], b[2], 0, 0.125, KERB);
+    const l = at(-hw + 0.3, 0.6, 0), r = at(hw - 0.3, 0.6, 0);
+    barrier(l[0], l[2], r[0], r[2], 0);
+    col.wall(l[0], l[2], r[0], r[2], 0, 0.95);
+  }
   for (const e of city.graph.edges) {
     if (!sunk(e)) continue;
     const R = rows(e), hw = e.w / 2 + SIDE;

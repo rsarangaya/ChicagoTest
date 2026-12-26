@@ -301,7 +301,8 @@ async function traffic() {
   check(onPaint / rest < 0.005, 'junctions and crosswalks are kept clear', `${onPaint} of ${rest} standing (3 s+) samples inside`);
   check(atLine > 100 && ran / atLine < 0.02, 'cars stop at the painted line', `${ran} of ${atLine} waiting samples over it`);
   check(inBox < atLine * 0.02, 'no stopping inside a junction', `${inBox} samples`);
-  check(signed > 50 && ranSign <= signed * 0.005, 'cars stop at stop signs', `${ranSign} of ${signed} went through without standing`);
+  // (30: a sample large enough to judge by. It was 50 while the fork at 181, 243 near the first spot had a third arm)
+  check(signed > 30 && ranSign <= signed * 0.005, 'cars stop at stop signs', `${ranSign} of ${signed} went through without standing`);
   check(active > 90, 'cars alive', `${active}/${CARS}, buses ${tr.buses.count} on ${tr.buses.routes.length} routes`);
   check(worstOverlap <= 6, 'no pile-ups', `samples with a pair closer than 1.5 m: ${overlapFrames}/${frames / 30}, worst ${worstOverlap} pairs, longest-lived pair ${Math.max(0, ...stuck.values())} s`);
   check(speedSum / speedN > 3.5, 'traffic flows', `mean speed ${(speedSum / speedN).toFixed(2)} m/s, car-seconds waiting over 45 s: ${stoppedLong}`);
@@ -895,7 +896,7 @@ function levels() {
     P.pos.set(120, 30, 60);
     for (let f = 0; f < 30 * 20; f++) { game.time += 1 / 30; tr.update(1 / 30); }
     const clear = c => [6, 12, 18, 24, 30, 36, 42].every(k => { const q = tr.ahead(c, k, { x: 0, z: 0 }); return tr.cars.every(o => o === c || !o.active || Math.hypot(o.x - q.x, o.z - q.z) > 8); });
-    const c = tr.cars.find((c, i) => i < CARS && c.active && !c.conn && c.v > 4 && tr.lanes(c.d) === 1 && tr.path(c.d, c.lane).len - c.s > 45
+    const c = tr.cars.find((c, i) => i < CARS && c.active && !c.conn && c.v > 4 && tr.lanes(c.d) === 1 && !tr.graph.edges[c.d >> 1].lv && tr.path(c.d, c.lane).len - c.s > 45
       && tr._toLine(c) > 60 && tr._toSign(c, tr.path(c.d, c.lane).len - c.s) < 0 && clear(c));
     if (!c) { check(false, label, 'no car with open road to try it on'); continue; }
     const own = tr.graph.edges[c.d >> 1], q = tr.ahead(c, 25, { x: 0, z: 0 }), from = c.odo;

@@ -1497,7 +1497,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
     });
   }
   meshDecks(m, col, t, city, simple, bare);
-  meshDips(m, col, t, city);
+  meshDips(m, col, t, city, simple);
   if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }

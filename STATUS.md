@@ -109,7 +109,7 @@ Known gaps:
 - Roosevelt Rd viaduct dips over the yard (-784, 2404); freight tracks go through roads at (-3563, 5751) and (-1450, 4470), no trains run there; West Loop tracks that the data puts on the ground stop at each street (-1600, 100);
   railway land without mapped tracks is plain paving (Grant Park).
 
-City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `dips.py` (short underpasses; check with `audit_dips.mjs`) -> `slope.mjs` (once only) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs`; then `kimball.mjs` and the trains' space: `trackbed.py clear` -> `audit_track.mjs --json=F` -> `trackbed.py bed F` -> `audit_track.mjs`. Whenever the lines move: `bake_crossings.mjs` (rewrites src/xings.js), then `test_crossings.mjs`.
+City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `dips.py` (short underpasses; check with `audit_dips.mjs`) -> `mouths.py` (closed road ends: ramps, mouths in faces, pieces taken up; once only) -> `drives.py` (service stubs, park drives; once only; `audit_drives.py`) -> `portals.py` (writes src/portals.js; `audit_mouths.mjs`) -> `slope.mjs` (once only) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs`; then `kimball.mjs` and the trains' space: `trackbed.py clear` -> `audit_track.mjs --json=F` -> `trackbed.py bed F` -> `audit_track.mjs`. Whenever the lines move: `bake_crossings.mjs` (rewrites src/xings.js), then `test_crossings.mjs`.
 
 ## Owner's notes, second round (released 2026-12-25)
 - Mouse: locked before fullscreen can use up the click; a lost lock is taken back silently, never a pause or prompt; F3 ends with the lock state and the build id. Not confirmed on the owner's computer.

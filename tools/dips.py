@@ -22,6 +22,232 @@ DIPS = {
         [(189.0, -1435.0), (192.7, -1455.7), (194.4, -1472.1), (194.5, -1497.3), (194.6, -1508.7)],
 }
 
+# Short gaps with nothing to dip under: the road is drawn through at street level, as the converter does for short
+# tunnels elsewhere (and as the other carriageway of S Central Ave already is).
+LINKS = {
+    "Mount Prospect Rd at O'Hare, west half": [(-24965.5, -12171.6), (-24900.2, -12150.3)],
+    "Mount Prospect Rd at O'Hare, east half": [(-24896.1, -12160.2), (-24961.1, -12181.9)],
+    "E Lower North Water St": [(609.4, -56.3), (591.5, -58.6)],
+    "S Central Ave, northbound": [(-11453.1, 2338.8), (-11457.9, 2163.9), (-11461.4, 2039.2)],
+}
+
+
+# Repairs from tools/audit_roads.py (points are graph nodes).
+# one-way streets that the data has running into, or out of, the same point from both sides: open both ways
+TWO_WAY = [(-15891.1, -4115.4), (-14971.0, 2617.5), (933.4, 10440.9)]
+# 6 m of road left over beside the road it branches from: (its two ends)
+LEFT_OVER = [((-8339.1, 15605.7), (-8343.9, 15602.8)), ((2357.5, 8005.8), (2363.3, 8005.8))]
+# roads that meet at different heights: they all meet at this one
+STEPS = {(-1823.4, -11.1): 1.9, (-2154.2, 1472.5): 3.1, (994.8, -310.7): 4.7}
+BLEND = 0.06   # slope on which a road takes up such a difference
+
+
+def open_both_ways(city, p):
+    R = Region(city, p)
+    for k, e in enumerate(R.edges):
+        if e['o'] and min(math.dist(e['pts'][0], p), math.dist(e['pts'][-1], p)) < 0.6:
+            e['o'] = 0; R.flags[k] = 0
+    R.write()
+
+
+def drop(city, a, b):
+    R = Region(city, a)
+    gone = [k for k, e in enumerate(R.edges) if math.dist(e['pts'][0], a) < 0.6 and math.dist(e['pts'][-1], b) < 0.6
+            or math.dist(e['pts'][0], b) < 0.6 and math.dist(e['pts'][-1], a) < 0.6]
+    if not gone: return
+    heights = R.profiles()
+    assert gone[0] not in heights
+    heights = {k - (k > gone[0]): v for k, v in heights.items()}
+    R.dropped = gone[:1]
+    R.write(R.height_words(heights))
+
+
+def meet(city, p, y):
+    # the roads of one node may be filed in neighbouring regions
+    around = {(int((p[0] + dx) // REGION), int((p[1] + dz) // REGION)) for dx in (-300, 300) for dz in (-300, 300)}
+    for rx, rz in sorted(around):
+        if os.path.exists(f'{city}/r_{rx}_{rz}.json'): meet_in(city, (rx, rz), p, y)
+
+
+def meet_in(city, region, p, y):
+    R = Region(city, ((region[0] + 0.5) * REGION, (region[1] + 0.5) * REGION))
+    heights = R.profiles()
+    for k, e in enumerate(R.edges):
+        for end in (0, -1):
+            if math.dist(e['pts'][end], p) >= 0.6: continue
+            L = e['len']
+            prof = heights.get(k, [(0.0, 0.0), (L, 0.0)])
+            have = prof[end][1]
+            if abs(have - y) < 0.05: continue
+            reach = min(L, abs(y - have) / BLEND)
+            s0 = [v for v, _ in prof]; h0 = [h for _, h in prof]
+            far = (lambda v: v) if end == 0 else (lambda v: L - v)
+            marks = sorted(set(s0) | {round(far(reach), 1)})
+            heights[k] = [(v, float(np.interp(v, s0, h0)) + (y - have) * max(0.0, 1 - far(v) / reach)) for v in marks]
+    R.write(R.height_words(heights))
+
+
+class Region:
+    """A region file opened for adding roads and cutting or paving its ground."""
+    def __init__(self, city, p):
+        self.rx, self.rz = int(p[0] // REGION), int(p[1] // REGION)
+        self.path = f'{city}/r_{self.rx}_{self.rz}.json'
+        self.s, self.meta = levels.read_words(self.path)
+        self.tiles, _, raw, _, self.heights_at = levels.walk(self.s)
+        self.origin = np.array((self.rx * REGION, self.rz * REGION), float)
+        self.edges = [dict(a=a, b=b, cls=c, o=o, w=w, pts=q / 10 + self.origin) for a, b, c, o, w, q in raw]
+        for e in self.edges: e['len'] = float(np.hypot(*np.diff(e['pts'], axis=0).T).sum())
+        # the street names go by the edge's number, so they move with the edges
+        of = self.meta.get('edges', [])
+        for k, e in enumerate(self.edges):
+            e['name'] = self.meta['names'][of[k]] if k < len(of) and of[k] >= 0 else None
+        u = self.u = self.s.view('<u2')
+        i = self.tiles[-1]['trees'][0][1]; self.ne_at = i + 1 + 3 * int(u[i]); j = self.ne_at + 1
+        self.spans, self.flags, self.dropped, self.names_added = [], {}, [], []
+        for _ in range(int(u[self.ne_at])):
+            a = j; j += 5; j += 1 + 2 * int(u[j]); self.spans.append((a, j))
+        self.edges_end, self.added, self.swaps = j, [], []
+        self.nn_at, self.nn, self.nodes = i, int(u[i]), []
+
+    def profiles(self):
+        """edge -> [(metres along, height)] of the raised and sunk ones."""
+        u, j, out = self.u, self.heights_at, {}
+        for _ in range(int(u[j]) if j < len(u) else 0):
+            if j == self.heights_at: j += 1
+            k, n = int(u[j]), int(u[j + 1]); v = self.s[j + 2:j + 2 + 2 * n].astype(float).reshape(n, 2); j += 2 + 2 * n
+            out[k] = list(zip((np.cumsum(v[:, 0]) / 10).tolist(), (v[:, 1] / 10).tolist()))
+        return out
+
+    def height_words(self, profiles):
+        out = [len(profiles)]
+        for k in sorted(profiles):
+            out += [k, len(profiles[k])]
+            last = 0
+            for v, h in profiles[k]:
+                q = round(v * 10); out += [q - last, round(h * 10)]; last = q
+        return out
+
+    def add_node(self, p):
+        self.nodes += [int(v) for v in levels_writer(self.rx, self.rz).q(p)] + [0]
+        return self.nn + len(self.nodes) // 3 - 1
+
+    def has(self, a, b):
+        return next((k for k, e in enumerate(self.edges) if {True} == {math.dist(e['pts'][0], a) < 4 or math.dist(e['pts'][-1], a) < 4,
+                     math.dist(e['pts'][0], b) < 4 or math.dist(e['pts'][-1], b) < 4}), None)
+
+    def add_edge(self, a, b, like, pts):
+        W = levels_writer(self.rx, self.rz)
+        W.put(a, b, like['cls'], like['o'], round(like['w'] * 10)); W.path([W.q(p) for p in pts])
+        self.added += W.out
+        self.names_added.append(like.get('name'))
+        self.edges.append(dict(a=a, b=b, cls=like['cls'], o=like['o'], w=like['w'], pts=pts, name=like.get('name'),
+                               len=float(np.hypot(*np.diff(pts, axis=0).T).sum())))
+
+    def unstripe(self, road):
+        """Parking lots lose the road: their stall lines would be painted across it."""
+        u, i = self.u, self.edges_end
+        def n():
+            nonlocal i; v = int(u[i]); i += 1; return v
+        def ring():
+            nonlocal i
+            c = n(); a = np.cumsum(self.s[i:i + 2 * c].reshape(c, 2).astype(np.int64), 0); i += 2 * c; return a
+        ring()
+        for _ in range(n()): ring()
+        for _ in range(n()):
+            for _ in range(n()): ring()
+        for _ in range(n()): i += 3; ring()
+        for t in range(16):
+            a, W, count, changed = i, levels_writer(self.rx, self.rz), 0, False
+            for _ in range(n()):
+                angle = n(); rings = [ring() for _ in range(n())]
+                pg = shapely.make_valid(Polygon(rings[0] / 10 + self.origin, [r / 10 + self.origin for r in rings[1:]]))
+                parts = None if pg.intersection(road).area < 0.5 else [q for q in polys(pg.difference(road)) if q.area >= 0.5]
+                for q in ([None] if parts is None else parts):
+                    W.out.append(angle)
+                    if q is None:
+                        W.out.append(len(rings))
+                        for r in rings: W.path([(int(v[0]), int(v[1])) for v in r])
+                    else: W.poly(q)
+                    count += 1
+                changed |= parts is not None
+            if changed: self.swaps.append((a, i, [count] + W.out))
+
+    def reground(self, t, layer, change):
+        """change(polygon) -> the parts that replace it, or None to keep it; change(None) -> polygons to add."""
+        a, b, ps = self.tiles[t]['layers'][layer]
+        W, count, changed = levels_writer(self.rx, self.rz), 0, False
+        for rings in ps:
+            parts = change(shapely.make_valid(Polygon(rings[0] / 10 + self.origin, [r / 10 + self.origin for r in rings[1:]])))
+            if parts is None:
+                W.out.append(len(rings))
+                for r in rings: W.path([(int(v[0]), int(v[1])) for v in r])
+                count += 1; continue
+            changed = True
+            for part in parts: W.poly(part); count += 1
+        for part in change(None) or []: W.poly(part); count += 1; changed = True
+        if changed: self.swaps.append((a, b, [count] + W.out))
+
+    def write(self, height_words=None):
+        words, heights_at = self.s.tolist(), self.heights_at
+        order = sorted(self.swaps, key=lambda w: (w[0], w[1]), reverse=True)
+        for a, b, new in order:   # what lies after the graph (parking lots) first: adding roads moves it
+            if a >= self.edges_end: words[a:b] = new; heights_at += len(new) - (b - a)
+        heights = height_words if height_words is not None else words[heights_at:]
+        kept = []
+        for k, (a, b) in enumerate(self.spans):
+            if k in self.dropped: continue
+            record = words[a:b]
+            if k in self.flags: record[3] = self.flags[k]
+            kept += record
+        out = words[:self.ne_at] + [len(self.edges) - len(self.dropped)] + kept + self.added + words[self.edges_end:heights_at] + heights
+        out[self.ne_at:self.ne_at] = self.nodes
+        out[self.nn_at] = self.nn + len(self.nodes) // 3
+        for a, b, new in order:
+            if a < self.edges_end: out[a:b] = new
+        if 'edges' in self.meta:
+            names = self.meta['names']
+            for name in self.names_added:
+                if name is not None and name not in names: names.append(name)
+            of = self.meta['edges'] + [-1] * (len(self.spans) - len(self.meta['edges']))
+            self.meta = dict(self.meta, edges=[v for k, v in enumerate(of[:len(self.spans)]) if k not in self.dropped]
+                                        + [-1 if name is None else names.index(name) for name in self.names_added])
+        data = (np.array(out, np.int64) & 0xFFFF).astype('<u2').tobytes()
+        if data != self.s.tobytes(): save(self.path, data, self.meta)
+
+
+def link(city, name, gap):
+    R = Region(city, gap[0])
+    if R.has(gap[0], gap[-1]) is not None or any(math.dist(e['pts'][k], gap[0]) < 4 and math.dist(e['pts'][-1 - k], gap[-1]) < 4
+                                                 for e in R.edges for k in (0, -1)): return
+    ends = []
+    for p in (gap[0], gap[-1]):
+        here = (int(p[0] // REGION), int(p[1] // REGION)) == (R.rx, R.rz)
+        other = R if here else Region(city, p)   # a road may end in the next region: nodes meet by their coordinates
+        hit = [(min(math.dist(e['pts'][0], p), math.dist(e['pts'][-1], p)), k) for k, e in enumerate(other.edges)]
+        d, k = min(hit); assert d < 4, (name, p, d)
+        e = other.edges[k]; first = math.dist(e['pts'][0], p) <= math.dist(e['pts'][-1], p)
+        at = e['pts'][0 if first else -1]
+        ends.append((e, first, (e['a'] if first else e['b']) if here else R.add_node(at), at))
+    (e0, first0, n0, p0), (e1, first1, n1, p1) = ends
+    pts = np.array([p0, *gap[1:-1], p1], float)
+    if e0['o'] and first0: pts, n0, n1 = pts[::-1], n1, n0   # one-way, and it leaves from here: it is driven the other way
+    R.add_edge(n0, n1, e0, pts)
+    line = LineString(pts)
+    road = line.buffer(e0['w'] / 2, cap_style='round', quad_segs=2)
+    built = 0
+    for t in range(len(R.tiles)):
+        x, z = R.origin + (t % 4 * TILE, t // 4 * TILE)
+        cell = box(x, z, x + TILE, z + TILE); here = road.intersection(cell)
+        if here.area < 0.3: continue
+        R.reground(t, 0, lambda pg: polys(here) if pg is None else None)
+        for layer in range(1, 6):
+            R.reground(t, layer, lambda pg: None if pg is None or pg.intersection(here).area < 0.5 else [q for q in polys(pg.difference(here)) if q.area >= 0.3])
+        for head, ring in R.tiles[t]['buildings'][1]:
+            if len(ring) > 2 and head[0] < 30 and shapely.make_valid(Polygon(ring / 10 + R.origin)).intersection(road).area > 2: built += 1
+    R.unstripe(line.buffer(e0['w'] / 2 - 0.05, cap_style='round', quad_segs=2))
+    R.write()
+    print(f'{name}: {line.length:.0f} m drawn at street level' + (f', {built} buildings stand on it' if built else ''))
+
 
 def find_edge(edges, p, end):
     """The one edge whose end (0 first, 1 last point) lies at p."""
@@ -46,32 +272,15 @@ def continue_from(edges, k, end, need, taken):
 
 
 def apply(city, name, gap):
-    rx, rz = int(gap[0][0] // REGION), int(gap[0][1] // REGION)
-    path = f'{city}/r_{rx}_{rz}.json'
-    s, meta = levels.read_words(path)
-    tiles, nodes, raw, _, heights_at = levels.walk(s)
-    origin = np.array((rx * REGION, rz * REGION), float)
-    edges = [dict(a=a, b=b, cls=c, o=o, w=w, pts=q / 10 + origin) for a, b, c, o, w, q in raw]
-    for e in edges: e['len'] = float(np.hypot(*np.diff(e['pts'], axis=0).T).sum())
-
+    R = Region(city, gap[0])
+    s, u, edges, tiles, origin, rx, rz, heights_at = R.s, R.u, R.edges, R.tiles, R.origin, R.rx, R.rz, R.heights_at
     present = [k for k, e in enumerate(edges) if math.dist(e['pts'][0], gap[0]) < 0.6 and math.dist(e['pts'][-1], gap[-1]) < 0.6]
-    u = s.view('<u2')
-    i = tiles[-1]['trees'][0][1]; ne_at = i + 1 + 3 * int(u[i]); j = ne_at + 1
-    for _ in range(int(u[ne_at])):
-        j += 5; j += 1 + 2 * int(u[j])
-    edges_end = j
-    added = []
     if present: mid = present[0]
     else:
-        before, after = find_edge(edges, gap[0], 1), find_edge(edges, gap[-1], 0)
-        eb, ea = edges[before], edges[after]
+        eb, ea = edges[find_edge(edges, gap[0], 1)], edges[find_edge(edges, gap[-1], 0)]
         mid = len(edges)
         pts = np.array(gap, float); pts[0], pts[-1] = eb['pts'][-1], ea['pts'][0]
-        edges.append(dict(a=eb['b'], b=ea['a'], cls=eb['cls'], o=eb['o'], w=eb['w'], pts=pts,
-                          len=float(np.hypot(*np.diff(pts, axis=0).T).sum())))
-        W = levels_writer(rx, rz)
-        W.put(eb['b'], ea['a'], eb['cls'], eb['o'], round(eb['w'] * 10)); W.path([W.q(p) for p in pts])
-        added = W.out
+        R.add_edge(eb['b'], ea['a'], eb, pts)
     m = edges[mid]
     hw = m['w'] / 2 + SIDE
     ramp = DEPTH / RAMP
@@ -125,37 +334,24 @@ def apply(city, name, gap):
     # the ground is cut where a ramp is open to the sky
     open_ = [ops.substring(line, c0 - ramp, c0), ops.substring(line, c1, c1 + ramp)]
     trench = shapely.union_all([g.buffer(hw, cap_style='flat', quad_segs=2) for g in open_])
-    swaps, cut_area, felled = [], 0.0, 0
+    cut_area, felled = 0.0, 0
+    def cut(pg):
+        nonlocal cut_area
+        over = 0 if pg is None else pg.intersection(trench.buffer(-0.15)).area
+        if over < 0.05: return None
+        cut_area += over
+        return [q for q in polys(pg.difference(trench)) if q.area >= 0.3]
     for t, tile in enumerate(tiles):
-        for a, b, ps in tile['layers']:
-            W, count, changed = levels_writer(rx, rz), 0, False
-            for rings in ps:
-                pg = shapely.make_valid(Polygon(rings[0] / 10 + origin, [r / 10 + origin for r in rings[1:]]))
-                over = pg.intersection(trench.buffer(-0.15)).area
-                if over < 0.05:
-                    W.out.append(len(rings))
-                    for r in rings: W.path([(int(v[0]), int(v[1])) for v in r])
-                    count += 1; continue
-                changed = True; cut_area += over
-                for part in polys(pg.difference(trench)):
-                    if part.area >= 0.3: W.poly(part); count += 1
-            if changed: swaps.append((a, b, [count] + W.out))
+        for layer in range(6): R.reground(t, layer, cut)
         (a, b), trees = tile['trees']
         keep = [v for v in trees if not trench.buffer(1.5).contains(Point(*(v / 10 + origin)))]
         if len(keep) != len(trees):
             felled += len(trees) - len(keep)
-            swaps.append((a, b, [len(keep)] + [int(x) for v in keep for x in v]))
+            R.swaps.append((a, b, [len(keep)] + [int(x) for v in keep for x in v]))
         for head, ring in tile['buildings'][1]:
             if len(ring) > 2 and shapely.make_valid(Polygon(ring / 10 + origin)).intersects(trench):
                 print('  a building stands in the trench at', np.round(ring[0] / 10 + origin), 'height', head[1] / 10)
-
-    words = s.tolist()
-    out = words[:edges_end] + added + words[edges_end:heights_at] + height_words
-    if added: out[ne_at] = len(edges)
-    for a, b, new in sorted(swaps, key=lambda w: (w[0], w[1]), reverse=True):
-        out[a:b] = new
-    data = (np.array(out, np.int64) & 0xFFFF).astype('<u2').tobytes()
-    if data != s.tobytes(): save(path, data, meta)
+    R.write(height_words)
     print(f'{name}: roof {c1 - c0:.0f} m, ramps {ramp:.0f} m, {len(seq)} edges, {cut_area:.0f} m2 of ground cut, {felled} trees')
 
 
@@ -165,3 +361,7 @@ def levels_writer(rx, rz): return Writer(10, rx * REGION, rz * REGION)
 if __name__ == '__main__':
     city = sys.argv[sys.argv.index('--city') + 1] if '--city' in sys.argv else os.path.join(os.path.dirname(__file__), '..', 'public', 'city')
     for name, gap in DIPS.items(): apply(city, name, gap)
+    for name, gap in LINKS.items(): link(city, name, gap)
+    for p in TWO_WAY: open_both_ways(city, p)
+    for a, b in LEFT_OVER: drop(city, a, b)
+    for p, y in STEPS.items(): meet(city, p, y)
