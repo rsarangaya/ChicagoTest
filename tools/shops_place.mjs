@@ -87,6 +87,16 @@ function bounds(ring) {
   }
   return [ax, az, bx, bz];
 }
+function nearest(ring, x, z) {
+  let best = Infinity, out = [x, z];
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const ax = ring[j], az = ring[j + 1], dx = ring[i] - ax, dz = ring[i + 1] - az, l2 = dx * dx + dz * dz;
+    const t = l2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
+    const d = (x - ax - dx * t) ** 2 + (z - az - dz * t) ** 2;
+    if (d < best) { best = d; out = [ax + dx * t, az + dz * t]; }
+  }
+  return out;
+}
 function distance(ring, x, z) {
   if (inRing(ring, x, z)) return 0;
   let best = Infinity;
@@ -137,7 +147,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
 
   // ---- buildings at hand, from the 16 m cells the tile already has (surroundings)
   const stands = (b) => b.lo <= 0.5 && b.hi - b.lo >= 2.5;
-  const buildingAt = (x, z, reach, houses) => {
+  const buildingAt = (x, z, reach, houses, p = { x, z }) => {
     let best = null, d = reach;
     for (let cx = Math.floor((x - reach) / CELL); cx <= Math.floor((x + reach) / CELL); cx++) {
       for (let cz = Math.floor((z - reach) / CELL); cz <= Math.floor((z + reach) / CELL); cz++) {
@@ -146,7 +156,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
           // not nearer than its first corner less the reach of a long wall: cheap to rule out
           if (Math.abs(b.ring[0] - x) > d + 90 || Math.abs(b.ring[1] - z) > d + 90) continue;
           const at = distance(b.ring, x, z);
-          if (at < d) { d = at; best = b; }
+          if (at < d && !(at && across(p, ...nearest(b.ring, x, z)))) { d = at; best = b; }
         }
       }
     }
@@ -159,6 +169,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
       for (let cz = Math.floor((z - reach) / CELL); cz <= Math.floor((z + reach) / CELL); cz++) {
         for (const b of around.at((cx + 0.5) * CELL, (cz + 0.5) * CELL)) {
           if (b === best || b.style === HOUSE || !stands(b) || distance(b.ring, x, z) > reach) continue;
+          if (distance(b.ring, x, z) && across({ x, z }, ...nearest(b.ring, x, z))) continue;
           const [ax, az, bx, bz] = bounds(b.ring), area = (bx - ax) * (bz - az);
           if (area > most) { most = area; best = b; }
         }
@@ -203,6 +214,24 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
       }
     }
   }
+  // does a street's centre line run between the mapped point p and (x, z)? A point mapped on the roadway itself
+  // says nothing about the side.
+  const across = (p, x, z) => {
+    const dx = x - p.x, dz = z - p.z;
+    for (let cx = Math.floor(Math.min(p.x, x) / 64); cx <= Math.floor(Math.max(p.x, x) / 64); cx++) {
+      for (let cz = Math.floor(Math.min(p.z, z) / 64); cz <= Math.floor(Math.max(p.z, z) / 64); cz++) {
+        for (const g of segs.get(cx * 65536 + cz) ?? []) {
+          const at = dx * g.uz - dz * g.ux;
+          if (!at) continue;
+          const s = ((g.ax - p.x) * g.uz - (g.az - p.z) * g.ux) / at, u = ((g.ax - p.x) * dz - (g.az - p.z) * dx) / at;
+          if (s < 0 || s > 1 || u < -0.5 || u > g.l + 0.5) continue;
+          if (Math.abs((p.x - g.ax) * g.uz - (p.z - g.az) * g.ux) > 2) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const placed = (p, x, z) => { if (TALLY.where) TALLY.where.push({ key: p.key, name: p.name ?? '', x: p.x, z: p.z, sx: x, sz: z, across: across(p, x, z) }); };
   const streets = (x, z, reach, n) => {
     const out = [], seen = new Set();
     for (let cx = Math.floor((x - reach) / 64); cx <= Math.floor((x + reach) / 64); cx++) {
@@ -268,7 +297,8 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
           for (const k of gas ? [0, 6, -6, 12, -12, 20, -20, 30, -30] : [0, 7, -7, 15, -15]) {
             const a = s + k, out = g.half + KERB + back;
             const r = { x: g.ax + g.ux * a + vx * out, z: g.az + g.uz * a + vz * out, ux: g.ux, uz: g.uz, vx, vz, W, D, front: KERB + back };
-            if (Math.hypot(r.x + vx * D / 2 - x, r.z + vz * D / 2 - z) <= reach && likely(r) && free(r)) return r;
+            const cx = r.x + vx * D / 2, cz = r.z + vz * D / 2;
+            if (Math.hypot(cx - x, cz - z) <= reach && !across({ x, z }, cx, cz) && likely(r) && free(r)) return r;
           }
         }
       }
@@ -359,6 +389,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
         const x = wall.ax + wall.ux * at + wall.ox * 0.09, z = wall.az + wall.uz * at + wall.oz * 0.09;
         const qx = x + wall.ox * 0.4, qz = z + wall.oz * 0.4;
         if (around.road(x, z) || around.road(qx, qz) || around.filled(qx, qz, 2.7, b) || added.some((o) => o !== b && inRing(o.ring, qx, qz))) continue;
+        if (across(p, x, z)) continue;
         taken.push({ i: wall.i, at, w });
         // over the shop windows where the wall has them (materials.js), else at head height
         // a big store's name stands high, over its entrance
@@ -561,7 +592,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     if (gas) {
       // where the map has its canopy, ours takes that outline; else one is fitted beside the pumps' place
       mapped = opts.canopy?.(p) ?? null;
-      const own = mapped && onOutline(mapped);
+      const own = mapped && !across(p, mapped.x, mapped.z) && onOutline(mapped);
       const r = own ?? fit(p.x, p.z, [[24, 20], [18, 14], [13, 11], [10, 8]], 65, true);
       if (r) {
         const existing = buildingAt(p.x, p.z, 30, true);
@@ -571,6 +602,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
         const kiosk = !own && !existing && r.D >= 16;
         const cw = own ? r.cw : Math.min(13, r.W - 2), cd = own ? r.cd : Math.min(9, r.D - (kiosk ? 8 : 2)), cb = own ? r.cb : (r.D >= 10 ? 1.5 : 1) + cd / 2;
         canopy(r, cw, cd, cb, p.key, accent);
+        placed(p, ...P(r, 0, cb));
         const along = Math.atan2(r.ux, r.uz);
         for (const [a, b] of [[r.W / 2 - 0.6, 0.6], [-r.W / 2 + 0.6, 0.6], [r.W / 2 - 0.6, r.D - 0.6], [-r.W / 2 + 0.6, r.D - 0.6]]) {
           const [px, pz] = P(r, a, b);
@@ -591,6 +623,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     b ??= buildingAt(p.x, p.z, 30, true);
     if (!b) { count('brand: nowhere to build'); continue; }
     const at = onWall(b, p, p.key, '');
+    if (at) placed(p, at.x, at.z);
     count(at ? (gas ? (mapped ? 'gas: sign only, mapped canopy dropped' : 'gas: sign only') : 'brand: on its building') : 'brand: no free wall');
     // alone in its own lot, set back from the street: a tall sign by the road
     if (at && at.street > 14 && (gas || info.kind === 'food') && alone(b)) {
@@ -615,6 +648,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     const b = building(r, -half, r.D - depth - 0.6, half, r.D - 0.6, tone);
     const [fx, fz] = P(r, 0, r.D - depth - 0.6);
     onWall(b, { x: fx, z: fz }, p.key, p.name ?? '');
+    placed(p, fx, fz);
     if (p.key) {
       const [px, pz] = P(r, r.W / 2 - 1, 1.2);
       if (pole(px, pz, Math.atan2(r.ux, r.uz), p.key, 6.2)) count('brand: tall sign');
@@ -631,7 +665,10 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     if (!b && !buildingAt(p.x, p.z, 14, true) && build(p)) { n++; continue; }
     b ??= buildingAt(p.x, p.z, 28, false);
     if (!b) count(buildingAt(p.x, p.z, 28, true) ? 'shop: only a house there' : 'shop: nowhere to build');
-    else if (onWall(b, p, '', p.name)) { n++; count('shop: on its building'); } else count('shop: no free wall');
+    else {
+      const at = onWall(b, p, '', p.name);
+      if (at) { n++; placed(p, at.x, at.z); count('shop: on its building'); } else count('shop: no free wall');
+    }
   }
 
   if (TALLY.on) TALLY.site = site;

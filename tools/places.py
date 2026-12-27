@@ -1,5 +1,8 @@
 """Businesses for the map, from Overture places: tools/places.json, by region of public/city/index.json.
-Usage: python tools/places.py <data_dir>      (reads <data_dir>/d_place.parquet; needs pyarrow shapely numpy)
+Usage: python tools/places.py <data_dir> <centerlines.json>   (reads <data_dir>/d_place.parquet; needs pyarrow shapely numpy)
+centerlines.json is the City of Chicago's street centre lines (see tools/audit_oneway.py). A point mapped across the
+street from its own address (the city's odd and even sides, tools/address_side.py) is mirrored to the address's side:
+the same distance from the centre line, so where along the block it stands is the source's, the side the address's.
 Then: node tools/bake_shops.mjs, which places them on the map and writes the files the game loads.
 
 A region is {"b": [[brand, x, z]], "s": [[x, z, name]]}: whole metres from the region's corner. b are the brands of
@@ -8,6 +11,11 @@ no offices, salons, practitioners or home services, so no private people's names
 Sources of the Overture records: see public/city/PLACES-LICENSE.txt."""
 import collections, json, math, os, re, sys
 import numpy as np, pyarrow.parquet as pq, shapely
+from address_side import Streets
+
+# a point this near the centre line is on the roadway and says nothing about a side; one this far off belongs to
+# something else than the block its address names (an airport terminal, a mall)
+ON_ROAD, TOO_FAR = 4.0, 35.0
 
 LON, LAT, KX, KZ, REGION = -87.626, 41.889, 82873.0, 111080.0, 2048
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -84,7 +92,9 @@ NO_EMERGENCY = {"Shirley Ryan AbilityLab", "Schwab Rehabilitation Hospital", "Ki
                 "Garfield Park Behavioral Hospital", "Shriners Children's Chicago", "La Rabida Children's Hospital"}
 
 
-def main(data):
+def main(data, centre):
+    streets = Streets(centre)
+    moved = collections.Counter()
     brands = [(b[0], re.compile(b[5], re.I), CATEGORIES[b[6]]) for b in json.load(open(os.path.join(ROOT, "src/brands.json")))]
     index = json.load(open(os.path.join(ROOT, "public/city/index.json")))
     regions = {(r[0], r[1]) for r in index["regions"]}
@@ -98,6 +108,9 @@ def main(data):
         conf, cat, status = r["confidence"] or 0, r["basic_category"], r["operating_status"]
         if status in ("permanently_closed", "temporarily_closed") or conf < BRAND_CONFIDENCE: continue
         x, z = float(X[i]), float(Z[i])
+        at = streets.locate(((r["addresses"] or [{}])[0] or {}).get("freeform"), x, z)
+        turned = bool(at) and -TOO_FAR <= at[1] <= -ON_ROAD and at[0] <= TOO_FAR
+        if turned: x, z = x - 2 * at[1] * at[4], z - 2 * at[1] * at[5]
         if (math.floor(x / REGION), math.floor(z / REGION)) not in regions: continue
         name = ((r["names"] or {}).get("primary") or "").strip()
         brand = (((r["brand"] or {}).get("names") or {}).get("primary") or "")
@@ -110,6 +123,7 @@ def main(data):
                     or re.search(r"\bapt\b", address, re.I) or PERSON.search(name)): continue
         # named gas stations before "gas", brands before other shops, then by confidence
         found.append(((3 if key and key != "gas" else 2 if key else 1) + conf, key, clean(name), x, z))
+        if turned: moved[x, z] = 1
     found.sort(key=lambda f: -f[0])
     seen = collections.defaultdict(list)   # 40 m cells
     out = {r: {"b": [], "s": []} for r in regions}
@@ -130,6 +144,7 @@ def main(data):
         if any(o == ident and math.hypot(x - a, z - b) < reach
                for i in (-1, 0, 1) for j in (-1, 0, 1) for o, a, b in seen.get((cx + i, cz + j), ())): continue
         seen[cx, cz].append((ident, x, z))
+        moved["kept"] += moved[x, z] if (x, z) in moved else 0
         rx, rz = math.floor(x / REGION), math.floor(z / REGION)
         lx, lz = min(REGION - 1, round(x - rx * REGION)), min(REGION - 1, round(z - rz * REGION))
         if key: out[rx, rz]["b"].append([key, lx, lz])
@@ -142,8 +157,9 @@ def main(data):
         f.write("{\n" + ",\n".join(f'"{rx}_{rz}":' + json.dumps(out[rx, rz], separators=(",", ":"), ensure_ascii=False) for rx, rz in sorted(out)) + "\n}\n")
     total = os.path.getsize(path)
     print(dict(counts.most_common()))
+    print("moved to their address's side of the street:", moved["kept"])
     print("gas stations", sum(counts[k] for k in gas_keys), "brands", sum(v for k, v in counts.items() if k not in ("(shop)", "gas")),
           "shops", counts["(shop)"], "regions", len(out), "KB", total // 1000)
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2])

@@ -119,7 +119,7 @@ City build order: `cta_city.py` ... -> `levels.py` (needs region files without h
 - Ground: curbs and sidewalks from the city's survey (2010-2011), Overture where rebuilt since; empty land is grass or lots; Grant Park and the zoo are lawns; generated park trees up to full size.
 - Whole-city audit, before -> after: buildings in a road 2,082 -> 102 (96 on O'Hare's apron), over a road edge 10,907 -> 41, walls across a lane 188 -> 0, station stairs in a road 66 -> 0,
   dead ends within 8 m of another street 702 -> 179. Slightly worse: stoops over water or no ground 19 -> 57.
-- Businesses (`tools/places.py`, `tools/bake_shops.mjs`): about 18,000 signs, 608 gas stations (some 550 with canopy and pumps), store fronts for big and freestanding stores, 41 hospitals with H signs.
+- Businesses (`tools/places.py <data> <city centerlines.json>`, `tools/bake_shops.mjs`; `audit_shop_sides.py` checks the side of the road): about 18,000 signs, 608 gas stations (some 550 with canopy and pumps), store fronts for big and freestanding stores, 41 hospitals with H signs.
   After every city build run `node tools/bake_shops.mjs`, then `node tools/audit_shops.mjs`.
 - Stations: platforms as mapped at 107 of 115 stations; Red Line on the middle tracks; Purple Express calls at Wilson.
 - Traffic changes lanes round a parked car. Credits page in the menus.

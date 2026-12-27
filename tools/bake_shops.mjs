@@ -227,6 +227,7 @@ const PASS = {
   async place(key) {
     TALLY.on = {};
     TALLY.hospitals = [];
+    TALLY.where = [];
     const out = [], [rx, rz] = key.split('_').map(Number);
     for await (const { at, grid } of grids(key, places[key])) {
       const changed = [];
@@ -238,7 +239,7 @@ const PASS = {
       const made = placeShops(t, grid, prepareRoads(grid), places[key], rx * 2048, rz * 2048, { canopy: (p) => canopies.get(where(p)) });
       out.push({ at, x0: t.x0, z0: t.z0, changed, made });
     }
-    return { tiles: out, tally: TALLY.on, hospitals: TALLY.hospitals };
+    return { tiles: out, tally: TALLY.on, hospitals: TALLY.hospitals, where: TALLY.where };
   },
 };
 
@@ -368,6 +369,9 @@ if (!isMainThread) {
     gzipped += gzipSync(text, { level: 9 }).length;
   }
   console.log(JSON.stringify(stats));
+  const where = placed.flatMap((p) => p.where);
+  console.log(`businesses placed: ${where.length}, of them across a street from the mapped point: ${where.filter((w) => w.across).length}`);
+  if (process.argv.includes('--where')) writeFileSync(arg('where'), JSON.stringify(where));
   console.log(`${files} regions, ${tiles} tiles, ${(bytes / 1e6).toFixed(2)} MB (${(gzipped / 1e6).toFixed(2)} MB gzipped), ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   if (process.argv.includes('--hospitals')) writeFileSync(arg('hospitals'), JSON.stringify(placed.flatMap((p) => p.hospitals)));
   if (process.argv.includes('--list')) writeFileSync(arg('list'), JSON.stringify(fronts.map(({ brand, big, hi, x, z, area }) => ({ brand, big, hi, x, z, area }))));
