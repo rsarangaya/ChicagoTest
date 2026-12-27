@@ -14,9 +14,12 @@ Updated 2026-12-26. Plan and order of work: `PLAN.md`.
 
 **Owner's notes, 2026-12-26, fourth round**
 - Released: trains at the L's own speed (25 m/s top, 1.3 m/s2, 8 s stops); the camera in a car, helicopter, boat or train view no longer comes back by itself.
-- In progress: station signs behind columns, missing platform railings, platform benches that cannot be used.
-- Queued: one-way streets going the wrong way (example: Drake at Irving Park); Irving Park Road's lanes jumping between 1 and 4 east to west;
-  businesses on the wrong side of the road; drive-throughs; turn signals on the player's car. Check the whole city, not only the examples.
+- Released 2026-12-27: station name boards clear of posts, platform guard railings, platform benches to sit on (tools/audit_platforms.mjs). Left: 7
+  station-house names still covered, 20 m of edge at Sheridan without a rail.
+- Released 2026-12-27: DO NOT ENTER at the correct end of one-way streets, lane paint matching traffic (Irving Park 2 each way), 641 one-way and
+  width corrections, no business across a street from its mapped point. Left: 61 roads one-way against the city's data (docs/road-disagreements.tsv);
+  no lane counts in the sources, so 3+ lane streets show 2; 182 businesses no longer placed.
+- Queued: drive-throughs; turn signals on the player's car.
 
 **O'Hare and the road work are released (2026-12-26).** Roads (MAP): 6 missing links drawn (about 600 m), 904 short stubs taken up, 1,095 street ends with
 a kerb and a red and white barrier, park drives in one surface, tunnel mouths in building faces or as sunk ramps (MAP's counts). Reviewed: six tests, the
