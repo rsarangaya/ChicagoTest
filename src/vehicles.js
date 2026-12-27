@@ -2,7 +2,7 @@
 import * as THREE from 'three/webgpu';
 import { heightAt } from './regions.js';
 import {
-  CAR, CAR_KINDS, CAR_SHAPES, carGeometry, wheelGeometry, boatGeometry, BOAT_SEAT, heliGeometry, rotorGeometry, tailRotorGeometry, HELI, paintMaterial,
+  CAR, CAR_KINDS, CAR_SHAPES, carGeometry, signalGeometry, wheelGeometry, boatGeometry, BOAT_SEAT, heliGeometry, rotorGeometry, tailRotorGeometry, HELI, paintMaterial,
 } from './body.js';
 import { WATER_Y, groundReady, limitToWorld, playable } from './player.js';
 import { kindOf } from './traffic.js';
@@ -27,6 +27,9 @@ export const PADS = [
 export const START_PAD = [190, 76];
 export const PAD_REACH = 24; // m
 const CARS_NEAR = 7, LIMIT = 30;
+export const BLINK = 0.72; // s for one flash and its pause
+// auto-cancel: turned this far the signal's way (rad) with the wheel let go of this long (s)
+const TURNED = 0.6, CENTRED = 0.45;
 const wrap = (a) => a - Math.PI * 2 * Math.floor((a + Math.PI) / (Math.PI * 2));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (k, dt) => 1 - Math.exp(-k * dt);
@@ -159,6 +162,7 @@ class Vehicle {
     this.gear = 0; this.shiftT = 0; this.rpm = 0.2; this.lamps = 0;
     this.surf = 1; this.hand = false; this.skid = 0;
     this.cruise = 0; this.cruiseI = 0; this.cruiseVf = 0; this.cruiseJob = null; // the speed held, m/s; 0 is off
+    this.signal = 0; // turn signals: -1 left, 1 right, 2 hazard lights
     this.heave = 0; this.heaveV = 0; // the body settling after a drop
     this.jolt = 0; this.hitSeq = 0; this.hitSpeed = 0; this.hitCool = 0; // knocks, for the camera and the sound
     this.grounded = true; this.awake = false; this.sink = 0;
@@ -189,6 +193,8 @@ export class Vehicles {
     this.side = new THREE.Vector3();
     this.mats = new Map();
     this.geo = null;
+    this.blinkT = 0; this.blinkOn = false; this.turned = 0; this.centred = 0; this.lastYaw = 0;
+    this.blinkers = null; // [left, right] lamp meshes, on the driven car
     this._buildWake();
   }
 
@@ -275,6 +281,7 @@ export class Vehicles {
   abandon() {
     const v = this.current;
     if (!v) return;
+    this._signalsOff(v);
     v.occupied = false; v.throttle = 0; v.drift = false; v.steer = 0; v.cruise = 0;
     this.current = null;
   }
@@ -344,6 +351,7 @@ export class Vehicles {
     v.occupied = true; v.awake = true; v.steer = 0; v.cruise = 0;
     v.p.copy(v.pos); v.prev.copy(v.pos); v.pyaw = v.prevYaw = v.yaw;
     v.driftK = v.driftDir = v.lastIn = v.flickT = v.gear = v.shiftT = 0;
+    v.signal = 0;
     this._detailed(v, true);
     player.enterVehicle(v);
     player.root.visible = v.type === 'boat';
@@ -412,6 +420,7 @@ export class Vehicles {
     } else {
       player.leaveVehicle(spot.x, spot.y, spot.z, Math.abs(v.speed) > 6 ? vx : 0, 0, Math.abs(v.speed) > 6 ? vz : 0, v.yaw);
     }
+    this._signalsOff(v);
     v.occupied = false; v.throttle = 0; v.drift = false; v.steer = 0;
     this.current = null;
     return true;
@@ -447,6 +456,11 @@ export class Vehicles {
       else if (input?.hit('KeyR')) this.reset(this.current);
       else if (input?.hit('KeyH') && this.current.type === 'car') g.audio?.honk?.(this.current.pos.x, this.current.pos.z);
       else if (input?.hit('KeyC') && this.current.type === 'car' && !g.hud?.full) this._cruiseKey(this.current); // on the big map C centres it
+      else if (this.current?.type === 'car' && !g.hud?.full) {
+        if (input?.hit('KeyZ')) this._signal(this.current, -1);
+        else if (input?.hit('KeyX')) this._signal(this.current, 1);
+        else if (input?.hit('KeyG')) this._signal(this.current, 2);
+      }
       return;
     }
     if (player.mode !== 'foot') return;
@@ -462,6 +476,54 @@ export class Vehicles {
       v.transient = true;
       this.enter(v);
     }
+  }
+
+  // a signal's own key turns it off again
+  _signal(v, which) {
+    v.signal = v.signal === which ? 0 : which;
+    this.blinkT = 0; this.blinkOn = false; this.turned = this.centred = 0; this.lastYaw = v.pyaw;
+    if (!v.signal) { this._light(v, false); this.game.audio?.tone?.(1100, 0.02, 0.05, 0, 'square'); }
+  }
+
+  _signalsOff(v) {
+    if (!v.signal) return;
+    v.signal = 0;
+    this._light(v, false);
+  }
+
+  _light(v, on) {
+    this.blinkOn = on;
+    if (on && v.type === 'car') {
+      const g = this._carShape(v.kind);
+      g.signals ??= [signalGeometry(v.kind, -1), signalGeometry(v.kind, 1)];
+      this.blinkers ??= g.signals.map((geo) => new THREE.Mesh(geo, this._material(0xffffff)));
+      for (let i = 0; i < 2; i++) {
+        const m = this.blinkers[i];
+        if (m.geometry !== g.signals[i]) m.geometry = g.signals[i];
+        if (m.parent !== v.body) v.body.add(m);
+      }
+    }
+    if (!this.blinkers) return;
+    this.blinkers[0].visible = on && (v.signal === -1 || v.signal === 2);
+    this.blinkers[1].visible = on && (v.signal === 1 || v.signal === 2);
+  }
+
+  // flashes and clicks, and puts a turn signal out once the turn is made
+  _blink(v, dt) {
+    if (!v.signal) return;
+    if (v.signal !== 2) {
+      // a right turn lowers the heading
+      const d = -wrap(v.pyaw - this.lastYaw) * v.signal;
+      this.lastYaw = v.pyaw;
+      if (v.vel.x * -Math.sin(v.pyaw) + v.vel.z * -Math.cos(v.pyaw) > 1) this.turned = Math.max(-TURNED, this.turned + d);
+      this.centred = Math.abs(v.steer) < 0.15 ? this.centred + dt : 0;
+      if (this.turned >= TURNED && this.centred >= CENTRED) { this._signalsOff(v); return; }
+    }
+    const on = this.blinkT < BLINK / 2;
+    this.blinkT = (this.blinkT + dt) % BLINK;
+    if (on === this.blinkOn) return;
+    this._light(v, on);
+    this.game.audio?.tone?.(on ? 1700 : 1150, 0.022, 0.06, 0, 'square');
   }
 
   reset(v) {
@@ -756,6 +818,7 @@ export class Vehicles {
     this._updateWake(dt);
 
     const v = this.current;
+    if (v && !player?.traveling) this._blink(v, dt);
     this.fx ??= new CarFx(g.scene);
     const skid = this.fx.update(dt, v && !player?.traveling ? v : null);
     if (v) { v.skid = skid; v.jolt *= Math.exp(-7 * dt); v.hitCool -= dt; }

@@ -345,6 +345,19 @@ export function carGeometry({ kind = 0, wheels = true, brake = false, reverse = 
   return f.geometry();
 }
 
+const AMBER = [2.7, 0.8, 0.02];
+/** The lit turn signal lamps of one side (-1 left, 1 right) of a car: front and rear corner and a repeater on the
+ * mirror. Drawn over the body only while they are lit. */
+export function signalGeometry(kind, side) {
+  const f = new Flat();
+  f.keep = true;
+  const S = CAR_SHAPES[kind] ?? SEDAN, w = (CAR_KINDS[kind] ?? CAR_KINDS[0]).width / 1.86, [by, , , , zf] = S.cab;
+  f.box(0.73 * w * side, S.top[0] - 0.08, -S.front + 0.02, 0.13, 0.11, 0.1, AMBER);
+  f.box(0.74 * w * side, S.top[14] - 0.07, S.rear - 0.03, 0.13, 0.12, 0.1, AMBER);
+  f.box(1.09 * w * side, by + 0.12, zf + 0.2, 0.04, 0.07, 0.15, AMBER);
+  return f.geometry();
+}
+
 // a car at the kerb in as few triangles as will do, one shape per type
 function lowCarGeometry(kind) {
   const f = new Flat();

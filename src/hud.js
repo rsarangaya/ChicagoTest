@@ -153,6 +153,8 @@ body:has(#pause:not([hidden])) #hud{display:none}
 #hud-speed{position:absolute;right:20px;bottom:20px;padding:10px 18px;text-align:right;min-width:132px}
 #hud-speed b{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
 #hud-speed span{margin-left:5px;color:#f2b661}
+#hud-signals{position:absolute;right:20px;bottom:128px;width:132px;display:flex;justify-content:space-between;font:800 30px/1 system-ui;color:#ffb21f}
+#hud-signals i{font-style:normal;visibility:hidden}
 #hud-prompt{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);padding:8px 16px;white-space:pre;font-weight:600}
 #hud-toasts{position:absolute;left:50%;top:84px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;width:min(560px,80vw)}
 #hud-toasts div{padding:8px 16px;text-align:center}
@@ -197,6 +199,7 @@ export class Hud {
       <div id="hud-street"></div>
       <div id="hud-pips"><i><b></b></i><i><b></b></i><i><b></b></i></div>
       <div id="hud-speed" class="p" hidden><b></b><span>mph</span><div></div></div>
+      <div id="hud-signals"><i>◀</i><i>▶</i></div>
       <div id="hud-nav" class="p" hidden><svg viewBox="-16 -16 32 32"><path d="M0-13 10 9 0 4-10 9Z" fill="#59d8ff" stroke="#0b1017" stroke-width="1.5"/></svg><span></span></div>
       <div id="hud-mission" class="p" hidden><b></b><em></em><small></small></div>
       <div id="hud-trains" hidden></div>
@@ -207,7 +210,7 @@ export class Hud {
     const $ = s => root.querySelector(s);
     this.el = {
       mini: $('#hud-mini'), street: $('#hud-street'), pips: $('#hud-pips'), pipBars: root.querySelectorAll('#hud-pips b'),
-      speed: $('#hud-speed'), speedN: $('#hud-speed b'), alt: $('#hud-speed div'),
+      speed: $('#hud-speed'), speedN: $('#hud-speed b'), alt: $('#hud-speed div'), signalL: $('#hud-signals i:first-child'), signalR: $('#hud-signals i:last-child'),
       nav: $('#hud-nav'), arrow: $('#hud-nav svg'), dist: $('#hud-nav span'),
       mission: $('#hud-mission'), mTitle: $('#hud-mission b'), mTime: $('#hud-mission em'), mLine: $('#hud-mission small'),
       toasts: $('#hud-toasts'), talk: $('#hud-talk'), talkName: $('#hud-talk b'), talkText: $('#hud-talk p'), talkList: $('#hud-talk div'),
@@ -496,6 +499,9 @@ export class Hud {
       this._set(this.el.speedN, 'text', String(Math.round(Math.hypot(v.vel.x, v.vel.z) * 2.237)));
       this._set(this.el.alt, 'text', P.mode === 'heli' ? `altitude ${Math.round(v.pos.y * 3.281 / 10) * 10} ft` : v.cruise ? `CRUISE ${Math.round(v.cruise * 2.237)}` : '');
     }
+    const lit = !foot && v && game.vehicles?.blinkOn ? v.signal : 0;
+    this._set(this.el.signalL, 'visibility', lit === -1 || lit === 2 ? 'visible' : 'hidden');
+    this._set(this.el.signalR, 'visibility', lit === 1 || lit === 2 ? 'visible' : 'hidden');
     if (game.input?.hit('KeyM')) { this._open(!this.full); this.acc = 1; }
     if (this.full && game.input?.hit('KeyC')) { const v = this.view; v.x = P.pos.x; v.z = P.pos.z; v.dirty = true; }
     // down on the ground or up on a deck (they reach 12.1 m), but not from a helicopter in the air
