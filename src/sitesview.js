@@ -137,10 +137,12 @@ export class Sites {
       this._seats = true;
       this.game.player.seats.add((at, out) => this._seatAt(at, out));
     }
+    let next = null, nearest = Infinity, building = false;
     for (const e of this.list) {
       const d = Math.hypot(focus.x - e.site.x, focus.z - e.site.z);
+      if (e.state === 'building') building = true;
       if (e.state === 'none') {
-        if (d <= (e.site.load ?? LOAD) && typeof Worker !== 'undefined') this._start(e);
+        if (d < nearest && d <= (e.site.load ?? LOAD)) { next = e; nearest = d; }
       } else if (e.state === 'ready') {
         if (d > (e.site.drop ?? DROP)) { this._drop(e); continue; }
         const solid = d < (e.site.solid ?? SOLID) + (e.solid ? HYSTERESIS : 0);
@@ -157,5 +159,7 @@ export class Sites {
         for (const mesh of e.herds) mesh.visible = near;
       }
     }
+    // one landmark at a time, the nearest first: several workers at once slow the map's own loading
+    if (next && !building && typeof Worker !== 'undefined') this._start(next);
   }
 }
