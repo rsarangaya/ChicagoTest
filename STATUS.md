@@ -25,6 +25,9 @@ stands raised are estimates. Not compared with photos. Landmark roofs are solid 
   width corrections, no business across a street from its mapped point. Left: 61 roads one-way against the city's data (docs/road-disagreements.tsv);
   no lane counts in the sources, so 3+ lane streets show 2; 182 businesses no longer placed.
 - Released 2026-12-30: turn signals and hazards (Z, X, G); 44 drive-throughs where a lane fits (the data does not say which real places have one).
+- Released 2026-12-30: side and residential streets with no direction in the map source, or running against the city, follow the city's centre lines
+  (tools/road_fixes.py rule "city"). One-way against the city: 61 -> 26 roads; two-way here but one-way in the city: 714 -> 346 (the rest are main streets,
+  would cut a street off, or would be head-on). Left as mapped: 1,283 one-way here, two-way in the city.
 - Open: owner reports many inaccurate roads and highways and missing or unfinished buildings. Next: compare the whole map with the city's footprints and
   centre lines, then fix from that list.
 

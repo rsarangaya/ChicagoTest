@@ -1,11 +1,13 @@
 """Corrections to the roads of the built map, written to tools/road_fixes.json and applied by tools/road_fixes.mjs.
   node tools/dump_roads.mjs roads.json       (of the map before the fixes)
   python3 tools/road_fixes.py roads.json centerlines.json d_seg.parquet
-(centerlines.json: see tools/audit_oneway.py.) Every one-way change needs two witnesses:
+(centerlines.json: see tools/audit_oneway.py.) One-way changes:
   part   the source data's one-way rule covers only part of a segment (roads.oneway() dropped those)
   flip   the block runs head-on into the next block of its own street, and the city's centre line agrees with that one
   gap    two-way here, one-way in the city, and the adjoining block of the street is one-way the same way in both
-Where only one source says so nothing is changed: see tools/audit_oneway.py --list.
+  city   a side or residential street the source leaves two-way, or runs against the city, takes the city's direction
+         (not where that would put it head-on with its own street)
+Nothing may cut a street off. What is left as it was: see tools/audit_oneway.py --list.
   both   one-way here, two-way in the city, and head-on into the next block of its own street: made two-way
   width  a main street pinched to under 9.5 m between stretches of 13 m or more (the survey measured a median island
          or a refuge, not the roadway) takes the narrower neighbour's width: an estimate from the street either side"""
@@ -78,6 +80,25 @@ def verdicts(edges, grid):
         if v in ("only_game", "opposite") and i in two: v = "divided"
         out[i] = v
     return out
+
+def city_way(e, grid):
+    """The city's one direction along this block, relative to the block's own points: 1, -1, or 0 (two-way or unclear)."""
+    flows = collections.Counter()
+    for x, z, tx, tz in A.samples(e["p"])[0]:
+        near = [(math.hypot(x - ax - ux * u, z - az - uz * u), flow * (1 if tx * ux + tz * uz > 0 else -1))
+                for ax, az, ux, uz, l, flow, nm, _ in grid.get((int(x) // A.CELL, int(z) // A.CELL), ())
+                if nm == A.key(e["name"]) and abs(tx * ux + tz * uz) >= 0.9
+                for u in (max(0.0, min(l, (x - ax) * ux + (z - az) * uz)),)]
+        near = [n for n in near if n[0] < 22]
+        if near: flows[min(near)[1]] += 1
+    return next(iter(flows)) if len(flows) == 1 else 0
+
+def head_on(edges, at, i):
+    """This one-way block and the next block of its street both run into, or both out of, the junction they share."""
+    for end in (0, 1):
+        n = onward(edges, at, i, end)
+        if n and edges[n[0]]["o"] and into(edges[n[0]], n[1]) == into(edges[i], end): return True
+    return False
 
 def flip(e): e["p"] = [c for k in range(len(e["p"]) - 2, -1, -2) for c in e["p"][k:k + 2]]
 
@@ -158,17 +179,7 @@ def main():
         more = []
         for i, e in enumerate(edges):
             if V.get(i) != "only_city" or e["o"] or e["cls"] < 5: continue
-            # the city's direction for this block, relative to its own points
-            flows = collections.Counter()
-            for x, z, tx, tz in A.samples(e["p"])[0]:
-                near = [(math.hypot(x - ax - ux * u, z - az - uz * u), flow * (1 if tx * ux + tz * uz > 0 else -1))
-                        for ax, az, ux, uz, l, flow, nm, _ in grid.get((int(x) // A.CELL, int(z) // A.CELL), ())
-                        if nm == A.key(e["name"]) and abs(tx * ux + tz * uz) >= 0.9
-                        for u in (max(0.0, min(l, (x - ax) * ux + (z - az) * uz)),)]
-                near = [n for n in near if n[0] < 22]
-                if near: flows[min(near)[1]] += 1
-            if not flows or len(flows) > 1: continue
-            way = next(iter(flows))
+            way = city_way(e, grid)
             if not way: continue
             ok = bad = False
             for end in (0, 1):
@@ -195,6 +206,26 @@ def main():
             if n and edges[n[0]]["o"] and into(edges[n[0]], n[1]) == into(e, end) and V.get(n[0]) == "agree": open_.append(i); break
     for i in open_: edges[i]["o"] = 0; why[i] = "both"
     print("head-on blocks made two-way:", len(open_))
+
+    # where the source says nothing, or runs the wrong way, the city's own direction (side and residential streets)
+    at = ends(edges)
+    V = verdicts(edges, grid)
+    taken = {}
+    for i, e in enumerate(edges):
+        if e["cls"] < 4 or i in why or V.get(i) not in ("only_city", "opposite") or (V[i] == "only_city" and e["o"]): continue
+        way = city_way(e, grid)
+        if way: taken[i] = (way, list(e["p"]), e["o"])
+    for i, (way, p, o) in taken.items():
+        if way < 0: flip(edges[i])
+        edges[i]["o"] = 1; why[i] = "city"
+    at = ends(edges)
+    while True:   # a block left head-on with its own street goes back to how it was
+        bad = [i for i in taken if why.get(i) == "city" and head_on(edges, at, i)]
+        if not bad: break
+        for i in bad:
+            edges[i]["p"], edges[i]["o"] = list(taken[i][1]), taken[i][2]; del why[i]
+        at = ends(edges)
+    print("blocks given the city's direction:", sum(1 for k in why.values() if k == "city"), "of", len(taken))
 
     at = ends(edges)
     narrow = lambda j: not edges[j]["o"] and edges[j]["w"] < WIDE
@@ -237,6 +268,14 @@ def main():
         e = edges[i]
         if e["p"][:2] == p[:2] and e["o"] == o and e["w"] == w: continue
         fixes.append(dict(r=r, at=[p[0], p[1], p[-2], p[-1]], why=k, name=e["name"], reverse=int(e["p"][:2] != p[:2]), oneway=e["o"], w=e["w"], was=[o, w]))
+    ends_of = lambda x: (tuple(x["r"]), frozenset((tuple(x["at"][:2]), tuple(x["at"][2:]))))
+    kept = {ends_of(x): x for x in (json.load(open(f"{HERE}/road_fixes.json")) if os.path.exists(f"{HERE}/road_fixes.json") else [])}
+    for x in fixes:
+        old = kept.get(ends_of(x))
+        if old: x.update(at=old["at"], was=old["was"], reverse=old["reverse"] ^ x["reverse"])
+        if old and old["why"] == "width": x["why"] = "width"   # road_apply widens the asphalt for these
+        kept[ends_of(x)] = x
+    fixes = list(kept.values())
     with open(f"{HERE}/road_fixes.json", "w") as f:
         f.write("[\n" + ",\n".join(json.dumps(x, separators=(",", ":")) for x in fixes) + "\n]\n")
     print(len(fixes), "fixes,", len({tuple(x["r"]) for x in fixes}), "regions, by kind", dict(collections.Counter(x["why"] for x in fixes)))
