@@ -1,15 +1,15 @@
 # Status
 
-Updated 2026-12-26. Plan and order of work: `PLAN.md`.
+Updated 2026-12-30. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/): O'Hare and the road ends included.
+**Live** (https://rsarangaya.github.io/ChicagoTest/): turn signals, drive-throughs, the lakefront and Calumet landmarks included.
 
 ## Now
 | Piece | Who | State |
 |---|---|---|
 | Helicopter and boat places | MOVE | released 2026-12-26 (tools/check_spawns.mjs); left: the Grand Tour helicopter starts beside a park tree |
-| Dark strip on the far land, seen from high up | WORLD | fixed, not live: land past the far shadow map's depth range read as shadowed |
-| Calumet bridges and Skyway, harbours and beaches | WORLD | built, not live: see below |
+| Dark strip on the far land, seen from high up | WORLD | released 2026-12-30: land past the far shadow map's depth range read as shadowed |
+| Calumet bridges and Skyway, harbours and beaches | WORLD | released 2026-12-30: see below |
 | Underground, action, Godot | | after that, in the order of `PLAN.md` |
 
 **Calumet, Skyway, harbours, beaches** (WORLD): four bascule bridges, seven rail or road lift bridges, the Skyway's truss on the road's own deck (23 m over the
@@ -24,7 +24,9 @@ stands raised are estimates. Not compared with photos. Landmark roofs are solid 
 - Released 2026-12-27: DO NOT ENTER at the correct end of one-way streets, lane paint matching traffic (Irving Park 2 each way), 641 one-way and
   width corrections, no business across a street from its mapped point. Left: 61 roads one-way against the city's data (docs/road-disagreements.tsv);
   no lane counts in the sources, so 3+ lane streets show 2; 182 businesses no longer placed.
-- Queued: drive-throughs; turn signals on the player's car.
+- Released 2026-12-30: turn signals and hazards (Z, X, G); 44 drive-throughs where a lane fits (the data does not say which real places have one).
+- Open: owner reports many inaccurate roads and highways and missing or unfinished buildings. Next: compare the whole map with the city's footprints and
+  centre lines, then fix from that list.
 
 **O'Hare and the road work are released (2026-12-26).** Roads (MAP): 6 missing links drawn (about 600 m), 904 short stubs taken up, 1,095 street ends with
 a kerb and a red and white barrier, park drives in one surface, tunnel mouths in building faces or as sunk ramps (MAP's counts). Reviewed: six tests, the
