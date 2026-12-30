@@ -4,6 +4,7 @@
 import { cleared, clearedRing, unsigned } from './sites.js';
 export const SIGN = 8, BUILDING = 10, RECT = 8;
 const HUNG = 0.5; // m from a wall within which a sign hangs on it
+export const LANE_KEEP = 2.4; // m to each side of a drive-through lane where no tree, bench or can is put
 export const BOX = 0, QUAD = 1, LOT = 2;
 // what is done to a mapped building (8 numbers: its first corner x, z, what, colour, height, 3 spare)
 export const EDIT = 5, DROP = 0, FRONT = 1, WARD = 2;
@@ -75,6 +76,20 @@ export function decodeShops(file, t, lod) {
   }
   const p = tile.p ?? [];
   for (let i = 0; i < p.length; i += 2) keep.push(x0 + p[i] * CM, z0 + p[i + 1] * CM);
+  // drive-through lanes: the two stops, the lane's middle, and ground to leave free along it
+  const drives = (tile.d ?? []).map(([label, ...c]) => {
+    const at = Float32Array.from(c, (v, i) => (i & 1 ? z0 : x0) + v * CM);
+    // copies, not views: each is handed from the worker with its own buffer
+    return { brand: tile.l[label][0], board: at.slice(0, 2), window: at.slice(2, 4), path: at.slice(4) };
+  }).filter((d) => !cleared(d.board[0], d.board[1]) && !cleared(d.window[0], d.window[1]));
+  for (const { path } of drives) {
+    for (let i = 0; i + 3 < path.length; i += 2) {
+      const dx = path[i + 2] - path[i], dz = path[i + 3] - path[i + 1], l = Math.hypot(dx, dz);
+      for (let k = 0, n = Math.ceil(l / 1.2); k < n; k++) {
+        for (const w of [-LANE_KEEP, 0, LANE_KEEP]) keep.push(path[i] + dx * k / n - dz / l * w, path[i + 1] + dz * k / n + dx / l * w);
+      }
+    }
+  }
   // blue H road signs: where the post stands and the way its drivers travel
   const hsigns = [], h = tile.h ?? [];
   for (let i = 0; i < h.length; i += 3) hsigns.push({ x: x0 + h[i] * CM, z: z0 + h[i + 1] * CM, tx: Math.cos(h[i + 2] * A), tz: Math.sin(h[i + 2] * A) });
@@ -86,7 +101,7 @@ export function decodeShops(file, t, lod) {
     x: x0 + x * CM, z: z0 + z * CM, tx: Math.cos(a * A), tz: Math.sin(a * A), y: y * CM,
     ...(Array.isArray(c) ? { legs: b.map((v) => v * CM), panels: c.map(([off, r]) => [off * CM, rows(r)]) } : { rows: rows(b), shift: (c ?? 0) * CM }),
   }));
-  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns, exits, ways };
+  return { items, labels: tile.l ?? [], keep, added, edits, site, hsigns, exits, ways, drives };
 }
 
 // is (x, z) within d of a side of the ring (flat x, z)?

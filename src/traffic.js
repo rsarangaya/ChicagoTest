@@ -1442,6 +1442,7 @@ class Parked {
         for (let q = 0; q < a.length && n < PARKED; q += 6) {
           const x = a[q], z = a[q + 1];
           if ((x - px) ** 2 + (z - pz) ** 2 > PARK_R * PARK_R || this.taken.has(nodeKey(x, z))) continue;
+          if (T.game.city.shops?.mouth(x, z)) continue; // not across a drive-through
           let clash = false;
           for (let v = 0; v < others.length; v++) if ((others[v].pos.x - x) ** 2 + (others[v].pos.z - z) ** 2 < 20) { clash = true; break; }
           // nor into one already parked from the next street over

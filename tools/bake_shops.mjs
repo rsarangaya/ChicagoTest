@@ -58,6 +58,8 @@ function encode(made, x0, z0, colour) {
       out.q.push(LOT, angle(q.along.ux, q.along.uz), ...q.lot.map((v, i) => (i & 1 ? Z(v) : X(v))));
     } else out.q.push(BOX, X(q.x), Z(q.z), cm(q.y0), cm(q.y1), cm(q.hx), cm(q.hz), angle(q.ux, q.uz), colour(q.c), q.st, (q.solid ? 1 : 0) | (q.bottom ? 2 : 0));
   }
+  // drive-throughs: label, where to stop for the board and for the window, then the middle of the lane
+  out.d = made.drives.map((d) => [d.label, ...[d.board, d.window, ...d.path].flatMap(([x, z]) => [X(x), Z(z)])]);
   for (const k of Object.keys(out)) if (!out[k].length) delete out[k];
   return out;
 }

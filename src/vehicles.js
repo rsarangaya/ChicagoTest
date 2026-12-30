@@ -7,6 +7,7 @@ import {
 import { WATER_Y, groundReady, limitToWorld, playable } from './player.js';
 import { kindOf } from './traffic.js';
 import { CarFx } from './fx.js';
+import { DriveThru } from './drivethru.js';
 
 const H = 1 / 120;
 // Where boats are moored ([longitude, latitude] or world metres) and where helicopters wait (world metres).
@@ -195,6 +196,7 @@ export class Vehicles {
     this.geo = null;
     this.blinkT = 0; this.blinkOn = false; this.turned = 0; this.centred = 0; this.lastYaw = 0;
     this.blinkers = null; // [left, right] lamp meshes, on the driven car
+    this.driveThru = new DriveThru(game);
     this._buildWake();
   }
 
@@ -747,6 +749,7 @@ export class Vehicles {
     const y = col.floor(x, z, 1);
     if (!(y > -0.5) || y > 0.05) return false;
     if (this.game.train?.crossings?.at(x, z, 4)) return false; // not beside the tracks
+    if (this.game.city.shops?.mouth(x, z)) return false; // nor across a drive-through
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     // the same mix as the cars in traffic, and the same car at a place every time
     const kind = kindOf(((Math.imul(Math.round(x), 73856093) ^ Math.imul(Math.round(z), 19349663)) >>> 8 & 1023) / 1024, x, z);
@@ -819,6 +822,7 @@ export class Vehicles {
 
     const v = this.current;
     if (v && !player?.traveling) this._blink(v, dt);
+    this.driveThru.update(player?.traveling ? null : v);
     this.fx ??= new CarFx(g.scene);
     const skid = this.fx.update(dt, v && !player?.traveling ? v : null);
     if (v) { v.skid = skid; v.jolt *= Math.exp(-7 * dt); v.hitCool -= dt; }

@@ -8,6 +8,7 @@ const CONTROLS = [
   ['Actions', 'F enter, leave, board, talk; 1-3 reply'],
   ['On a train', 'E sit, V train view'],
   ['Driving', 'W gas, S brake and reverse, A / D steer, C cruise control, Space handbrake, H horn, Z / X left and right turn signal, G hazard lights, R reset vehicle'],
+  ['Drive-through', 'Stop at the menu board and order with 1-3 (gamepad d-pad up), then stop at the window'],
   ['Helicopter', 'Space up, C down, Q / E strafe'],
   ['Map and missions', 'M city map, Enter retry, Backspace quit mission'],
   ['Game', 'Esc pause (hold Esc to leave fullscreen), F3 statistics'],

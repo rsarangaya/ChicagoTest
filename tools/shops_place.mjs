@@ -7,6 +7,8 @@ import { deckModel } from '../src/decks.js';
 import BRANDS from '../src/brands.json' with { type: 'json' };
 import { STATIONS, LINES } from '../src/cta.js';
 import { TWO_LINES } from '../src/shopsite.js';
+// boards of lanes that tools/audit_drivethru.mjs could not drive: something there that the rules below do not see
+import BLOCKED from './drivethru_blocked.json' with { type: 'json' };
 
 const BRAND = new Map(BRANDS.map(([key, name, sub, bg, fg, , kind]) => [key, { name, sub, bg, fg, kind }]));
 const HOUSE = 6, WALK_Y = 0.12, DECK = WALK_Y + 0.02;
@@ -17,6 +19,12 @@ const KERB = 3.2; // m of pavement between the kerb and a forecourt or lot
 const SHOPS_PER_TILE = 260, CELL = 16; // as in surroundings
 const ASPHALT = [74, 72, 70], WHITE = [226, 226, 222];
 const rgb = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+// Chains that commonly have a drive-through. Which real restaurants have one is not in the data: a lane is put where
+// one fits, and only for these.
+export const DRIVE_BRANDS = new Set(['mcdonalds', 'burgerking', 'wendys', 'tacobell', 'kfc', 'popeyes', 'arbys', 'whitecastle', 'culvers', 'chickfila', 'portillos', 'dunkin', 'starbucks']);
+// (a corner lot's lane goes straight on at the back instead, out to the side street)
+// the lane: its middle this far from the building's box, half its paved width, the radius of its two bends (m)
+const LANE_OFF = 3.4, LANE_HALF = 1.8, BEND = 5.5;
 
 // what the CTA puts on the ground, which is not in the map's buildings: station houses, stairs, entrances, what
 // stands under the platforms, and track that is not in a tunnel or high on its structure. Flat ax, az, bx, bz, reach.
@@ -137,6 +145,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
   const around = decks ? { ...mapped, road: (x, z) => mapped.road(x, z) || decks.blocks(x, z, Infinity, 0.5) } : mapped;
   let park = null, ground = null, green = null; // only worked out when something has to be built
   const items = [], labels = [], ids = new Map(), points = [], site = [], added = [], rects = [];
+  const drives = [], wanting = []; // drive-throughs made; restaurants on mapped buildings still to be given one
   const label = (key, text) => {
     const k = `${key}|${text}`;
     let i = ids.get(k);
@@ -621,9 +630,10 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     b ??= buildingAt(p.x, p.z, 18, false);
     if (!b && build(p)) continue;
     b ??= buildingAt(p.x, p.z, 30, true);
-    if (!b) { count('brand: nowhere to build'); continue; }
+    if (!b) { count('brand: nowhere to build'); if (DRIVE_BRANDS.has(p.key)) count('drive: none, restaurant not placed'); continue; }
     const at = onWall(b, p, p.key, '');
     if (at) placed(p, at.x, at.z);
+    if (DRIVE_BRANDS.has(p.key)) { if (at) wanting.push({ p, b }); else count('drive: none, no free wall for its name'); }
     count(at ? (gas ? (mapped ? 'gas: sign only, mapped canopy dropped' : 'gas: sign only') : 'brand: on its building') : 'brand: no free wall');
     // alone in its own lot, set back from the street: a tall sign by the road
     if (at && at.street > 14 && (gas || info.kind === 'food') && alone(b)) {
@@ -638,6 +648,7 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
 
   // a business with no building: one of our own, with its lot
   function build(p) {
+    if (DRIVE_BRANDS.has(p.key) && buildDrive(p)) return true;
     const r = fit(p.x, p.z, [[18, 20], [11, 12]], 30); // within reach of where it is mapped
     if (!r) return false;
     claim(r);
@@ -649,12 +660,198 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     const [fx, fz] = P(r, 0, r.D - depth - 0.6);
     onWall(b, { x: fx, z: fz }, p.key, p.name ?? '');
     placed(p, fx, fz);
+    if (DRIVE_BRANDS.has(p.key)) count('drive: none, own building but no room for the lane');
     if (p.key) {
       const [px, pz] = P(r, r.W / 2 - 1, 1.2);
       if (pole(px, pz, Math.atan2(r.ux, r.uz), p.key, 6.2)) count('brand: tall sign');
     }
     count(p.key ? 'brand: built' : 'shop: built');
     return true;
+  }
+
+  // a restaurant of ours with room round it for the lane: lot in front, building behind, the lane round both
+  function buildDrive(p) {
+    for (const [wide, depth, yard] of [[11, 8, 7], [9, 7, 4], [7, 6, 2]]) {
+      const margin = LANE_OFF + LANE_HALF + 0.2;
+      const r = fit(p.x, p.z, [[wide + 2 * margin, yard + depth + margin]], 30);
+      if (!r) continue;
+      const tone = [[201, 190, 170], [176, 128, 104], [190, 186, 178], [214, 204, 180]][Math.abs(Math.round(p.x + p.z)) % 4];
+      const half = wide / 2;
+      const ring = [P(r, -half, yard), P(r, half, yard), P(r, half, yard + depth), P(r, -half, yard + depth)].flat();
+      const lane = planLane(r, -r.front, ring, null);
+      if (!lane.path) continue;
+      claim(r);
+      const b = building(r, -half, yard, half, yard + depth, tone);
+      // the lot between the two arms of the lane, and its way in from the street
+      const inner = half + LANE_OFF - LANE_HALF;
+      if (yard >= 4) {
+        site.push({ lot: [P(r, -inner, 0), P(r, inner, 0), P(r, inner, yard - 1.2), P(r, -inner, yard - 1.2)].flat(), along: r });
+        driveway(r, 0, Math.min(3, inner - 1));
+      }
+      const [fx, fz] = P(r, 0, yard);
+      onWall(b, { x: fx, z: fz }, p.key, '');
+      placed(p, fx, fz);
+      lay(p, lane);
+      const [px, pz] = P(r, 0, 0.7);
+      if (yard >= 4 && pole(px, pz, Math.atan2(r.ux, r.uz), p.key, 6.2)) count('brand: tall sign');
+      count('brand: built');
+      count('drive: yes, on a lot of its own');
+      return true;
+    }
+    return false;
+  }
+
+  // ---- drive-throughs. The lane comes off the street, runs up one side of the building, across its back and down
+  // the other side to the same street, with the building on the driver's left.
+  // f: a frame along the street (x, z, ux, uz along, vx, vz away from it), kerb: its distance b to the kerb.
+  // ring: the building's outline, own: that building if it stands already (else it is only planned).
+  function planLane(f, kerb, ring, own_) {
+    park ??= parkland(t, city);
+    green ??= insideOf((t.zones ?? []).map((v) => v[1]), t.z0, t.z1);
+    ground ??= insideOf([...t.layers[1], ...t.layers[2], ...(t.lots ?? []).map((l) => l[1])], t.z0, t.z1);
+    let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) {
+      const a = (ring[i] - f.x) * f.ux + (ring[i + 1] - f.z) * f.uz, b = (ring[i] - f.x) * f.vx + (ring[i + 1] - f.z) * f.vz;
+      a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+    }
+    const no = (why) => ({ why });
+    // a building drawn as a house gets a porch and steps beyond its outline
+    if (own_ && own_.style === HOUSE && !own_.front) return no('its building is drawn as a house');
+    if (a1 - a0 < 2 * (BEND - LANE_OFF) + 0.5 || a1 - a0 > 32 || b1 - kerb > 48) return no('building too small or too big');
+    if (b0 < kerb + 1) return no('building at the pavement');
+    const far = b1 + LANE_OFF;
+    if (far - BEND - kerb < 5) return no('too near the street to queue');
+    const e = -Math.sign(f.ux * f.vz - f.uz * f.vx); // the side along u it goes in by
+    const into = (e > 0 ? a1 : a0) + e * LANE_OFF, out = (e > 0 ? a0 : a1) - e * LANE_OFF;
+    // the middle of the lane, as (a, b)
+    const mid = [[into, kerb - 0.9], [into, kerb], [into, far - BEND]];
+    for (let i = 1; i <= 8; i++) { const q = i / 8 * Math.PI / 2; mid.push([into - e * BEND * (1 - Math.cos(q)), far - BEND + BEND * Math.sin(q)]); }
+    const bent = mid.length; // up to here both shapes are one
+    for (let i = 0; i <= 8; i++) { const q = i / 8 * Math.PI / 2; mid.push([out + e * BEND * (1 - Math.sin(q)), far - BEND + BEND * Math.cos(q)]); }
+    mid.push([out, kerb], [out, kerb - 0.9]);
+    let corner = false;
+    const at = (a, b) => [f.x + f.ux * a + f.vx * b, f.z + f.uz * a + f.vz * b];
+    const blocked = (a, b, mouth = false) => {
+      const [x, z] = at(a, b);
+      for (let i = 0; i < points.length; i += 2) if (Math.hypot(x - points[i], z - points[i + 1]) < 0.9) return 'a sign post';
+      for (let i = 0; i < roads.posts.length; i += 4) if (Math.hypot(x - roads.posts[i], z - roads.posts[i + 1]) < 0.9) return 'a signal or stop sign';
+      if (inRing(ring, x, z) || around.at(x, z).some((o) => o.lo < 3 && o.hi > 0.3 && distance(o.ring, x, z) < (o.style === HOUSE && o !== own_ ? 2.5 : 0.5))) return 'a building';
+      if (onCta(x, z)) return 'the CTA';
+      if (b < kerb + 0.5 || mouth) return ''; // the kerb itself
+      if (!own(x, z)) return 'the edge of its tile';
+      if (around.road(x, z)) return 'a road';
+      if (park(x, z) || green(x, z)) return 'a park';
+      if (b > kerb + 3 && !ground(x, z)) return 'no ground';
+      if (around.deck(x, z, 1)) return 'a deck overhead';
+      if (rects.some((r) => inRect(r, x, z, 0.3))) return "another business's lot";
+      return '';
+    };
+    // whether the whole paving from mid[from] on is free; end: within 2.5 m of it lies the kerb of another street
+    const sweep = (from, end) => {
+      for (let i = from; i + 1 < mid.length; i++) {
+        const [pa, pb] = mid[i], [qa, qb] = mid[i + 1], l = Math.hypot(qa - pa, qb - pb);
+        if (l < 0.01) continue;
+        const na = -(qb - pb) / l, nb = (qa - pa) / l;
+        for (let k = 0, n = Math.ceil(l / 0.6); k <= n; k++) {
+          for (const w of [-LANE_HALF, -0.9, 0, 0.9, LANE_HALF]) {
+            const a = pa + (qa - pa) * k / n + na * w, b = pb + (qb - pb) * k / n + nb * w;
+            const why = blocked(a, b, end !== null && Math.abs(a - end) < 2.5);
+            if (why) return why;
+          }
+        }
+      }
+      return '';
+    };
+    let why = sweep(0, null);
+    if (why) {
+      // on a corner: straight on at the back, out to the side street
+      mid.length = bent;
+      const from = into - e * BEND;
+      for (let a = from; Math.abs(a - from) < 40; a -= e * 0.5) {
+        if (!around.road(...at(a, far))) continue;
+        if (Math.abs(a - out) > 30 || (a - out) * e > 0.5) break; // too far, or nearer than the building's other side
+        mid.push([a, far], [a - e * 0.9, far]);
+        const late = sweep(0, a);
+        if (!late) { why = ''; corner = true; }
+        break;
+      }
+      if (why) return no(why);
+    }
+    // the order board on the way in, on the driver's side, a car's length or so short of the bend
+    const boardB = Math.max(kerb + 4, far - BEND - 3), [bx, bz] = at(into - e * 2.35, boardB);
+    if (inRing(ring, bx, bz)) return no('no place for the board');
+    if (BLOCKED.some(([x, z]) => Math.hypot(x - at(into, boardB)[0], z - at(into, boardB)[1]) < 3)) return no('found blocked when driven');
+    // the window: the wall behind the middle of the back run, else behind the way out
+    const tries = [];
+    for (const k of [0.5, 0.35, 0.65]) { const a = into + (out - into) * k; if (Math.abs(a - into) >= BEND - 1.5 && Math.abs(a - out) >= BEND - 1.5) tries.push({ a, b: far, da: 0, db: -1 }); }
+    for (const b of [b0 + (b1 - b0) * 0.6, (b0 + b1) / 2, far - BEND - 1]) if (b <= far - BEND + 0.5 && b > kerb + 3) tries.push({ a: out, b, da: e, db: 0 });
+    let window = null;
+    for (const s of tries) {
+      const [x, z] = at(s.a, s.b), dx = f.ux * s.da + f.vx * s.db, dz = f.uz * s.da + f.vz * s.db;
+      let best = null;
+      for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+        const ax = ring[j], az = ring[j + 1], ex = ring[i] - ax, ez = ring[i + 1] - az, den = dx * ez - dz * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const d = ((ax - x) * ez - (az - z) * ex) / den, along = ((ax - x) * dz - (az - z) * dx) / den, l = Math.hypot(ex, ez);
+        if (d < 0 || along < 0 || along > 1 || l < 1.8 || (best && d >= best.d)) continue;
+        const k = Math.max(0.8, Math.min(l - 0.8, along * l)) / l;
+        let nx = ez / l, nz = -ex / l;
+        if (nx * dx + nz * dz > 0) { nx = -nx; nz = -nz; }
+        best = { d, x: ax + ex * k, z: az + ez * k, ux: ex / l, uz: ez / l, nx, nz, stop: [x, z] };
+      }
+      // near enough to hand a bag across, and a wall that faces the lane
+      if (best && best.d < LANE_OFF + 1.3 && -(best.nx * dx + best.nz * dz) > 0.8) { window = best; break; }
+    }
+    if (!window) return no('no wall for the window');
+    return { path: mid.map(([a, b]) => at(a, b)), kerb, mid, f, at, e, into, boardB, window, corner };
+  }
+
+  // the lane's paving and arrows, the board, the window and the sign at the way in
+  function lay(p, { path, kerb, mid, f, at, e, into, boardB, window: w, corner }) {
+    const info = BRAND.get(p.key);
+    const bg = rgb(info.bg), tone = bg[0] + bg[1] + bg[2] > 600 ? rgb(info.fg) : bg;
+    const side = (i, k) => {
+      const [x, z] = path[i], [ax, az] = path[Math.max(0, i - 1)], [bx, bz] = path[Math.min(path.length - 1, i + 1)];
+      const l = Math.hypot(bx - ax, bz - az) || 1;
+      return [x - (bz - az) / l * k, z + (bx - ax) / l * k, mid[i][1] < kerb - 0.5 || (corner && i === path.length - 1) ? 0.012 : DECK + 0.004];
+    };
+    for (let i = 0; i + 1 < path.length; i++) {
+      if (Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]) < 0.05) continue;
+      site.push({ quad: [side(i, -LANE_HALF), side(i, LANE_HALF), side(i + 1, LANE_HALF), side(i + 1, -LANE_HALF)], c: ASPHALT, st: S.asphalt, along: f });
+    }
+    // white arrows along the way in and the way out
+    const arrow = (x, z, hx, hz) => {
+      const P2 = (ahead, across_) => [x + hx * ahead - hz * across_, z + hz * ahead + hx * across_, DECK + 0.012];
+      for (const q of [[P2(-0.9, -0.12), P2(-0.9, 0.12), P2(0.15, 0.12), P2(0.15, -0.12)], [P2(0.15, -0.45), P2(0.15, 0.45), P2(0.9, 0.04), P2(0.9, -0.04)]]) site.push({ quad: q, c: WHITE, st: S.plain, along: f });
+    };
+    arrow(...at(into, kerb + 1.8), f.vx, f.vz);
+    if (corner) arrow(...at(mid[mid.length - 2][0] + e * 2, mid[mid.length - 2][1]), -e * f.ux, -e * f.uz);
+    else arrow(...at(mid[mid.length - 2][0], kerb + 2), -f.vx, -f.vz);
+
+    // the menu board, facing the cars coming up
+    const face = Math.atan2(-f.vx, -f.vz), [bx, bz] = at(into - e * 2.35, boardB);
+    for (const a of [-0.45, 0.45]) site.push({ x: bx + f.ux * a, z: bz + f.uz * a, y0: DECK, y1: 1.05, hx: 0.06, hz: 0.06, ux: f.ux, uz: f.uz, c: [70, 72, 76], st: S.metal, solid: true });
+    site.push({ x: bx + f.vx * 0.06, z: bz + f.vz * 0.06, y0: 1.0, y1: 2.25, hx: 0.68, hz: 0.05, ux: f.ux, uz: f.uz, c: [40, 42, 46], st: S.plain, solid: true, bottom: true });
+    sign(bx - f.vx * 0.03, 1.62, bz - f.vz * 0.03, face, 1.28, 1.15, 0.08, label(p.key, '#menu'));
+
+    // the pickup window on the wall, with a sill, an awning and its words
+    const part = (out_, y0, y1, hx, hz, c, bottom = false) => site.push({ x: w.x + w.nx * out_, z: w.z + w.nz * out_, y0, y1, hx, hz, ux: w.ux, uz: w.uz, c, st: S.plain, solid: false, bottom });
+    part(0.05, 0.95, 2.05, 0.75, 0.04, [198, 198, 192], true);
+    part(0.09, 1.05, 1.97, 0.64, 0.02, [30, 40, 52]);
+    part(0.2, 0.93, 1.0, 0.8, 0.2, [160, 160, 156], true);
+    part(0.34, 2.14, 2.42, 0.95, 0.34, tone, true);
+    sign(w.x + w.nx * 0.71, 2.28, w.z + w.nz * 0.71, Math.atan2(w.nx, w.nz), 1.5, 0.26, 0.04, label(p.key, '#PICK UP'));
+
+    // at the way in, on the outer side
+    const [sx, sz] = at(into + e * 2.3, kerb + 1.2);
+    if (!around.road(sx, sz) && !around.filled(sx, sz, 1, null) && !onCta(sx, sz)) {
+      site.push({ x: sx, z: sz, y0: 0, y1: 0.85, hx: 0.06, hz: 0.06, ux: f.ux, uz: f.uz, c: [110, 112, 116], st: S.metal, solid: true });
+      sign(sx, 1.1, sz, face, 1.0, 0.5, 0.08, label(p.key, '#DRIVE THRU'));
+      points.push(sx, sz);
+    }
+
+    const stop = at(into, boardB);
+    drives.push({ label: label(p.key, ''), board: stop, window: w.stop, path });
   }
 
   // ---- the other shops
@@ -671,6 +868,27 @@ export function placeShops(t, city, roads, places, rox, roz, opts = {}) {
     }
   }
 
+  // ---- lanes round restaurants in mapped buildings: last, when every lot, post and new building is known
+  for (const { p, b } of wanting) {
+    const inB = (x, z) => inRing(b.ring, x + rox, z + roz);
+    const others = places.b.some(([key, x, z]) => inB(x, z) && !(key === p.key && Math.hypot(x + rox - p.x, z + roz - p.z) < 30))
+      || places.s.some(([x, z]) => inB(x, z));
+    if (others || (hung.get(b)?.length ?? 0) > 1) { count('drive: none, shares its building'); continue; }
+    const cx = b.ring.reduce((s, v, i) => (i & 1 ? s : s + v), 0) * 2 / b.ring.length, cz = b.ring.reduce((s, v, i) => (i & 1 ? s + v : s), 0) * 2 / b.ring.length;
+    let why = 'no street near', lane = null;
+    for (const { g, s } of streets(cx, cz, 60, 3)) {
+      const side = (cx - g.ax) * -g.uz + (cz - g.az) * g.ux >= 0 ? 1 : -1;
+      const f = { x: g.ax + g.ux * s, z: g.az + g.uz * s, ux: g.ux, uz: g.uz, vx: -g.uz * side, vz: g.ux * side };
+      // the kerb: where the paving of the road ends on the way to the building
+      let kerb = g.half;
+      while (kerb < g.half + 3.5 && around.road(f.x + f.vx * (kerb + 0.3), f.z + f.vz * (kerb + 0.3))) kerb += 0.3;
+      const plan = planLane(f, kerb, b.ring, b);
+      if (plan.path) { lane = plan; break; }
+      why = plan.why;
+    }
+    if (lane) { lay(p, lane); count('drive: yes, round its mapped building'); } else count(`drive: none, ${why}`);
+  }
+
   if (TALLY.on) TALLY.site = site;
-  return items.length || site.length || hsigns.length ? { items, labels, rects, points, hsigns, added, site } : null;
+  return items.length || site.length || hsigns.length ? { items, labels, rects, points, hsigns, added, site, drives } : null;
 }

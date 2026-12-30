@@ -324,7 +324,7 @@ export function tileJob(regions, tx, tz, lod, spots = [], bare = false, avoid = 
   if (lod > 0) return { tx, tz, lod, ox, oz, mesh: meshTile(t, city, { simple: true, ox, oz }).mesh };
   const roads = prepareRoads(city, t); // only for full detail: a distant tile draws no markings, signals or signs
   const own = (x, z) => x >= t.x0 && x < t.x1 && z >= t.z0 && z < t.z1;
-  const msg = { tx, tz, lod, ox, oz, bare, shops: shops && { items: shops.items, labels: shops.labels } };
+  const msg = { tx, tz, lod, ox, oz, bare, shops: shops && { items: shops.items, labels: shops.labels, drives: shops.drives } };
   const posts = [];
   for (let i = 0; i < roads.posts.length; i += 4) {
     if (!own(roads.posts[i], roads.posts[i + 1])) continue;

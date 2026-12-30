@@ -14,11 +14,12 @@ const EMERGENCY = { name: 'EMERGENCY', bg: '#b3202a', fg: '#ffffff' };
 const AW = 1024, AH = 2048;
 // atlas block per kind of sign: cells across, cell height, rows, and how far off it is drawn (m)
 const KINDS = [
-  { cols: 4, h: 40, rows: 25, range: 90 },  // 0 shop names
+  { cols: 4, h: 40, rows: 22, range: 90 },  // 0 shop names
   { cols: 4, h: 40, rows: 6, range: 220 },  // 1 brand, on a wall or canopy
   { cols: 4, h: 120, rows: 3, range: 400 }, // 2 brand, tall roadside sign
   { cols: 4, h: 160, rows: 1, range: 250 }, // 3 gas prices
   { cols: 2, h: 88, rows: 3, range: 400 },  // 4 brand or hospital, across the front of a big building
+  { cols: 6, h: 104, rows: 1, range: 60 },  // 5 a drive-through's menu board
 ];
 const NEUTRAL = ['#2c333a', '#3b2f2a', '#23403a', '#40282c', '#2a3048', '#4a4438'];
 const FONT = '"Arial Narrow", "Roboto Condensed", "Liberation Sans Narrow", Arial, Helvetica, sans-serif';
@@ -28,7 +29,7 @@ const m4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), pos = new THREE.V
 const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h >>> 0; };
 
 /** Which atlas kind a sign of label [brand, text] and this shape is. Roadside signs are the thick ones. */
-export const kindOf = (key, text, height, depth) => (text === '$' ? 3 : !key ? 0 : depth > 0.2 ? 2 : height > 0.9 ? 4 : 1);
+export const kindOf = (key, text, height, depth) => (text === '$' ? 3 : text === '#menu' ? 5 : !key ? 0 : depth > 0.2 ? 2 : height > 0.9 ? 4 : 1);
 
 function line(ctx, text, x, y, size, maxW) {
   ctx.font = `bold ${size}px ${FONT}`;
@@ -48,7 +49,17 @@ function draw(ctx, kind, key, text, x, y, w, h) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const cx = x + w / 2, room = w - 14;
-  if (kind === 3) {
+  if (kind === 5) {
+    // the brand's band, then the three things to order, on keys 1 to 3
+    ctx.fillStyle = '#f1ead8';
+    ctx.fillRect(x + 4, y + h * 0.3, w - 8, h * 0.7 - 4);
+    ctx.fillStyle = b.fg;
+    line(ctx, b.name, cx, y + h * 0.16, h * 0.2, room);
+    ctx.fillStyle = '#222222';
+    ['1  MEAL', '2  SNACK', '3  DRINK'].forEach((item, i) => line(ctx, item, cx, y + h * (0.43 + i * 0.21), h * 0.17, room));
+  } else if (text[0] === '#') {
+    line(ctx, text.slice(1), cx, y + h * 0.54, h * 0.74, room);
+  } else if (kind === 3) {
     // made-up prices, a little different from brand to brand
     const base = 339 + (hash(key) % 5) * 10;
     [['REGULAR', 0], ['PLUS', 50], ['DIESEL', 70]].forEach(([grade, more], i) => {
@@ -112,6 +123,17 @@ export class ShopSigns {
 
   remove(key) { if (this.tiles.delete(key)) this.dirty = true; }
 
+  /** Whether (x, z) is by the way in or out of a drive-through, where no car is parked. */
+  mouth(x, z) {
+    for (const { drives } of this.tiles.values()) {
+      for (let i = 0; drives && i < drives.length; i++) {
+        const p = drives[i].path;
+        if ((x - p[0]) ** 2 + (z - p[1]) ** 2 < 36 || (x - p[p.length - 2]) ** 2 + (z - p[p.length - 1]) ** 2 < 36) return true;
+      }
+    }
+    return false;
+  }
+
   _pick(at, mx, mz, high) {
     const near = [];
     for (const { items, labels } of high ? [] : this.tiles.values()) {
@@ -127,7 +149,7 @@ export class ShopSigns {
     this.shown = [];
     for (const s of near) {
       if (this.shown.length >= CAPACITY) break;
-      const id = `${s.kind}|${s.key}|${s.kind === 3 ? '' : s.key && s.key !== 'hosp' ? '' : s.text}`;
+      const id = `${s.kind}|${s.key}|${s.kind === 3 ? '' : s.key && s.key !== 'hosp' && s.text[0] !== '#' ? '' : s.text}`;
       let slot = this.byKey.get(id);
       if (!slot) {
         for (const c of this.slots[s.kind]) if (!slot || c.used < slot.used) slot = c;
