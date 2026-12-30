@@ -5,6 +5,7 @@ import { texture, uv } from 'three/tsl';
 import { SITES } from './sites.js';
 
 const LOAD = 2000, DROP = 2600, NEAR = 420, SOLID = 700, HYSTERESIS = 60; // m from the site's middle
+const AT_HAND = 300;
 
 function geometry(a) {
   const g = new THREE.BufferGeometry();
@@ -159,7 +160,8 @@ export class Sites {
         for (const mesh of e.herds) mesh.visible = near;
       }
     }
-    // one landmark at a time, the nearest first: several workers at once slow the map's own loading
-    if (next && !building && typeof Worker !== 'undefined') this._start(next);
+    // One landmark at a time, the nearest first: several workers at once slow the map's own loading. Until the game
+    // is playable (main.js then sets game.stats) only one the player may be standing in is started at all.
+    if (next && !building && (this.game.stats || nearest < AT_HAND) && typeof Worker !== 'undefined') this._start(next);
   }
 }
