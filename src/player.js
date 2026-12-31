@@ -337,6 +337,7 @@ export class Player {
 
   hitBy(vx, vz) {
     if (this.mode !== 'foot' || this.state === 'knocked' || this.sitting || this.riding) return; // nor inside a train
+    this.game.combat?.hurt(Math.hypot(vx, vz) * 3);
     this.state = 'knocked'; this.knockT = 0; this.grounded = false;
     this.v.set(vx * 0.7, Math.min(7, 3 + Math.hypot(vx, vz) * 0.25), vz * 0.7);
   }
@@ -521,7 +522,7 @@ export class Player {
       return;
     }
     this._ease(dt);
-    this._punch(dt);
+    this.punchT = Math.max(0, (this.punchT ?? 0) - dt);
     if ((this.seatLook -= dt) <= 0) {
       this.seatLook = 0.1;
       this.seatFound = this.grounded && this.state === 'ground' ? this._findSeat() : null;
@@ -565,21 +566,6 @@ export class Player {
     return b > a ? b : a;
   }
 
-  // left click or Q: a jab at whoever is in front, the way the camera looks
-  _punch(dt) {
-    this.punchT = Math.max(0, (this.punchT ?? 0) - dt);
-    const input = this.game.input;
-    if (!input || this.punchT > 0 || this.state !== 'ground' || !(input.hit('Mouse0') || input.hit('KeyQ'))) return;
-    const d = this.punchDir ??= new THREE.Vector3();
-    this.game.camera?.getWorldDirection(d);
-    const l = Math.hypot(d.x, d.z) || 1;
-    this.yaw = Math.atan2(-d.x, -d.z);
-    this.punchT = 0.4;
-    const hit = this.game.people?.punch(this.pos.x, this.pos.y, this.pos.z, d.x / l, d.z / l);
-    if (hit) this.yaw = Math.atan2(-(hit.x - this.pos.x), -(hit.z - this.pos.z));
-    this.game.audio?.burst?.(hit ? 180 : 700, 1, 0.09, hit ? 0.4 : 0.08, 'lowpass');
-  }
-
   _crouchHeld() { const i = this.game.input; return !!i && (i.down('KeyC') || i.down('ControlLeft')); }
 
   _step(h) {
@@ -609,7 +595,7 @@ export class Player {
     // sprint builds up while you keep moving
     if (wish > 0.5 && (speed > 5 || !this.grounded)) this.moveTime += h;
     else if (wish < 0.1 || speed < 4) this.moveTime = 0;
-    const run = RUN + (SPRINT - RUN) * clamp((this.moveTime - 0.6) / 0.5, 0, 1);
+    const run = this.aiming ? RUN * 0.55 : RUN + (SPRINT - RUN) * clamp((this.moveTime - 0.6) / 0.5, 0, 1); // slower while aiming
 
     if (this.dashReq) {
       this.dashReq = false;
@@ -1141,7 +1127,8 @@ export class Player {
         let want = null;
         if (this.state === 'dash') want = Math.atan2(-this.dashX, -this.dashZ);
         else if (s > 0.8 && (this.wishX || this.wishZ || this.state === 'slide')) want = Math.atan2(-v.x, -v.z);
-        if (want !== null) this.yaw = wrap(this.yaw + wrap(want - this.yaw) * damp(18, dt));
+        if (this.gunUp) this.yaw = this.aimYaw;
+        else if (want !== null) this.yaw = wrap(this.yaw + wrap(want - this.yaw) * damp(18, dt));
       }
       const turn = wrap(this.yaw - this.prevYaw) / dt;
       const acc = (s - this.prevSpeed) / dt;
@@ -1152,6 +1139,11 @@ export class Player {
     this.prevYaw = this.yaw; this.prevSpeed = s;
 
     const id = this._pose(dt);
+    if (this.gunUp && this.mode === 'foot') { // both arms to the gun, up or down with the aim
+      const up = 1.57 + this.aimPitch + (this.armKick ?? 0);
+      this._set(P.upperArmR, up - 0.12, 0, -0.05); this._set(P.foreArmR, 0.12);
+      this._set(P.upperArmL, up - 0.45, 0, 0.55); this._set(P.foreArmL, 0.55);
+    }
     if (id !== this.poseId) {
       this.from.set(this.cur);
       this.fade = this.poseId ? 0 : 1;

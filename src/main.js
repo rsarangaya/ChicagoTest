@@ -30,7 +30,7 @@ const start = view ? { x: view[0] || 0, z: view[2] || 0 } : SPAWN;
 
 // optional modules of the other owners; view mode works without them
 const modules = import.meta.glob(['./input.js', './camera.js', './player.js', './vehicles.js', './traffic.js', './people.js',
-  './train.js', './money.js', './hud.js', './audio.js', './landmarks.js', './body.js', './subway.js']);
+  './train.js', './money.js', './combat.js', './hud.js', './audio.js', './landmarks.js', './body.js', './subway.js']);
 const load = (name) => {
   const f = modules[`./${name}.js`];
   if (!f) { console.warn(`module ${name}.js is missing`); return Promise.resolve({}); }
@@ -38,7 +38,7 @@ const load = (name) => {
 };
 
 const SYSTEMS = [['input', 'input', 'Input'], ['subway', 'subway', 'Subway'], ['player', 'player', 'Player'], ['vehicles', 'vehicles', 'Vehicles'],
-  ['traffic', 'traffic', 'Traffic'], ['people', 'people', 'People'], ['train', 'train', 'Train'],
+  ['traffic', 'traffic', 'Traffic'], ['people', 'people', 'People'], ['train', 'train', 'Train'], ['combat', 'combat', 'Combat'],
   ['fares', 'money', 'Fares'], ['cam', 'camera', 'CameraRig'], ['hud', 'hud', 'Hud'], ['audio', 'audio', 'Audio']];
 
 // a turn for the worker's messages and the streamer's timer
