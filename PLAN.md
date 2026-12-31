@@ -24,7 +24,7 @@ Opus plans and reviews; Sonnet writes the code. Progress lives in `STATUS.md`.
 5. **Wrigleyville** (4e): done and live, from the map and written sources; not compared with photos. Other neighbourhoods when the owner names them.
 6. **Roads that go nowhere** (owner's note, 2026-12-26): Oak Street done; the other links, stubs, dead ends and tunnel ramps are built and wait for review.
 7. **Underground:** Lower Wacker and other stacked streets, Red/Blue subway stations, opening bridges (called "phase 3" below).
-8. **Action:** police and chases, more missions across the city, combat if wanted (called "phase 2" below).
+8. **Action:** GTA-style elements, see "Action (phase 2)" below (called "phase 2" below). No wanted level, no quests.
 9. **Godot version,** only after everything above is finished in the browser.
 
 **Releases (owner, 2026-12-26: "Put them live"):** each piece goes live as soon as it passes all six tests and a look at it in the browser; the owner is told the build number (F3).
@@ -51,6 +51,21 @@ Overture places (free, open licence) has 334,000 places here with brand names, a
 
 **Release (owner's decision, 2026-12-24):** items 1-4 go live together in one release once all have passed; nothing earlier on its own. Item 5 is the release after that.
 **Done 2026-12-25:** items 1-4, and hospitals (owner's request of the same day). Item 5 is next, together with the station details already built.
+
+## Action (phase 2): owner's notes, 2026-12-31
+"GTA elements": weapons, gangs, police, military and the rest of that kind, **but no wanted level (no stars) and no quests**. A phone for the player, and
+paying for the train, bus, taxis and such.
+1. **Phone and money** (first: the rest builds on it): a phone in the player's hand or on screen with the map, the balance, train and bus times and a taxi to call.
+   Fares on the L and the bus, taxi by the distance, drive-through orders cost money. Money is kept in the save.
+2. **Weapons and combat:** health, a few weapons (melee, pistol, long gun), aiming in third person, getting hurt and respawning.
+3. **Gangs:** invented names, colours and turf; no real groups.
+4. **Police:** patrols and cars that react to what happens near them and give up when the player gets away. No stars and no citywide hunt.
+5. **Military:** soldiers, vehicles and a guarded site or two; same local reaction as the police.
+All within the budgets below: instanced people, combat logic only near the player, sounds made in code.
+
+Open questions for the owner (ask before building step 1):
+- How does the player earn money without quests? (Suggestion: optional taxi or delivery work from the phone, found money, robberies.)
+- Do the missions already in the game (`src/missions.js`) stay, or go?
 
 ## World
 - Metres. x = east, y = up, z = south. Origin lon -87.626, lat 41.889: x=(lon+87.626)*82873, z=(41.889-lat)*111080.
