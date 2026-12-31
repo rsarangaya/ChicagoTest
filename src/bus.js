@@ -164,7 +164,7 @@ export class Buses {
     let best = -1, bd = Infinity, k = 0;
     for (const n of this.traffic.nodeAt.values()) {
       if ((++k & 511) === 0) yield;
-      if (!g.out[n].length || (g.ny && g.ny[n] > 0.5)) continue; // a route is not pinned to a deck
+      if (!g.out[n].length || (g.ny && Math.abs(g.ny[n]) > 0.5)) continue; // a route is not pinned to a deck
       const d = (g.nx[n] - x) ** 2 + (g.nz[n] - z) ** 2;
       // only nodes on a real street, so routes can pass through
       if (d < bd && g.out[n].some(o => this.traffic.good[o] && g.edges[o >> 1].cls >= 2 && g.edges[o >> 1].cls <= 5)) { bd = d; best = n; }

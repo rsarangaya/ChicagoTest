@@ -2,7 +2,7 @@
 // signals, junction reservations and path look-ahead. No allocation per frame.
 // The graph streams in and out by region (city.on), so everything indexed by node or edge id is kept in step here.
 import { stopSigns } from './stops.js';
-import { heightAt } from './regions.js';
+import { heightAt, under } from './regions.js';
 import { InstancedMesh, DynamicDrawUsage, InstancedBufferAttribute, Vector3, Color } from 'three/webgpu';
 import * as body from './body.js';
 import { Buses, instanced } from './bus.js';
@@ -35,6 +35,8 @@ export function putSloped(a, i, x, y, z, hx, hz, slope) {
 }
 
 // The road surface s metres along an edge. Every height LIFE uses comes through here (tests stand in for it).
+// the lower streets are quieter, and from above their cars are not seen: few of the city's cars may be down there then
+const LOWER_SHARE = 0.3, LOWER_CAP = 14, DOWN = -2;
 export const level = { at: heightAt };
 /** Vehicles and people further apart in height than this are on different levels and ignore each other. */
 export const APART = 3;
@@ -143,6 +145,7 @@ export class Traffic {
     this.cells = new Map();          // 128 m cell -> { list: edge ids, supply }
     this.edgeCell = new Map();       // edge id -> [cell key, supply]
     this.filling = 0;                // tries left to fill the streets at once (start, teleport)
+    this.below = 0; this.above = true; // cars on the lower streets; the player is not down there
     this.nodeAt = new Map();         // position -> node id, so stored routes can be found again
     this.incident = Array.from({ length: cap }, () => []); // node -> edges (graph.out lists only the ways out)
     this.marks = new Map();          // 64 m cell -> painted crossings (from the loaded full-detail tiles)
@@ -236,7 +239,7 @@ export class Traffic {
         const p = e.pts, m = (p.length >> 2) << 1, key = cellKey(p[m], p[m + 1]);
         let cell = this.cells.get(key);
         if (!cell) this.cells.set(key, cell = { list: [], supply: 0 });
-        const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) + this.lanes(i * 2 + 1)) * BUSY[e.cls] / 100;
+        const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) + this.lanes(i * 2 + 1)) * BUSY[e.cls] / 100 * (under(e) ? LOWER_SHARE : 1);
         cell.list.push(i); cell.supply += supply;
         this.edgeCell.set(i, [key, supply]);
       }
@@ -653,6 +656,7 @@ export class Traffic {
     if (!cell) return false;
     const ei = cell.list[(this.rand() * cell.list.length) | 0], e = this.graph.edges[ei];
     if (!this.known(ei) || this.rand() * 150 > BUSY[e.cls] * Math.min(e.len, 150)) return false; // busy streets and long blocks first
+    if (this.below >= LOWER_CAP && this.above && under(e)) return false;
     let d = ei * 2 + (this.rand() < 0.5 ? 1 : 0);
     if (!this.good[d]) d ^= 1;
     if (!this.good[d] || !this._standing(d)) return false;
@@ -670,6 +674,7 @@ export class Traffic {
     c.pace = 0.88 + this.rand() * 0.27;
     this.place(c, d, lane, s);
     c.v = LIMIT[this.graph.edges[d >> 1].cls] * 0.6;
+    if (q.y < DOWN) this.below++;
     const u = this.rand(), kind = kindOf(u, c.x, c.z);
     shape(c, kind);
     if (kind === SPORTS) c.pace *= 1.06;
@@ -1315,8 +1320,10 @@ export class Traffic {
       this.filling = 6000;
       this.jobs.add(this._fillJob());
     }
+    this.above = P.pos.y > DOWN;
     if (!this.filling) this._spawn(8, false);
 
+    let below = 0;
     for (let i = 0; i < this.total; i++) {
       const c = this.cars[i];
       if (!c.active) continue;
@@ -1328,6 +1335,8 @@ export class Traffic {
           || (c.waited > 30 && !c.atLight && behind && dist2 > 2500)
           || (c.waited > 45 && this._offScreen(c))           // stuck for good: only ever where no one is looking
           || (dist2 > 150 * 150 && ((this.frame + i) & 31) === 0 && !ready(game, c.x, c.z))) { this.free(c, i); continue; }
+        // more went down than are wanted: the ones no one is looking at go
+        if (c.y < DOWN && ++below > LOWER_CAP && this.above && this._offScreen(c)) { this.free(c, i); continue; }
       }
       if (c.knocked) this._knocked(c, dt);
       else this._drive(c, i, dt, pl, dist2 < 8100);
@@ -1335,6 +1344,7 @@ export class Traffic {
       if (dist2 < 900 && P.mode !== 'boat') this._contact(c, P, dt);
       if (i < CARS) putSloped(this.mesh.instanceMatrix.array, i, c.x, c.y, c.z, c.hx * FORWARD, c.hz * FORWARD, c.slope * FORWARD);
     }
+    this.below = below;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.buses.update(dt);
     this.parked.update(px, pz);

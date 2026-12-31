@@ -139,7 +139,7 @@ export class Missions {
       for (let n = 0; n < graph.out.length; n++) {
         if (!graph.out[n]?.length) continue;
         // a street on the ground wins over a deck that is about as near
-        const d = (graph.nx[n] - p.x) ** 2 + (graph.nz[n] - p.z) ** 2 + (graph.ny?.[n] > 1 ? 100 : 0);
+        const d = (graph.nx[n] - p.x) ** 2 + (graph.nz[n] - p.z) ** 2 + (Math.abs(graph.ny?.[n] ?? 0) > 1 ? 100 : 0);
         if (d < bd && graph.out[n].some(o => graph.edges[o >> 1].cls >= 2 && graph.edges[o >> 1].cls <= 6)) { bd = d; best = n; }
       }
       if (best >= 0) { p.x = graph.nx[best]; p.z = graph.nz[best]; p.y = graph.ny?.[best] ?? 0; p.snapped = true; }

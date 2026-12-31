@@ -41,6 +41,10 @@ export function heightAt(edge, s) {
   const s0 = v[lo * 2], y0 = v[lo * 2 + 1];
   return y0 + (v[hi * 2 + 1] - y0) * (s - s0) / (v[hi * 2] - s0 || 1);
 }
+/** A road of the lower level (tools/lower.py): under the ground from end to end. The street's own paint, furniture and
+ * junctions pass it by. */
+export const under = (e) => !!e.lv && e.lv.every((v, i) => !(i & 1) || v < -2.5)
+  && e.pts[0] > -1800 && e.pts[0] < 1200 && e.pts[1] > -600 && e.pts[1] < 2000; // tools/lower.py's AREA
 function centre(ring) {
   let x = 0, z = 0;
   for (let i = 0; i < ring.length; i += 2) { x += ring[i]; z += ring[i + 1]; }
@@ -159,7 +163,7 @@ export function context(regions, tx, tz) {
       for (let i = 0; i < p.length; i += 2) {
         if (p[i] < ax) ax = p[i]; if (p[i] > bx) bx = p[i]; if (p[i + 1] < az) az = p[i + 1]; if (p[i + 1] > bz) bz = p[i + 1];
       }
-      if (bx < x0 || ax > x1 || bz < z0 || az > z1) continue;
+      if (bx < x0 || ax > x1 || bz < z0 || az > z1 || under(e)) continue;
       const k = edges.length, a = node(e.a), b = node(e.b);
       edges.push({ ...e, a, b });
       out[a].push(k * 2);
@@ -415,7 +419,7 @@ export function regionJob(region) {
   const ny = Float32Array.from(region.ny);
   const roads = prepareRoads({
     NX: 1, NZ: 1, TILE: REGION, X0: region.rx * REGION, Z0: region.rz * REGION, lLines: [],
-    tiles: [{ layers: [[], [], [], [], [], []], buildings: [] }], graph: { nx, nz, sig, edges: region.edges },
+    tiles: [{ layers: [[], [], [], [], [], []], buildings: [] }], graph: { nx, nz, sig, edges: region.edges.map((e) => (under(e) ? null : e)) },
   });
   // an intersection is named after where it is, so it keeps its id wherever it is computed
   const ids = roads.clusters.map((c) => (Math.round(c.cx / 4) + 8192) * 16384 + Math.round(c.cz / 4) + 8192);

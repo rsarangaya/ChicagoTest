@@ -1,8 +1,15 @@
 # Status
 
-Updated 2026-12-30. Plan and order of work: `PLAN.md`.
+Updated 2026-12-31. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/): turn signals, drive-throughs, the lakefront and Calumet landmarks included.
+**Live** (https://rsarangaya.github.io/ChicagoTest/): turn signals, drive-throughs, the lakefront and Calumet landmarks included. The lower streets below are not on `main` yet.
+
+**Lower streets** (Underground, part 1; built 2026-12-31, on the work branch, not yet live): about 11.5 km of Lower Wacker, Michigan, Columbus, Illinois, Grand, South Water, Randolph and
+others, one level at -4.9 m under the street (tools/lower.py, src/lower.js), with walls, columns, ceiling and lamps, entered by 7 of the ramps that ended in
+closed mouths. Driven by script on three routes without a hit. Left out: the bridges' lower decks (they would stand in the boats' way), service drives, 645 m
+no ramp reaches. The three levels around Randolph are one. Seven one-way stretches end with no way on. The two Congress ramps are about 11% steep. Lower Wacker's
+open river side is a wall. Heights, widths, columns and lamps are not compared with photos. At most 14 traffic cars are below while the player is above.
+tools/audit_dips.mjs now reports 49 points: barriers that were there before (it looks at more streets now) and lane edges brushing two ramps' walls.
 
 ## Now
 | Piece | Who | State |
@@ -10,7 +17,8 @@ Updated 2026-12-30. Plan and order of work: `PLAN.md`.
 | Helicopter and boat places | MOVE | released 2026-12-26 (tools/check_spawns.mjs); left: the Grand Tour helicopter starts beside a park tree |
 | Dark strip on the far land, seen from high up | WORLD | released 2026-12-30: land past the far shadow map's depth range read as shadowed |
 | Calumet bridges and Skyway, harbours and beaches | WORLD | released 2026-12-30: see below |
-| Underground, action, Godot | | after that, in the order of `PLAN.md` |
+| Underground | | lower streets built, not yet live; next: Red and Blue Line subways, then opening bridges |
+| Action, Godot | | after that, in the order of `PLAN.md` |
 
 **Calumet, Skyway, harbours, beaches** (WORLD): four bascule bridges, seven rail or road lift bridges, the Skyway's truss on the road's own deck (23 m over the
 water, the real one is 38 m), ten harbours with docks, gangways and about 5,600 boats, 16 beaches with chairs, umbrellas, nets and buoys, the North Avenue and
@@ -131,7 +139,7 @@ Known gaps:
 - Roosevelt Rd viaduct dips over the yard (-784, 2404); freight tracks go through roads at (-3563, 5751) and (-1450, 4470), no trains run there; West Loop tracks that the data puts on the ground stop at each street (-1600, 100);
   railway land without mapped tracks is plain paving (Grant Park).
 
-City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `dips.py` (short underpasses; check with `audit_dips.mjs`) -> `mouths.py` (closed road ends: ramps, mouths in faces, pieces taken up; once only) -> `drives.py` (service stubs, park drives; once only; `audit_drives.py`) -> `portals.py` (writes src/portals.js; `audit_mouths.mjs`) -> `slope.mjs` (once only) -> `road_fixes.py` then `road_apply.py` (one-way and pinched blocks; `audit_oneway.py`, `audit_noentry.mjs`; disagreements in docs/road-disagreements.tsv) -> `separate.py` (flat highway crossings) -> `lanes_bake.py` (lane counts, after anything that rewrites roads; counts from `osm_ways_fetch.py` and `osm_lanes.py`; `audit_lanes.mjs`) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs` -> `audit_drivethru.mjs` (a lane it cannot drive goes into tools/drivethru_blocked.json, then bake again); then `kimball.mjs` and the trains' space: `trackbed.py clear` -> `audit_track.mjs --json=F` -> `trackbed.py bed F` -> `audit_track.mjs`. Whenever the lines move: `bake_crossings.mjs` (rewrites src/xings.js), then `test_crossings.mjs`.
+City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `dips.py` (short underpasses; check with `audit_dips.mjs`) -> `mouths.py` (closed road ends: ramps, mouths in faces, pieces taken up; once only) -> `drives.py` (service stubs, park drives; once only; `audit_drives.py`) -> `portals.py` (writes src/portals.js; `audit_mouths.mjs`) -> `slope.mjs` (once only) -> `road_fixes.py` then `road_apply.py` (one-way and pinched blocks; `audit_oneway.py`, `audit_noentry.mjs`; disagreements in docs/road-disagreements.tsv) -> `separate.py` (flat highway crossings) -> `lower.py <data_dir>` (the lower streets; once only) -> `lanes_bake.py` (lane counts, after anything that rewrites roads; counts from `osm_ways_fetch.py` and `osm_lanes.py`; `audit_lanes.mjs`) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs` -> `audit_drivethru.mjs` (a lane it cannot drive goes into tools/drivethru_blocked.json, then bake again); then `kimball.mjs` and the trains' space: `trackbed.py clear` -> `audit_track.mjs --json=F` -> `trackbed.py bed F` -> `audit_track.mjs`. Whenever the lines move: `bake_crossings.mjs` (rewrites src/xings.js), then `test_crossings.mjs`.
 
 ## Owner's notes, second round (released 2026-12-25)
 - Mouse: locked before fullscreen can use up the click; a lost lock is taken back silently, never a pause or prompt; F3 ends with the lock state and the build id. Not confirmed on the owner's computer.
@@ -194,7 +202,7 @@ five line routes with running trains, buses, destination signs, street signs, so
 On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, playable in 4.7 s, measured 2026-12-25, before the landmarks. Not measured since.
 
 ## Known gaps
-- The land itself is flat. Overpasses, ramps and expressways have their heights; Lower Wacker and the other stacked streets are missing.
+- The land itself is flat. Overpasses, ramps, expressways and the lower streets have their heights.
 - Building fronts are generated patterns; some heights are estimates.
 - Most landmarks can only be seen from outside; Wrigley Field, United Center, Soldier Field, Rate Field and the Field Museum's hall can be entered.
 - Suburbs are only a coarse distant view.

@@ -622,7 +622,7 @@ export class People {
     out.cx = p[i] + dx * rest; out.cz = p[i + 1] + dz * rest;
     out.x = out.cx - dz * off; out.z = out.cz + dx * off;
     out.dx = dx; out.dz = dz;
-    out.high = !!e.lv && level.at(e, s) > 0.6; // up on a ramp or a deck: nobody walks there
+    out.high = !!e.lv && Math.abs(level.at(e, s)) > 0.6; // up on a ramp or a deck, or under the ground: nobody walks there
     return out;
   }
 

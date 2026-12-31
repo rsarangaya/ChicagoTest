@@ -658,7 +658,7 @@ export class City {
         if (id >= NODES) { console.error('road graph is full'); this._nodeTop = NODES; return; }
         this._nodeKeys.set(k, id);
         this._nodeKey[id] = k;
-        g.ny[id] = 0;
+        g.ny[id] = d.ny[i];
         g.nx[id] = d.nx[i]; g.nz[id] = d.nz[i]; g.sig[id] = d.sig[i]; g.offset[id] = d.offset[i]; g.owner[id] = d.owner[i];
         created.push(id);
       }

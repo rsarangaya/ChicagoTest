@@ -78,20 +78,21 @@ export function meshDips(m, col, t, city, simple) {
   }
   // the low end of a ramp: the dark closed mouth under the street, a parapet along the street's edge above it; and at the
   // top a barrier over part of the way down, so that only a car that means to gets past it
-  for (const [px, pz, dx, dz, depth, w, sx, sz, ux, uz] of RAMPS) {
+  for (const [px, pz, dx, dz, depth, w, sx, sz, ux, uz, open] of RAMPS) {
     const hw = w / 2;
     if (own(px, pz)) {
       const at = (side) => [px - dz * side, pz + dx * side];
       const face = (a, b, y0, y1, c, st) => { const p = at(a), q = at(b); wall(p[0], p[1], q[0], q[1], y0, y1, c, st); };
-      face(-hw, hw, -depth, -0.45, DARK);
-      face(-hw - 0.5, -hw, -depth, 0, CONCRETE, S.stone);
-      face(hw, hw + 0.5, -depth, 0, CONCRETE, S.stone);
-      face(-hw, hw, -0.45, 0, CONCRETE, S.stone);
+      // open: a lower street goes on from here (lower.js), and only the street's edge is over the mouth
+      if (!open) face(-hw, hw, -depth, -0.45, DARK);
+      if (!open) face(-hw - 0.5, -hw, -depth, 0, CONCRETE, S.stone);
+      if (!open) face(hw, hw + 0.5, -depth, 0, CONCRETE, S.stone);
+      face(-hw, hw, open ? -0.62 : -0.45, 0, CONCRETE, S.stone);
       face(-hw - 0.5, hw + 0.5, 0, PARAPET, CONCRETE, S.stone);
       const l = at(-hw - 0.5), r = at(hw + 0.5);
-      col.wall(l[0], l[1], r[0], r[1], -depth, PARAPET);
+      col.wall(l[0], l[1], r[0], r[1], open ? -0.45 : -depth, PARAPET);
     }
-    if (own(sx, sz)) {
+    if (own(sx, sz) && !open) {
       const at = (side) => [sx - uz * side + ux, sz + ux * side + uz];
       const l = at(hw + 0.3), r = at(hw - Math.max(1, w - 2.9));
       col.wall(l[0], l[1], r[0], r[1], -0.1, 0.9);

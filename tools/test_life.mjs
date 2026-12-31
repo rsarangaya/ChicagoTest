@@ -207,7 +207,7 @@ function passing(tr, game, seen) {
   let n = 0;
   for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
     const [p, i] = live[a], [q, j] = live[b];
-    if (Math.abs(p.x - q.x) > 14 || Math.abs(p.z - q.z) > 14 || !inside(p, q)) continue;
+    if (Math.abs(p.x - q.x) > 14 || Math.abs(p.z - q.z) > 14 || Math.abs((p.y ?? 0) - (q.y ?? 0)) > 3 || !inside(p, q)) continue;
     const k = `${i}:${j}`;
     if (seen.has(k)) continue;
     seen.add(k); n++;
@@ -288,7 +288,7 @@ async function traffic() {
     let ov = 0;
     for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
       const a = cars[i], b = cars[j];
-      if (Math.hypot(a.x - b.x, a.z - b.z) < 1.5) { ov++; const k = a.d * 1e6 + b.d; stuck.set(k, (stuck.get(k) || 0) + 1); }
+      if (Math.hypot(a.x - b.x, a.z - b.z) < 1.5 && Math.abs((a.y ?? 0) - (b.y ?? 0)) < 3) { ov++; const k = a.d * 1e6 + b.d; stuck.set(k, (stuck.get(k) || 0) + 1); }
     }
     if (ov) overlapFrames++;
     worstOverlap = Math.max(worstOverlap, ov);
@@ -394,6 +394,8 @@ function polesNear(world, x, z, r) {
 const halfWide = c => c.type === 1 ? 1.3 : 0.93 + (c.dw || 0);
 /** Whether two vehicle bodies, seen from above, are inside one another by more than a few centimetres. */
 function overlap(a, b) {
+  // vehicles on different levels (more than 3 m apart, PLAN.md) are not inside one another
+  if (Math.abs((a.y ?? 0) - (b.y ?? 0)) > 3) return false;
   const dx = b.x - a.x, dz = b.z - a.z;
   if (dx * dx + dz * dz > (a.half + b.half + 1) ** 2) return false;
   for (const [ux, uz] of [[a.hx, a.hz], [-a.hz, a.hx], [b.hx, b.hz], [-b.hz, b.hx]]) {
@@ -421,7 +423,7 @@ function clipSample(game, poles, n) {
     n[kind]++;
     const hit = bodies.find(o => o !== c && overlap(c, o));
     if (hit) { n[kind + 'Car']++; if (process.env.HITS) { const g = game.city.graph, e = g.edges[c.d >> 1]; console.log('HIT', kind, 'vs', hit.type, hit.d === undefined ? 'still' : 'agent', 'lat', ((hit.z - c.z) * c.hx - (hit.x - c.x) * c.hz).toFixed(2), 'lon', ((hit.x - c.x) * c.hx + (hit.z - c.z) * c.hz).toFixed(2), 'par', (c.hx * hit.hx + c.hz * hit.hz).toFixed(2), 'v', c.v.toFixed(1), (hit.v || 0).toFixed(1), 'conn', c.conn, hit.conn, 'w', e.w.toFixed(1), e.cls, e.oneway, 'd', c.d, c.next, hit.d, hit.next, 'lane', c.lane, hit.lane, 'x', c.x.toFixed(0), c.z.toFixed(0), 's', c.s.toFixed(0), e.len.toFixed(0)); } }
-    if (poles.some(([x, z, r]) => Math.abs(x - c.x) < 8 && Math.abs(z - c.z) < 8 && inBody(c, x, z, r - 0.05))) n[kind + 'Pole']++;
+    if (c.y > -3 && poles.some(([x, z, r]) => Math.abs(x - c.x) < 8 && Math.abs(z - c.z) < 8 && inBody(c, x, z, r - 0.05))) n[kind + 'Pole']++;
     let wall = false, kerb = false;
     for (const [a, b] of AROUND) {
       const along = a * (c.half - 0.25), side = b * (halfWide(c) - 0.08), x = c.x + c.hx * along - c.hz * side, z = c.z + c.hz * along + c.hx * side;
@@ -444,7 +446,7 @@ function clipSample(game, poles, n) {
     if (p.state !== 'sit' && col.push(probe, 0.16, p.y + 0.5, p.y + 1.5) && Math.hypot(probe.x - x, probe.z - z) > 0.03) n.personWall++;
     if (!street) continue;
     if (poles.some(([a, b, r]) => Math.hypot(a - x, b - z) < r + 0.17)) n.personPole++;
-    if (bodies.some(c => inBody(c, x, z, 0.1))) n.personCar++;
+    if (bodies.some(c => Math.abs((c.y ?? 0) - p.y) < 3 && inBody(c, x, z, 0.1))) n.personCar++;
     if (folk.some(o => o !== p && o.state === 'sit' && inBody({ x: at(o)[0], z: at(o)[1], hx: Math.cos(o.yaw), hz: -Math.sin(o.yaw), half: 0.8, type: 3 }, x, z, -0.66))) n.personBench++;
     if (Math.hypot(P.pos.x - x, P.pos.z - z) < 0.45) n.personPlayer++;
   }
@@ -826,7 +828,7 @@ async function streaming() {
       if (c.waited > 60 && !c.atLight && Math.hypot(c.x - x, c.z - z) < 200) stuck++;
     }
     let ov = 0;
-    for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) if (Math.hypot(live[i].x - live[j].x, live[i].z - live[j].z) < 1.5) ov++;
+    for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) if (Math.hypot(live[i].x - live[j].x, live[i].z - live[j].z) < 1.5 && Math.abs((live[i].y ?? 0) - (live[j].y ?? 0)) < 3) ov++;
     overlaps += ov; worstOverlap = Math.max(worstOverlap, ov);
     for (const p of people.list) {
       if (!p.state) continue;
@@ -895,7 +897,7 @@ function levels() {
     const game = makeGame(), tr = game.traffic = new Traffic(game), P = game.player;
     P.pos.set(120, 30, 60);
     for (let f = 0; f < 30 * 20; f++) { game.time += 1 / 30; tr.update(1 / 30); }
-    const clear = c => [6, 12, 18, 24, 30, 36, 42].every(k => { const q = tr.ahead(c, k, { x: 0, z: 0 }); return tr.cars.every(o => o === c || !o.active || Math.hypot(o.x - q.x, o.z - q.z) > 8); });
+    const clear = c => [6, 12, 18, 24, 30, 36, 42].every(k => { const q = tr.ahead(c, k, { x: 0, z: 0 }); return tr.cars.every(o => o === c || !o.active || Math.abs((o.y ?? 0) - (c.y ?? 0)) > 3 || Math.hypot(o.x - q.x, o.z - q.z) > 8); });
     const c = tr.cars.find((c, i) => i < CARS && c.active && !c.conn && c.v > 4 && tr.lanes(c.d) === 1 && !tr.graph.edges[c.d >> 1].lv && tr.path(c.d, c.lane).len - c.s > 45
       && tr._toLine(c) > 60 && tr._toSign(c, tr.path(c.d, c.lane).len - c.s) < 0 && clear(c));
     if (!c) { check(false, label, 'no car with open road to try it on'); continue; }

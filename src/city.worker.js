@@ -7,6 +7,7 @@ import { openSource, tileJob, regionJob, regionsFor, farJob, regionKey, heightAt
 import { meshDecks, deckModel } from './decks.js';
 import { lanesPerWay } from './lanes.js';
 import { meshDips } from './dips.js';
+import { meshLower } from './lower.js';
 import { meshTracks, setTracks } from './tracks.js';
 import { DECK_Y, DECK_HOLES, outside } from './stationmore.js';
 
@@ -1501,6 +1502,7 @@ export function meshTile(t, city, { simple = false, ox = 0, oz = 0, furnish = nu
   }
   meshDecks(m, col, t, city, simple, bare);
   meshDips(m, col, t, city, simple);
+  if (!simple) meshLower(m, col, t);
   if (!simple) furnish?.(col, poles);
   return { mesh: m.arrays(ox, oz), col: simple ? null : col.build() };
 }
@@ -1548,6 +1550,7 @@ const HASH = 32;
 function segmentIndex(edges) {
   const grid = new Map();
   edges.forEach((e, i) => {
+    if (!e) return;
     const p = e.pts;
     for (let k = 0, s0 = 0; k + 3 < p.length; k += 2) {
       const l = Math.hypot(p[k + 2] - p[k], p[k + 3] - p[k + 1]);
