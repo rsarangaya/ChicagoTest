@@ -1,4 +1,4 @@
-// DOM overlay: minimap, city map with fast travel, stamina, speed, prompts, toasts, missions and dialogue.
+// DOM overlay: minimap, city map with fast travel, stamina, speed, prompts, toasts, money and dialogue.
 // The DOM is only touched when a value changes.
 // This module doubles as its own map-painting worker: it paints one streamed region at a time.
 import { unpackCity } from './city.worker.js';
@@ -164,12 +164,7 @@ body:has(#pause:not([hidden])) #hud{display:none}
 #hud-trains span{flex:1;line-height:1.2}
 #hud-trains b{white-space:nowrap}
 .hud-line{display:inline-block;padding:0 8px;border-radius:3px;font-weight:700;text-transform:uppercase;white-space:nowrap;text-shadow:none}
-#hud-mission{position:absolute;right:20px;top:20px;padding:12px 18px;text-align:right;max-width:440px}
-#hud-mission b{display:block;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#f2b661}
-#hud-mission em{display:block;font:800 34px/1.15 system-ui;font-style:normal;font-variant-numeric:tabular-nums}
-#hud-mission small{opacity:.85}
-#hud-nav{position:absolute;left:50%;top:22px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:6px 16px 6px 10px;font-weight:700}
-#hud-nav svg{width:30px;height:30px}
+#hud-cash{position:absolute;right:20px;top:20px;padding:6px 16px;font:800 24px/1.2 system-ui;font-variant-numeric:tabular-nums;color:#8fe38f}
 #hud-talk{position:absolute;left:50%;bottom:104px;transform:translateX(-50%);width:min(600px,86vw);padding:16px 22px}
 #hud-talk b{display:block;color:#f2b661;letter-spacing:.08em;margin-bottom:4px}
 #hud-talk p{margin:0 0 10px;font-size:15px}
@@ -186,7 +181,7 @@ export class Hud {
     this.game = game;
     this.cache = new Map();
     this.text = null; this.hintText = null; this.toasts = [];
-    this.acc = 0; this.full = false; this.nav = null; this.mission = null;
+    this.acc = 0; this.full = false;
     const style = document.createElement('style');
     style.textContent = CSS;
     document.head.append(style);
@@ -200,8 +195,7 @@ export class Hud {
       <div id="hud-pips"><i><b></b></i><i><b></b></i><i><b></b></i></div>
       <div id="hud-speed" class="p" hidden><b></b><span>mph</span><div></div></div>
       <div id="hud-signals"><i>◀</i><i>▶</i></div>
-      <div id="hud-nav" class="p" hidden><svg viewBox="-16 -16 32 32"><path d="M0-13 10 9 0 4-10 9Z" fill="#59d8ff" stroke="#0b1017" stroke-width="1.5"/></svg><span></span></div>
-      <div id="hud-mission" class="p" hidden><b></b><em></em><small></small></div>
+      <div id="hud-cash" class="p"></div>
       <div id="hud-trains" hidden></div>
       <div id="hud-toasts"></div>
       <div id="hud-talk" class="p" hidden><b></b><p></p><div></div></div>
@@ -211,15 +205,13 @@ export class Hud {
     this.el = {
       mini: $('#hud-mini'), street: $('#hud-street'), pips: $('#hud-pips'), pipBars: root.querySelectorAll('#hud-pips b'),
       speed: $('#hud-speed'), speedN: $('#hud-speed b'), alt: $('#hud-speed div'), signalL: $('#hud-signals i:first-child'), signalR: $('#hud-signals i:last-child'),
-      nav: $('#hud-nav'), arrow: $('#hud-nav svg'), dist: $('#hud-nav span'),
-      mission: $('#hud-mission'), mTitle: $('#hud-mission b'), mTime: $('#hud-mission em'), mLine: $('#hud-mission small'),
+      cash: $('#hud-cash'),
       toasts: $('#hud-toasts'), talk: $('#hud-talk'), talkName: $('#hud-talk b'), talkText: $('#hud-talk p'), talkList: $('#hud-talk div'),
       prompt: $('#hud-prompt'), full: $('#hud-full'), fullCanvas: $('#hud-full canvas'), legend: $('#hud-full ul'), fade: $('#hud-fade'),
     };
     this.mini = this.el.mini.getContext('2d');
     const seen = new Set();
     this.el.legend.innerHTML = LINES.filter(l => !seen.has(l.name) && seen.add(l.name)).map(l => `<li><i style="background:${l.color}"></i>${l.name} Line</li>`).join('')
-      + '<li><i style="background:#ffa83a"></i>Mission</li><li><i style="background:#59d8ff"></i>Objective</li>'
       + '<li style="opacity:.8">Drag to pan, scroll to zoom<br>Click a place you have been to travel there<br>C centre &middot; M close</li>';
     this.pictures = new Map();   // region key -> { bitmap, labels, used }
     this.far = undefined;        // coarse city layer, fetched the first time the map opens
@@ -325,7 +317,6 @@ export class Hud {
   _pick() {
     const p = this._under(), player = this.game.player;
     if (!p || !player) return;
-    if (this.game.missions?.active != null) { this.toast('Finish or quit the mission first'); return; }
     this._open(false);
     this.toast(`Travelling to ${p.name}`);
     if (player.travel) player.travel(p.x, p.z);
@@ -397,8 +388,6 @@ export class Hud {
     this.toasts.length = 0;
     this.text = this.hintText = null;
     this.dialogue(null);
-    this.setMission(null);
-    this.setNav(null);
   }
 
   _set(el, prop, value) {
@@ -449,35 +438,6 @@ export class Hud {
     this.toasts.push({ el, key, t: 4.5 });
     if (this.toasts.length > 3) this.toasts.shift().el.remove();
   }
-  setMission(m) {
-    this._set(this.el.mission, 'hidden', !m);
-    if (!m) return;
-    this._set(this.el.mTitle, 'text', m.title);
-    this._set(this.el.mTime, 'text', m.time);
-    this._set(this.el.mLine, 'text', m.line);
-  }
-  setNav(angle, dist, dy, target) {
-    if (angle === null || angle === undefined) { this.nav = null; this._set(this.el.nav, 'hidden', true); return; }
-    this.nav = target;
-    this._set(this.el.nav, 'hidden', false);
-    this._set(this.el.arrow, 'transform', `rotate(${Math.round(angle * 57.3 / 3) * 3}deg)`);
-    const d = dist < 1000 ? `${Math.round(dist)} m` : `${(dist / 1000).toFixed(1)} km`;
-    this._set(this.el.dist, 'text', dy == null || Math.abs(dy) < 15 ? d : `${d}  ${dy > 0 ? '▲' : '▼'} ${Math.round(Math.abs(dy))} m`);
-  }
-  dialogue(name, text, choices) {
-    this.talking = !!name;
-    this._set(this.el.talk, 'hidden', !name);
-    if (!name) return;
-    this.el.talkName.textContent = name;
-    this.el.talkText.textContent = text;
-    this.el.talkList.replaceChildren(...choices.map((c, i) => {
-      const row = document.createElement('div'), k = document.createElement('kbd');
-      k.textContent = i + 1;
-      row.append(k, c);
-      return row;
-    }));
-  }
-
   update(dt) {
     const game = this.game, P = game.player;
     if (!P) return;
@@ -490,6 +450,8 @@ export class Hud {
       const t = this.toasts[i];
       if ((t.t -= dt) <= 0) { t.el.remove(); this.toasts.splice(i, 1); }
     }
+    const m = game.money ?? 0;
+    this._set(this.el.cash, 'text', `$${Number.isInteger(m) ? m : m.toFixed(2)}`);
     const foot = P.mode === 'foot';
     this._set(this.el.pips, 'hidden', !foot || !!this.talking);
     if (foot) for (let i = 0; i < 3; i++) this._set(this.el.pipBars[i], 'transform', `scaleX(${(Math.round(Math.max(0, Math.min(1, P.stamina - i)) * 20) / 20)})`);
@@ -562,8 +524,6 @@ export class Hud {
     };
     g.font = '600 19px system-ui'; g.textAlign = 'center'; g.lineJoin = 'round';
     for (const s of STATIONS) if (place(s.x, s.z, false)) this._label(g, s.name, X, Y - 14);
-    if (game.missions?.active === null) for (const m of game.missions.list) if (place(m.start.x, m.start.z, false)) this._dot(g, X, Y, 9, '#ffa83a');
-    if (this.nav && place(this.nav.x, this.nav.z, true)) this._dot(g, X, Y, 11, '#59d8ff');
     this._arrow(g, c, c, yaw - P.yaw, 17);
     place(pos.x, pos.z - 1e5, true);
     g.font = '800 22px system-ui'; this._label(g, 'N', X, Y + 8);
@@ -659,11 +619,6 @@ export class Hud {
       }
       g.textAlign = 'left';
     }
-    for (const m of game.missions?.list ?? []) {
-      if (game.missions?.active !== null) break;
-      this._dot(g, X(m.start.x), Y(m.start.z), 7, '#ffa83a');
-    }
-    if (this.nav) this._dot(g, X(this.nav.x), Y(this.nav.z), 7, '#59d8ff');
     const pos = P.vehicle && P.mode !== 'foot' ? P.vehicle.pos : P.pos;
     this._arrow(g, X(pos.x), Y(pos.z), -P.yaw, 14);
     // cursor (the real one is hidden while the mouse is locked)

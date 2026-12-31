@@ -516,6 +516,7 @@ export class Player {
       return;
     }
     this._ease(dt);
+    this._punch(dt);
     if ((this.seatLook -= dt) <= 0) {
       this.seatLook = 0.1;
       this.seatFound = this.grounded && this.state === 'ground' ? this._findSeat() : null;
@@ -557,6 +558,21 @@ export class Player {
     const a = this.game.col?.floor(x, z, yMax) ?? 0;
     const b = this.game.train?.floorAt?.(x, z, yMax) ?? -Infinity;
     return b > a ? b : a;
+  }
+
+  // left click or Q: a jab at whoever is in front, the way the camera looks
+  _punch(dt) {
+    this.punchT = Math.max(0, (this.punchT ?? 0) - dt);
+    const input = this.game.input;
+    if (!input || this.punchT > 0 || this.state !== 'ground' || !(input.hit('Mouse0') || input.hit('KeyQ'))) return;
+    const d = this.punchDir ??= new THREE.Vector3();
+    this.game.camera?.getWorldDirection(d);
+    const l = Math.hypot(d.x, d.z) || 1;
+    this.yaw = Math.atan2(-d.x, -d.z);
+    this.punchT = 0.4;
+    const hit = this.game.people?.punch(this.pos.x, this.pos.y, this.pos.z, d.x / l, d.z / l);
+    if (hit) this.yaw = Math.atan2(-(hit.x - this.pos.x), -(hit.z - this.pos.z));
+    this.game.audio?.burst?.(hit ? 180 : 700, 1, 0.09, hit ? 0.4 : 0.08, 'lowpass');
   }
 
   _crouchHeld() { const i = this.game.input; return !!i && (i.down('KeyC') || i.down('ControlLeft')); }
@@ -987,6 +1003,10 @@ export class Player {
         this._set(P.hips, 0, sw * 0.12 * w, 0);
         this._set(P.chest, -w * (0.06 + 0.02 * s) - this.lean + breathe * 0.015, -sw * 0.24 * w, 0);
         this._set(P.head, w * (0.04 + 0.016 * s) + this.lean * 0.6, sw * 0.12 * w, 0);
+        if (this.punchT > 0.15) { // the right arm straight out
+          this._arms(-sw * amp, 0.12, el, 1.55, 0.05, 0.05);
+          this._set(P.chest, -0.1, 0.35, 0);
+        }
         break;
       }
       case 'jump':

@@ -11,7 +11,7 @@ import { City } from '../src/city.js';
 import { Traffic, CARS, clock, level } from '../src/traffic.js';
 import { CAR_KINDS } from '../src/body.js';
 import { People } from '../src/people.js';
-import { Missions, MISSIONS } from '../src/missions.js';
+import { Fares, gateList, FARE } from '../src/money.js';
 import { LINES, STATIONS } from '../src/cta.js';
 import { Train, FLOOR, DOOR_V, HALF_W, HALF_L, CARS_PER, buildLines, carPose, intoPlatform, trackGap } from '../src/train.js';
 import { reference, REF_MS } from './reference.mjs';
@@ -468,11 +468,11 @@ const tally = () => Object.fromEntries(['car', 'carCar', 'carPole', 'carWall', '
   'person', 'personPerson', 'personWall', 'personPole', 'personCar', 'personPlayer', 'personBench', 'parked', 'parkedCar', 'parkedPole'].map(k => [k, 0]));
 
 // ---------------------------------------------------------------- fixed places
-/** Named characters, mission markers and rings stand clear of walls, trees and poles; trains clear of platforms. */
+/** Named characters stand clear of walls, trees and poles; trains clear of platforms. */
 function places() {
-  console.log('--- people, rings and trains against the city ---');
+  console.log('--- people and trains against the city ---');
   const game = makeGame();
-  game.traffic = new Traffic(game); game.people = new People(game); game.missions = new Missions(game);
+  game.traffic = new Traffic(game); game.people = new People(game);
   const poles = polesNear(downtown, 0, 0, 1e5), at = new Vector3(), bad = [];
   const poled = (x, z, r) => poles.some(([a, b, q]) => Math.hypot(a - x, b - z) < q + r);
   for (const n of game.people.npc.list) {
@@ -480,15 +480,7 @@ function places() {
     at.set(n.x, n.y, n.z);
     if (col.push(at, 0.5, n.y + 0.4, n.y + 1.7) || poled(n.x, n.z, 0.45)) bad.push(n.name);
   }
-  for (const m of MISSIONS) for (const [i, point] of [m.start, ...m.points].entries()) {
-    if (point.t !== 'foot') continue;
-    const p = { ...point };
-    game.missions._snap(p);
-    at.set(p.x, p.y, p.z);
-    const y = p.y + (i && p.jump ? 4.2 : 1.5), room = i ? p.jump ? 1.5 : 1.8 : 1.2;
-    if (col.push(at, room, y - 0.5, y + 0.5) || poled(p.x, p.z, i ? 0.5 : 0.8)) bad.push(`${m.id} ${i || 'start'}`);
-  }
-  check(!bad.length, 'characters, markers and rings are not inside anything', bad.join(', '));
+  check(!bad.length, 'characters are not inside anything', bad.join(', '));
 
   // a few minutes on a busy platform
   game.train = new Train(game);
@@ -555,7 +547,7 @@ async function standing(spec) {
   const list = [];
   game.vehicles = { list };
   game.camera.position.set(x, 4, z + 10); game.camera.lookAt(x, 1.5, z - 20); game.camera.updateMatrixWorld();
-  game.traffic = new Traffic(game); game.people = new People(game); game.train = new Train(game); game.missions = new Missions(game);
+  game.traffic = new Traffic(game); game.people = new People(game); game.train = new Train(game);
   if (seed) game.traffic._rand = +seed;
   const tr = game.traffic, wait = new Float32Array(tr.total), mins = [], seen = new Set();
   let through = 0, vanished = 0;
@@ -577,7 +569,7 @@ async function standing(spec) {
     let speed = 0, stopped = 0, n = 0, longest = 0;
     for (let f = 0; f < 60 / dt; f++) {
       game.time += dt;
-      tr.update(dt); game.people.update(dt); game.train.update(dt); game.missions.update(dt);
+      tr.update(dt); game.people.update(dt); game.train.update(dt);
       if (m === 1 && f === 200) park();
       if (f % 100 === 50 && (m > 1 || f > 400)) clipSample(game, poles ??= polesNear(world, x, z, 200), clipped);
       if (f % 4 === 0 && (m > 1 || f > 100)) through += passing(tr, game, seen);
@@ -671,13 +663,13 @@ function cta() {
   }
 }
 
-// ---------------------------------------------------------------- crowd, named characters, missions
+// ---------------------------------------------------------------- crowd, named characters, money
 function crowd() {
-  console.log('--- crowd and missions ---');
+  console.log('--- crowd and money ---');
   const game = makeGame(), P = game.player, said = [];
   P.teleport = (x, z, y) => P.pos.set(x, y ?? Math.max(0, col.floor(x, z, 2)), z);
   P.sit = seat => { P.sitting = seat; }; P.stand = () => { P.sitting = null; };
-  game.hud = { hint() {}, prompt() {}, toast: t => said.push(t), dialogue() {}, setMission() {}, setNav() {} };
+  game.hud = { hint() {}, prompt() {}, toast: t => said.push(t), dialogue() {} };
   const veh = game.vehicles = {
     list: [], current: null,
     spawn(type, x, z, yaw) { const pos = new Vector3(x, type === 'boat' ? -5 : 0, z), v = { type, pos, p: pos, vel: new Vector3(), yaw }; this.list.push(v); return v; },
@@ -687,7 +679,6 @@ function crowd() {
   game.traffic = new Traffic(game);
   game.people = new People(game);
   game.train = new Train(game);
-  game.missions = new Missions(game);
   const spots = [[120, 60], [-500, 355], [-12, 900]];
   let ms = 0, n = 0, bad = 0;
   const states = new Set();
@@ -724,43 +715,36 @@ function crowd() {
     if (Math.abs((p.x - a[0]) * dz - (p.z - a[1]) * dx) / Math.hypot(dx, dz) > 1.5) off++;
   }
   check(game.people.walks.size > 20 && off === 0, 'pedestrians cross on the painted crosswalks', `${over} crossing now, ${off} off the paint`);
-  const M = game.missions, G = game.city.graph, problems = [];
-  for (const m of M.list) for (const p of [m.start, ...m.points]) {
-    M._snap(p);
-    if (p.t === 'boat' && col.floor(p.x, p.z, 1000) !== -Infinity) problems.push(`${m.id} boat point on land`);
-    if (p.t === 'foot' && !(col.floor(p.x, p.z, 1.2) > 0.05)) problems.push(`${m.id} foot point not walkable`);
-    if (p.t === 'car' && !G.nx.some((x, i) => x === p.x && G.nz[i] === p.z)) problems.push(`${m.id} car point off the road graph`);
-  }
-  check(problems.length === 0, 'checkpoints are valid on the real map', problems.join(', '));
-  for (let i = 0; i < M.list.length; i++) {
-    const m = M.list[i];
-    veh.exit();
-    M.start(i);
-    let guard = 0;
-    while (M.active !== null && guard++ < 200) {
-      const p = m.points[M.index];
-      if (P.mode !== p.t) { if (p.t === 'foot') veh.exit(); else veh.enter(veh.list.at(-1)); }
-      const y = p.t === 'foot' ? M._height(p) - 0.9 : p.t === 'car' ? 0 : p.t === 'boat' ? -5 : p.y - 1;
-      (P.vehicle ? P.vehicle.pos : P.pos).set(p.x, y, p.z);
-      M.update(1);
-    }
-    check(M.lastResult?.id === m.id && !M.lastResult.failed, `mission "${m.title}" can be finished`, `par ${m.par} s`);
-  }
-  veh.exit();
-  M.start(0);
-  for (let t = 0; t < 1000 && M.state === 'run'; t++) M.update(1);
-  check(M.state === 'failed', 'running out of time fails');
-  M.restart();
-  check(M.state === 'run' && M.index === 0, 'retry restarts');
-  M.quit();
+  // punching: two hits kill, and the money is the player's
+  game.money = 0;
+  const folk = game.people, walker = folk.list.find(p => p.state === 'walk');
+  const swing = () => folk.punch(walker.x - 0.6, walker.y, walker.z, 1, 0);
+  for (const p of folk.list) if (p !== walker && p.state && Math.hypot(p.x - walker.x, p.z - walker.z) < 4) folk.remove(p);
+  check(swing() === walker && walker.state === 'knocked' && game.money === 0, 'one punch knocks a walker down');
+  swing();
+  check(walker.state === 'dead' && game.money >= 5 && game.money <= 40, 'the second kills and pays', `$${game.money}`);
+  const was = game.money;
+  swing();
+  check(game.money === was, 'the dead pay once');
+  for (let i = 0; i < 25 * 30; i++) folk.update(1 / 30);
+  check(walker.state !== 'dead', 'the body is taken away');
+  // turnstiles: pay to go in, turned back without the fare, free to come out
+  const gates = gateList(), fares = new Fares(game), g = gates.find(g => g.half > 0.9);
+  const stand = a => { P.teleport(g.x + g.ux * a, g.z + g.uz * a, g.y); fares.update(1 / 30); return (P.pos.x - g.x) * g.ux + (P.pos.z - g.z) * g.uz; };
+  P.mode = 'foot'; P.riding = false;
+  game.money = 10; stand(-1); stand(-0.5); stand(0.2); stand(0.6);
+  check(game.money === 10 - FARE, 'going in costs the fare, once', `$${game.money}`);
+  stand(0.2); stand(-1);
+  check(game.money === 10 - FARE, 'coming out is free');
+  game.money = 1; stand(-1);
+  check(stand(0.2) < -0.1 && game.money === 1, 'no fare, no way in');
+  check(gates.length > 250, 'every station stair has a gate', `${gates.length} gates`);
   const dee = game.people.npc.list[0];
   P.mode = 'foot'; P.teleport(dee.x + 1, dee.z, dee.y);
   game.people.npc.update(1 / 30);
   P.teleport(dee.x + 1, dee.z, dee.y);
   game.people.npc.update(1 / 30);
   check(game.interact(P) && game.people.npc.talking, 'F opens a named character dialogue');
-  game.people.npc.choose(0);
-  check(M.active === 0, 'the character hands out the mission');
 }
 
 // ---------------------------------------------------------------- streaming
@@ -775,7 +759,6 @@ async function streaming() {
   game.traffic = new Traffic(game);
   game.people = new People(game);
   game.train = new Train(game);
-  game.missions = new Missions(game);
   const tr = game.traffic, people = game.people, G = game.city.graph;
 
   // nothing may vanish in front of the camera, or appear on ground that is not in
@@ -796,7 +779,7 @@ async function streaming() {
     set.clear();
     for (const fn of own) set.add(timed(fn));
   }
-  const step = timed(() => { tr.update(dt); people.update(dt); game.train.update(dt); game.npcs.update(dt); game.missions.update(dt); });
+  const step = timed(() => { tr.update(dt); people.update(dt); game.train.update(dt); game.npcs.update(dt); });
   let busy = 0, cacheChecks = 0;
 
   let at = 1, x = 120, z = 60, bad = 0, stale = 0, overlaps = 0, worstOverlap = 0, stuck = 0, samples = 0, worst = 0, cars = 0, walkers = 0, parked = 0, driven = 0, built = false, slept = false;

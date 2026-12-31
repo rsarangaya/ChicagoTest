@@ -1,5 +1,5 @@
 // Pedestrians: one instanced draw, limbs animated in the vertex shader from body.js pivots.
-// States: walk, wait at crossing, chat, sit, phone, run, knocked, angry driver, and on the CTA: wait, board, ride, leave.
+// States: walk, wait at crossing, chat, sit, phone, run, knocked, dead, angry driver, and on the CTA: wait, board, ride, leave.
 import {
   Mesh, BufferGeometry, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
@@ -13,6 +13,7 @@ import { addCulled, SHADOW_LAYER } from './cull.js';
 import { putMatrix, addInteract, ready, clock, level, APART } from './traffic.js';
 import { onRails, railsBetween, railsNear } from './rails.js';
 import { Npc } from './npc.js';
+import { earn } from './money.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
 export const CROWD = 176;
@@ -141,6 +142,7 @@ function crowdMaterial() {
   return m;
 }
 
+const HEALTH = 2, DEADLY = 8, BODY_STAYS = 20; // punches to kill, m/s of the player's car, s
 const REACH = 1.6; // m around a person's middle: raised arms, lying down
 function upload(buffer, range, count) {
   range.count = count;
@@ -235,7 +237,7 @@ export class People {
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
-        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false });
+        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false, hp: HEALTH, ground: 0, benched: false });
       this.figures.hide(i);
     }
     const bench = boxes([
@@ -447,7 +449,7 @@ export class People {
 
   /** Whoever would be inside someone or something is drawn (and stays) a step aside until the way is clear. */
   _avoid(dt, p) {
-    if (p.state === 'ride' || p.state === 'alight' || p.state === 'knocked' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
+    if (p.state === 'ride' || p.state === 'alight' || p.state === 'knocked' || p.state === 'dead' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
     if (p.ox || p.oz) {
       const ease = Math.exp(-0.9 * dt);
       p.ox *= ease; p.oz *= ease;
@@ -685,13 +687,14 @@ export class People {
 
   _reset(p, state) {
     p.ox = p.oz = 0; p.walled = false;
+    p.hp = HEALTH;
     p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null; p.seat = p.door = 0;
     p.phase = this.rand() * 6.28;
     this._dress(p);
   }
 
   remove(p) {
-    if (p.state === 'sit') { this.benches.instanceMatrix.array.fill(0, p.i * 16, p.i * 16 + 16); this.benches.instanceMatrix.needsUpdate = true; }
+    if (p.state === 'sit' || p.benched) { this.benches.instanceMatrix.array.fill(0, p.i * 16, p.i * 16 + 16); this.benches.instanceMatrix.needsUpdate = true; p.benched = false; }
     p.state = null;
     p.search = null;
     this.figures.hide(p.i);
@@ -906,11 +909,43 @@ export class People {
     if (this.rand() < dt * 0.004 && !p.crossing && this._paved(p.x, p.z)) { p.state = 'phone'; p.t = 4 + this.rand() * 8; }
   }
 
+  /** The player's punch from (x, y, z) towards (dx, dz): whoever is nearest in front takes it. */
+  punch(x, y, z, dx, dz) {
+    let best = null, bd = 1.9;
+    for (const p of this.list) {
+      if (!p.state || p.state === 'dead' || p.state === 'ride' || p.state === 'alight' || Math.abs(p.y - y) > 1.2) continue;
+      const ex = p.x - x, ez = p.z - z, d = Math.hypot(ex, ez);
+      if (d >= bd || (d > 0.8 && (ex * dx + ez * dz) / d < 0.5)) continue;
+      best = p; bd = d;
+    }
+    if (!best) return null;
+    if (--best.hp <= 0) this.kill(best, dx * 3, dz * 3);
+    else if (!best.plat && !best.train && best.state !== 'leave' && best.y < 2) { // on a platform they only take it
+      if (best.state === 'sit') best.benched = true;
+      best.state = 'knocked'; best.t = 0; best.vx = dx * 3; best.vz = dz * 3; best.vy = 2;
+      best.yaw = Math.atan2(dx, dz);
+    }
+    return best;
+  }
+
+  /** Dead where they are (thrown at vx, vz), and their money is the player's. */
+  kill(p, vx, vz) {
+    if (p.state === 'sit') p.benched = true;
+    if (p.buddy) { p.buddy.buddy = null; p.buddy.t = 0; p.buddy = null; }
+    // the floor under them: knocked down, they may be in the air
+    p.ground = p.state === 'knocked' || p.state === 'run' ? p.ty ?? 0.12 : p.y;
+    p.state = 'dead'; p.t = 0; p.vx = vx; p.vz = vz; p.vy = 2; p.amp = 0; p.pose = 0; p.search = null;
+    const n = 5 + Math.floor(this.rand() * 36);
+    earn(this.game, n);
+    this.game.hud?.toast?.(`+$${n}`);
+    this.game.audio?.chime?.('check');
+  }
+
   /** Jump clear of cars and a sprinting player; get knocked down if a car arrives anyway. */
   _danger(p) {
-    if (p.y > 2 || p.state === 'knocked') return;
+    if (p.y > 2 || p.state === 'knocked' || p.state === 'dead') return;
     const tr = this.game.traffic, P = this.game.player;
-    let ax = 0, az = 0, hit = 0, hvx = 0, hvz = 0;
+    let ax = 0, az = 0, hit = 0, hvx = 0, hvz = 0, mine = false;
     const test = (x, z, vx, vz, reach) => {
       const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz), v = Math.hypot(vx, vz);
       if (v < 2.5) return;
@@ -930,14 +965,22 @@ export class People {
     }
     if (P) {
       const v = P.mode === 'car' ? P.vehicle : null;
-      if (v) { if (Math.abs(v.pos.y - p.y) < APART) test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6); }
+      if (v) {
+        if (Math.abs(v.pos.y - p.y) < APART) {
+          const before = hit;
+          hit = 0;
+          test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6);
+          if (hit) mine = true; else hit = before;
+        }
+      }
       else if (P.mode === 'foot' && Math.abs(P.pos.y - p.y) < 1.5 && Math.hypot(P.vel.x, P.vel.z) > 8) {
         const dx = p.x - P.pos.x, dz = p.z - P.pos.z, d = Math.hypot(dx, dz);
         if (d < 2.2 && dx * P.vel.x + dz * P.vel.z > 0) { ax = dx / (d || 1); az = dz / (d || 1); }
       }
     }
     if (p.state === 'sit') this.benches.instanceMatrix.needsUpdate = true;
-    if (hit) {
+    if (mine && hit >= DEADLY) this.kill(p, hvx * 0.6, hvz * 0.6);
+    else if (hit) {
       p.state = 'knocked'; p.t = 0; p.vx = hvx * 0.6; p.vz = hvz * 0.6; p.vy = 3;
       p.yaw = Math.atan2(-hvx, -hvz) + Math.PI;
     } else if ((ax || az) && p.state !== 'run') {
@@ -975,6 +1018,16 @@ export class People {
         p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt);
         if (p.t <= 0) this._rejoin(p);
         break;
+      case 'dead': {
+        p.t += dt;
+        const drag = Math.exp(-3 * dt);
+        p.x += p.vx * dt; p.z += p.vz * dt; p.vx *= drag; p.vz *= drag;
+        p.vy -= 16 * dt;
+        p.y = Math.max(p.ground, p.y + p.vy * dt);
+        p.lie = Math.min(1.5, p.t * 6);
+        if (p.t > BODY_STAYS) this.remove(p);
+        break;
+      }
       case 'knocked': {
         p.t += dt;
         const drag = Math.exp(-3 * dt);
@@ -1167,7 +1220,7 @@ export class People {
       if (p.state !== 'ride' && p.state !== 'alight' && ((this.frame + i) & 1) === 0) this._danger(p);
       const x0 = p.x, z0 = p.z, s0 = p.s, e0 = p.e;
       this._step(p, dt);
-      if (tracks?.nearby(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked') this._tracks(tracks, p, x0, z0, s0, e0, dt);
+      if (tracks?.nearby(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked' && p.state !== 'dead') this._tracks(tracks, p, x0, z0, s0, e0, dt);
     }
     const head = this.head, next = this.next;
     head.fill(-1);

@@ -1105,10 +1105,10 @@ export class Vehicles {
     v.hand = hand;
     v.throttle = throttle;
     if (v.cruise) {
-      // S, the handbrake, a sudden loss of speed (something was hit), the water, a mission: all end it
+      // S, the handbrake, a sudden loss of speed (something was hit), the water: all end it
       const now = vel.x * -Math.sin(v.pyaw) + vel.z * -Math.cos(v.pyaw);
       if (!input) v.cruise = 0;
-      else if (throttle < 0 || hand || v.sink > 0 || v.cruiseVf - now > 2.5 || (this.game.missions?.active ?? null) !== v.cruiseJob) this._cruiseOff(v);
+      else if (throttle < 0 || hand || v.sink > 0 || v.cruiseVf - now > 2.5) this._cruiseOff(v);
       v.cruiseVf = now;
     }
     v.steer += (steerIn - v.steer) * damp(steerIn * v.steer < 0 || !steerIn ? 14 : Math.max(4, Math.min(12, 130 / (Math.hypot(vel.x, vel.z) + 1))), h);
@@ -1230,7 +1230,7 @@ export class Vehicles {
     if (v.cruise) { this._cruiseOff(v); return; }
     const vf = v.vel.x * -Math.sin(v.pyaw) + v.vel.z * -Math.cos(v.pyaw);
     if (vf < CRUISE_MIN) { this.game.hud?.toast?.('Cruise control needs 11 mph'); return; }
-    v.cruise = v.cruiseVf = vf; v.cruiseI = 0; v.cruiseJob = this.game.missions?.active ?? null;
+    v.cruise = v.cruiseVf = vf; v.cruiseI = 0;
     this.game.audio?.tone?.(1250, 0.05, 0.07);
   }
 
