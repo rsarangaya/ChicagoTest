@@ -115,7 +115,7 @@ export const ready = (game, x, z) => game.city.ready?.(x, z) ?? true;
 
 function makeCar() {
   return {
-    active: false, type: 0, kind: 0, dw: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
+    active: false, stuck: 0, type: 0, kind: 0, dw: 0, knocked: false, half: 2.3, d: 0, lane: 0, s: 0, next: -1, nlane: 0, conn: 0, u: 0, clen: 1,
     p: new Float32Array(10), x: 0, z: 0, hx: 0, hz: 1, v: 0, a: 0, vx: 0, vz: 0, spin: 0, age: 0, pace: 1, color: 0,
     y: 0, slope: 0, gap: 1e3, waited: 0, blocker: -1, turnV: 20, turnDot: 1, turnSide: 0, honkT: 0, dwell: 0,
     route: null, ri: 0, stops: null, atLight: 0, passed: -1, halt: 0, held: 0, holds: null, leaving: null, // (the last three: crossings.js)
@@ -236,7 +236,7 @@ export class Traffic {
         const p = e.pts, m = (p.length >> 2) << 1, key = cellKey(p[m], p[m + 1]);
         let cell = this.cells.get(key);
         if (!cell) this.cells.set(key, cell = { list: [], supply: 0 });
-        const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) * 2) * BUSY[e.cls] / 100;
+        const supply = Math.min(e.len, 400) * (e.oneway ? this.lanes(i * 2) : this.lanes(i * 2) + this.lanes(i * 2 + 1)) * BUSY[e.cls] / 100;
         cell.list.push(i); cell.supply += supply;
         this.edgeCell.set(i, [key, supply]);
       }
@@ -406,18 +406,21 @@ export class Traffic {
 
   startNode(d) { const e = this.graph.edges[d >> 1]; return d & 1 ? e.b : e.a; }
   endNode(d) { const e = this.graph.edges[d >> 1]; return d & 1 ? e.a : e.b; }
-  lanes(d) { return lanesPerWay(this.graph.edges[d >> 1]); }
+  // the lanes traffic uses: of the painted ones the inner and the kerb lane, so turns never cross a lane between
+  lanes(d) { return Math.min(2, lanesPerWay(this.graph.edges[d >> 1], d & 1)); }
   laneOffset(d, lane) {
-    const e = this.graph.edges[d >> 1], n = this.lanes(d);
-    if (e.oneway) return n === 1 ? 0 : (lane ? 1 : -1) * e.w * 0.25;
+    const e = this.graph.edges[d >> 1], n = lanesPerWay(e, d & 1), at = lane ? n - 1 : 0; // the painted lane driven in
+    if (e.oneway) return (at + 0.5) * e.w / n - e.w / 2;
     if (parking(e)) return Math.min(1.35, Math.max(1, e.w / 2 - 2.98)); // inside the parked cars, whole body clear of them
-    return n === 1 ? e.w * 0.25 : e.w * (lane ? 0.375 : 0.125);
+    return (at + 0.5) * e.w / 2 / n;
   }
 
   /** Lane centre polyline of a directed edge (cached), mitred so offsets stay continuous at bends. */
   path(d, lane) {
-    const key = d * 2 + lane; // edge * 4 + direction * 2 + lane
-    let r = this.paths.get(key);
+    // keyed edge * 4 + direction * 2, one entry a lane (0 by the middle of the road, the last by the kerb)
+    let of = this.paths.get(d * 2);
+    if (!of) this.paths.set(d * 2, of = []);
+    let r = of[lane];
     const e = this.graph.edges[d >> 1];
     if (r && r.e === e) return r;
     const src = e.pts, n = src.length >> 1, rev = d & 1;
@@ -442,7 +445,7 @@ export class Traffic {
       t0: Math.min(this.trim[this.startNode(d)], len * 0.42),
       t1: Math.min(this.trim[this.endNode(d)], len * 0.42),
     };
-    this.paths.set(key, r);
+    of[lane] = r;
     return r;
   }
 
@@ -485,8 +488,9 @@ export class Traffic {
    * across as it rolls (c.side). Not if the other lane is blocked too, or someone there is alongside or close.
    */
   _changeLane(c, i) {
-    const lane = 1 - c.lane;
-    if (this.lanes(c.d) < 2 || this._blocked(c.d, lane)) return false;
+    let lane = c.lane - 1; // the next lane to the left, else to the right
+    if (lane < 0 || this._blocked(c.d, lane)) lane = c.lane + 1;
+    if (lane >= this.lanes(c.d) || this._blocked(c.d, lane)) return false;
     const s = c.s * this.path(c.d, lane).len / this.path(c.d, c.lane).len;
     for (let j = 0; j < this.total; j++) {
       const o = this.cars[j];
@@ -499,6 +503,12 @@ export class Traffic {
     const q = this.sample(this.path(c.d, lane), s, this._pt2);
     c.side = (c.z - q.z) * q.tx - (c.x - q.x) * q.tz; c.sideTo = 0; c.keep = 0; c.moving = true;
     if (c.next >= 0) c.nlane = this._turn(c.d, lane, c.next, c.route);
+    return true;
+  }
+
+  /** True if a standing vehicle lies across every lane of directed edge d. */
+  _shutAcross(d) {
+    for (let k = this.lanes(d) - 1; k >= 0; k--) if (!this._blocked(d, k)) return false;
     return true;
   }
 
@@ -519,7 +529,7 @@ export class Traffic {
       if (dot < -0.75) continue;
       const full = (this.load.get(o) ?? 0) / Math.max(8, e.len);
       let w = (dot > 0.8 ? 5 : 1) * TURN[e.cls] / (1 + 12 * full * full); // and away from roads already full
-      if (this._blocked(o, 0) && (this.lanes(o) === 1 || this._blocked(o, 1))) w *= 0.02; // and ones stood across
+      if (this._shutAcross(o)) w *= 0.02; // and ones stood across
       if (this.deg[this.endNode(o)] === 1) w *= 0.02; // nor much down a dead end, where turning round holds up the street
       total += w;
       if (this.rand() * total < w) pick = o;
@@ -537,8 +547,9 @@ export class Traffic {
     this._dot = ax * u.tx + az * u.tz;
     const side = this._side = ax * u.tz - az * u.tx;
     if (route) return lanes - 1;
-    const to = lanes === 1 ? 0 : side > 0.5 ? 1 : side < -0.5 ? 0 : Math.min(lane, 1);
-    return lanes > 1 && this._blocked(next, to) && !this._blocked(next, 1 - to) ? 1 - to : to;
+    const to = side > 0.5 ? lanes - 1 : side < -0.5 ? 0 : Math.min(lane, lanes - 1);
+    if (lanes > 1 && this._blocked(next, to)) for (let k = 0; k < lanes; k++) if (!this._blocked(next, k)) return k;
+    return to;
   }
 
   chooseNext(c) {
@@ -645,7 +656,7 @@ export class Traffic {
     let d = ei * 2 + (this.rand() < 0.5 ? 1 : 0);
     if (!this.good[d]) d ^= 1;
     if (!this.good[d] || !this._standing(d)) return false;
-    const lane = this.lanes(d) > 1 && this.rand() < 0.5 ? 1 : 0;
+    const lane = Math.floor(this.rand() * this.lanes(d));
     const P = this.path(d, lane);
     const s = P.t0 + this.rand() * (P.len - P.t0 - P.t1);
     const q = this.sample(P, s, this._pt);
@@ -766,8 +777,9 @@ export class Traffic {
    * from its other roads. Without it a car waiting for one of them could be standing in the very way it waits for.
    */
   _setback(d, lane) {
-    const key = d * 2 + lane;
-    let v = this.backs.get(key);
+    let of = this.backs.get(d * 2);
+    if (!of) this.backs.set(d * 2, of = []);
+    let v = of[lane];
     if (v !== undefined) return v;
     const g = this.graph, n = this.endNode(d), ways = [];
     for (const i of this.incident[n]) {
@@ -792,7 +804,7 @@ export class Traffic {
       for (let k = 0; k < ways.length && clear; k += 2) clear = (ways[k] - q.x) ** 2 + (ways[k + 1] - q.z) ** 2 >= 2.4 * 2.4;
       if (clear) break;
     }
-    this.backs.set(key, v = Math.max(0, v));
+    of[lane] = v = Math.max(0, v);
     return v;
   }
 
@@ -1040,7 +1052,9 @@ export class Traffic {
     if (near || ((this.frame + i) & 1) === 0) c.gap = this._look(c, i, player);
     else c.gap -= c.v * dt;
     // held up by a vehicle parked dead in the lane, with room left to steer: take the other lane
-    if (!c.conn && !c.route && c.blocker >= this.total && c.gap > 5 && this._changeLane(c, i)) { c.gap = this._look(c, i, player); }
+    // after 20 s at a standstill, buses and cars too close to steer out pull round it as well
+    c.stuck = c.blocker >= this.total && c.v < 0.3 ? c.stuck + dt : 0;
+    if (!c.conn && c.blocker >= this.total && ((!c.route && c.gap > 5) || c.stuck > 20) && this._changeLane(c, i)) { c.gap = this._look(c, i, player); c.stuck = 0; }
     let gap = c.gap;
 
     const rest = c.conn ? 0 : P.len - P.t1 - c.s;

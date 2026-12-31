@@ -672,7 +672,7 @@ export class City {
       const o = k * 6, I = d.info;
       const a = ids[I[o]], b = ids[I[o + 1]], oneway = I[o + 3];
       g.edges[id] = {
-        a, b, cls: I[o + 2], oneway, w: I[o + 4], len: I[o + 5], pts: d.pts.subarray(d.start[k], d.start[k + 1]),
+        a, b, cls: I[o + 2], oneway, w: I[o + 4], len: I[o + 5], lanes: d.lanes[k], pts: d.pts.subarray(d.start[k], d.start[k + 1]),
         name: d.edgeName[k] < 0 ? null : d.names[d.edgeName[k]], gen: g.edgeGen[id],
         lv: d.lvStart[k + 1] > d.lvStart[k] ? d.lv.subarray(d.lvStart[k], d.lvStart[k + 1]) : null,
       };

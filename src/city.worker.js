@@ -73,7 +73,7 @@ export function decode(buf) {
     const a = n(), b = n(), cls = n(), oneway = n(), w = n() * 0.1, pts = ring(0.1);
     let len = 0;
     for (let k = 2; k < pts.length; k += 2) len += Math.hypot(pts[k] - pts[k - 2], pts[k + 1] - pts[k - 1]);
-    return { a, b, cls, oneway, w, pts, len, lv: null };
+    return { a, b, cls, oneway, w, pts, len, lv: null, lanes: 0 };
   });
   edges.forEach((e, k) => {
     out[e.a].push(k * 2);
@@ -102,6 +102,8 @@ export function decode(buf) {
       ny[e.b] = lv[m * 2 - 1];
     }
   }
+  // lanes each way (tools/lanes_bake.py), after the heights
+  if (i < u.length) for (const e of edges) e.lanes = n();
   if (i !== u.length) throw new Error(`map file: read ${i} of ${u.length} words`);
   return { NX, NZ, TILE, X0, Z0, tiles, graph: { nx, nz, ny, sig, edges, out }, loop, lLines, farLand, farBuildings };
 }
@@ -1832,10 +1834,13 @@ export function meshMarks(city, roads, ti, ox = 0, oz = 0) {
       paint(mid - 0.14, 0.06, YELLOW);
       paint(mid + 0.14, 0.06, YELLOW);
       // the lanes the traffic drives in (lanes.js); expressways and the Outer Drive have more than it uses
-      const lanes = e.cls <= 1 ? Math.floor(W / 2 / 3.1) : Math.min(lanesPerWay(e), Math.max(1, Math.floor(W / 5)));
-      if (dash) for (let k = 1; k < lanes; k++) for (const side of [-1, 1]) paint(mid + side * k * W / 2 / lanes, 0.06, WHITE);
+      for (const side of [-1, 1]) { // +1: the right of the edge, going with its points
+        const known = side > 0 ? e.lanes & 15 : e.lanes >> 4;
+        const lanes = e.cls <= 1 && !known ? Math.floor(W / 2 / 3.1) : Math.min(lanesPerWay(e, side < 0), Math.max(1, Math.floor(W / 5)));
+        if (dash) for (let k = 1; k < lanes; k++) paint(mid + side * k * W / 2 / lanes, 0.06, WHITE);
+      }
     } else {
-      const lanes = e.cls <= 1 ? Math.max(1, Math.round(W / 3.4)) : Math.min(lanesPerWay(e), Math.max(1, Math.floor(W / 2.5)));
+      const lanes = e.cls <= 1 && !(e.lanes & 15) ? Math.max(1, Math.round(W / 3.4)) : Math.min(lanesPerWay(e), Math.max(1, Math.floor(W / 2.5)));
       if (dash) for (let k = 1; k < lanes; k++) paint(lo + k * W / lanes, 0.06, WHITE);
       // yellow only on the left edge, and never where lanes going the same way lie beyond it
       const beyond = lo - 0.9, left = inside(mx + rx * beyond, mz + rz * beyond, sameWay, 0);

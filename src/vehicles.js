@@ -720,7 +720,7 @@ export class Vehicles {
       // the same streets have cars every time you come back
       if (((Math.imul(Math.round(mx), 73856093) ^ Math.imul(Math.round(mz), 19349663)) >>> 4) % 3 === 0 && d > 60) continue;
       const w = e.w || 9, off = w / 2 - 1.1;
-      const lane = traffic?.laneOffset ? traffic.laneOffset(id * 2, 1) : e.oneway ? (w >= 9 ? w / 4 : 0) : w >= 13 ? w * 0.375 : w / 4;
+      const lane = traffic?.laneOffset ? traffic.laneOffset(id * 2, traffic.lanes(id * 2) - 1) : e.oneway ? (w >= 9 ? w / 4 : 0) : w >= 13 ? w * 0.375 : w / 4;
       if (off - 0.93 < lane + 0.9) continue;
       if (this._park(mx - dz / l * off, mz + dx / l * off, Math.atan2(-dx, -dz), e)) return;
     }

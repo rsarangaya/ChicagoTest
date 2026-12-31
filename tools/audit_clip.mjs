@@ -114,7 +114,7 @@ function makeGame(w) {
   const game = { scene: new THREE.Scene(), col: w.col, city: w.city, input, camera: new THREE.PerspectiveCamera(62, 16 / 9, 0.4, 14000), time: 0 };
   // the parts of traffic.js the parking code asks about: lane places, and that it lines residential streets itself
   const parking = (e) => (e.cls === 5 || e.cls === 6) && e.w >= 8;
-  game.traffic = { parked: { n: 0, pos: new Float32Array(0) }, total: 0, cars: [], laneOffset(d) {
+  game.traffic = { parked: { n: 0, pos: new Float32Array(0) }, total: 0, cars: [], lanes: () => 1, laneOffset(d) {
     const e = w.city.graph.edges[d >> 1];
     if (e.oneway) return !parking(e) && e.w >= 9 ? e.w * 0.25 : 0;
     return parking(e) ? Math.min(1.35, Math.max(1, e.w / 2 - 2.98)) : e.w >= 13 ? e.w * 0.375 : e.w * 0.25;

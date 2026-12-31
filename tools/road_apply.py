@@ -56,7 +56,8 @@ def parse(w):
     for _ in range(32):   # lots, then zones: (bearing or kind, polygon)
         if w.i < len(w.u): w.list(lambda: (w.n(), w.poly()))
     heights = {}
-    if w.i < len(w.u):
+    w.has_heights = w.i < len(w.u)
+    if w.has_heights:
         for _ in range(w.n()):
             k, m = w.n(), w.n()
             heights[k] = (w.i, m)

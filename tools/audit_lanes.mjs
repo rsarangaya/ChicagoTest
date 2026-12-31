@@ -1,6 +1,6 @@
 // Lanes of the main streets (secondary to primary and tertiary): the dashes against the lanes the traffic drives in, and
-// jumps in the count along one street. No source has lane counts (see src/lanes.js), so this checks the game against
-// itself. Unnamed roads and expressways are left out.
+// jumps in the count along one street (counts from OpenStreetMap, or the width: src/lanes.js). This checks the game
+// against itself. Unnamed roads and expressways are left out.
 //   node tools/dump_roads.mjs roads.json && node tools/audit_lanes.mjs roads.json [--old] [--street "W Irving Park Rd"]
 // --old: the rules before lanes.js (paint by width alone, traffic two lanes from 13 m)
 import { readFileSync } from 'node:fs';
@@ -37,6 +37,6 @@ for (const l of at.values()) {
 const km = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +(v / 1000).toFixed(1)]));
 console.log(`${street ?? 'main streets'}: ${edges.length} roads, ${(total / 1000).toFixed(1)} km`);
 console.log(`  painted lanes per direction, km: ${JSON.stringify(km(painted))}`);
-console.log(`  driven lanes per direction, km:  ${JSON.stringify(km(driven))}`);
+console.log(`  lanes by the traffic's rule, km:  ${JSON.stringify(km(driven))}`);
 console.log(`  dashes disagree with the traffic: ${differ} roads, ${(differM / 1000).toFixed(1)} km`);
 console.log(`  count jumps where the street carries on: painted ${jumps}, driven ${drives}`);

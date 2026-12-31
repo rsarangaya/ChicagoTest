@@ -422,6 +422,7 @@ export function regionJob(region) {
   const owner = Int32Array.from({ length: nodes }, (_, i) => (roads.owner[i] < 0 ? -1 : ids[roads.owner[i]]));
   const info = new Float32Array(count * 6); // a, b, cls, oneway, w, len
   const start = new Uint32Array(count + 1);
+  const lanes = Uint8Array.from(region.edges, (e) => e.lanes);
   region.edges.forEach((e, k) => {
     info.set([e.a, e.b, e.cls, e.oneway, e.w, e.len], k * 6);
     start[k + 1] = start[k] + e.pts.length;
@@ -441,7 +442,7 @@ export function regionJob(region) {
     edgeName[k] = id;
   });
   return {
-    rx: region.rx, rz: region.rz, nx, nz, ny, sig, lv, lvStart, offset: roads.offsets, owner, info, start, pts, names, edgeName,
+    rx: region.rx, rz: region.rz, nx, nz, ny, sig, lv, lvStart, offset: roads.offsets, owner, info, lanes, start, pts, names, edgeName,
     streets: streetGrid(region.edges, edgeName), lLines: region.lLines,
   };
 }

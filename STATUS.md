@@ -28,6 +28,10 @@ stands raised are estimates. Not compared with photos. Landmark roofs are solid 
 - Released 2026-12-30: side and residential streets with no direction in the map source, or running against the city, follow the city's centre lines
   (tools/road_fixes.py rule "city"). One-way against the city: 61 -> 26 roads; two-way here but one-way in the city: 714 -> 346 (the rest are main streets,
   would cut a street off, or would be head-on). Left as mapped: 1,283 one-way here, two-way in the city.
+- Released 2026-12-31: lane counts from OpenStreetMap (ODbL) on 14,559 road pieces, carried along their street to 6,126 more; up to 7 lanes each way are
+  painted, traffic drives the inner and kerb lanes. Side streets and untagged roads go by width; a two-way tertiary with no count has one each way.
+  Alleys: every one in the map source inside the game is painted; ones that are missing are not in the source (need the owner's examples).
+  Open: highway crossings drawn flat (45 places, 15 on highways).
 - Open: owner reports many inaccurate roads and highways and missing or unfinished buildings. Next: compare the whole map with the city's footprints and
   centre lines, then fix from that list.
 
@@ -125,7 +129,7 @@ Known gaps:
 - Roosevelt Rd viaduct dips over the yard (-784, 2404); freight tracks go through roads at (-3563, 5751) and (-1450, 4470), no trains run there; West Loop tracks that the data puts on the ground stop at each street (-1600, 100);
   railway land without mapped tracks is plain paving (Grant Park).
 
-City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `dips.py` (short underpasses; check with `audit_dips.mjs`) -> `mouths.py` (closed road ends: ramps, mouths in faces, pieces taken up; once only) -> `drives.py` (service stubs, park drives; once only; `audit_drives.py`) -> `portals.py` (writes src/portals.js; `audit_mouths.mjs`) -> `slope.mjs` (once only) -> `road_fixes.py` then `road_apply.py` (one-way and pinched blocks; `audit_oneway.py`, `audit_lanes.mjs`, `audit_noentry.mjs`; disagreements in docs/road-disagreements.tsv) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs` -> `audit_drivethru.mjs` (a lane it cannot drive goes into tools/drivethru_blocked.json, then bake again); then `kimball.mjs` and the trains' space: `trackbed.py clear` -> `audit_track.mjs --json=F` -> `trackbed.py bed F` -> `audit_track.mjs`. Whenever the lines move: `bake_crossings.mjs` (rewrites src/xings.js), then `test_crossings.mjs`.
+City build order: `cta_city.py` ... -> `levels.py` (needs region files without heights) -> `dips.py` (short underpasses; check with `audit_dips.mjs`) -> `mouths.py` (closed road ends: ramps, mouths in faces, pieces taken up; once only) -> `drives.py` (service stubs, park drives; once only; `audit_drives.py`) -> `portals.py` (writes src/portals.js; `audit_mouths.mjs`) -> `slope.mjs` (once only) -> `road_fixes.py` then `road_apply.py` (one-way and pinched blocks; `audit_oneway.py`, `audit_noentry.mjs`; disagreements in docs/road-disagreements.tsv) -> `lanes_bake.py` (lane counts, after anything that rewrites roads; counts from `osm_ways_fetch.py` and `osm_lanes.py`; `audit_lanes.mjs`) -> `tracks.py` -> `bake_shops.mjs` -> `audit_shops.mjs` -> `audit_drivethru.mjs` (a lane it cannot drive goes into tools/drivethru_blocked.json, then bake again); then `kimball.mjs` and the trains' space: `trackbed.py clear` -> `audit_track.mjs --json=F` -> `trackbed.py bed F` -> `audit_track.mjs`. Whenever the lines move: `bake_crossings.mjs` (rewrites src/xings.js), then `test_crossings.mjs`.
 
 ## Owner's notes, second round (released 2026-12-25)
 - Mouse: locked before fullscreen can use up the click; a lost lock is taken back silently, never a pause or prompt; F3 ends with the lock state and the build id. Not confirmed on the owner's computer.
