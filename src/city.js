@@ -4,6 +4,7 @@
 import { culled } from './cull.js';
 import * as THREE from 'three/webgpu';
 import { StreetSigns, stationSigns, RoadSigns } from './signs.js';
+import './subway.js';
 import { STATIONS, LINES } from './cta.js';
 import { LIFTS, CROSSWALKS, crosswalk } from './stationmore.js';
 import { ColBuilder } from './city.worker.js';

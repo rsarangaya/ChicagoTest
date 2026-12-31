@@ -2,6 +2,7 @@
 // doors, turning back at the terminals, walk-in cars, rider collision (floorAt / velAt / carry / push),
 // countdowns and announcements. Every train is simulated; only the nearest get meshes (and can be touched).
 import { Vector3, BufferGeometry, BufferAttribute, Mesh, MeshBasicMaterial, DoubleSide } from 'three/webgpu';
+import './subway.js'; // first: it eases the tracks apart and gives the underground stations their platforms
 import * as cta from './cta.js';
 import { boxes, instanced, signBoards, glazing, addTriangles, wheel } from './bus.js';
 import { chip, ink as inkOn } from './chip.js';
@@ -814,6 +815,8 @@ export class Train {
     for (let n = 0; n < N; n++) {
       const k = first + n;
       make(k + 1, nxt);
+      // in a station the station is what is round the train
+      if (this.game.subway?.covers(cur[0][0] + (nxt[1][0] - cur[0][0]) / 2, cur[0][2] + (nxt[1][2] - cur[0][2]) / 2)) { for (let i = 0; i < R; i++) cur[i] = nxt[i]; continue; }
       for (let i = 0; i < R; i++) {
         const j = (i + 1) % R, lamp = (i === 1 || i === R - 1) && ((k % 3) + 3) % 3 === 0;
         const shade = i === 0 ? 0.006 : ((k & 1) ? 0.012 : 0.017) * (i === 3 ? 0.6 : 1);
@@ -831,15 +834,15 @@ export class Train {
     // black ends
     for (const k of [first, first + N]) {
       make(k, cur);
+      if (this.game.subway?.covers((cur[0][0] + cur[1][0]) / 2, (cur[0][2] + cur[1][2]) / 2)) continue;
       for (let i = 1; i < R - 1; i++) tri(cur[0], cur[i], cur[i + 1], [0, 0, 0]);
     }
     P.fill(0, o);
     pos.needsUpdate = true; col.needsUpdate = true;
   }
-  /** While the player rides below ground, only the train, the tunnel and the people are drawn. */
+  /** While the player is below ground, only the train, the tunnel, the station and the people are drawn. */
   _below(on) {
-    this.under = on;
-    this.tunnel.visible = on;
+    this.hid = on;
     const hidden = this._hidden;
     if (!on) { for (const o of hidden) o.visible = true; hidden.length = 0; return; }
     const P = this.game.player, people = this.game.people?.figures?.mesh;
@@ -938,9 +941,12 @@ export class Train {
     this.operator.instanceMatrix.needsUpdate = true;
     this.boards.dirty();
     if (pos) this._passenger(dt, P);
-    const t = this.riding?.train, below = !!t && t.cars[1].y < 0.5 && P.pos.y < 1.5;
-    if (below) this._drawTunnel(t);
-    if (below || this.under) this._below(below);
+    const t = this.riding?.train, rideBelow = !!t && t.cars[1].y < 0.5 && P.pos.y < 1.5;
+    if (rideBelow) this._drawTunnel(t);
+    this.under = rideBelow;
+    this.tunnel.visible = rideBelow;
+    const below = rideBelow || !!this.game.subway?.below;
+    if (below || this.hid) this._below(below);
   }
 
   // ---------- rider queries ----------
@@ -1285,7 +1291,7 @@ export class Train {
 
   _shut(pos) {
     for (const st of this.stations) {   // the street entrances of the stations still to come
-      if (st.underground && st.stairs?.some(e => Math.hypot(e.x - pos.x, e.z - pos.z) < 6)) return `${st.name}: this station isn't open yet`;
+      if (st.underground && !st.platforms.length && st.stairs?.some(e => Math.hypot(e.x - pos.x, e.z - pos.z) < 6)) return `${st.name}: this station isn't open yet`;
     }
     return null;
   }

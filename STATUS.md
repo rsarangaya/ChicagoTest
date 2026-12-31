@@ -4,6 +4,13 @@ Updated 2026-12-31. Plan and order of work: `PLAN.md`.
 
 **Live** (https://rsarangaya.github.io/ChicagoTest/): turn signals, drive-throughs, the lakefront and Calumet landmarks and the lower streets included.
 
+**Subway stations** (Underground, part 2; released 2026-12-31): the 21 Red and Blue Line underground stations are open (src/subway.js). One design: an
+island platform with columns, benches, lamps, name boards and a stair; trains stop, open, announce and carry riders there. Walking into the stairwell painted
+on the pavement fades down to the platform (some entrances are up to 90 m from their platforms), and the platform's stair fades back up. Round the stations the
+two tracks are eased apart to 7.6 m, out of sight in the tunnels. Every station is checked by tools/audit_subway.mjs. Left out: mezzanines, fare gates,
+transfers underground (Jackson and the like are two separate stations), side platforms where the real station has them. Colours, sizes and fittings are
+not compared with photos; the continuous State and Dearborn Street platforms are drawn as separate stations.
+
 **Lower streets** (Underground, part 1; released 2026-12-31): about 11.5 km of Lower Wacker, Michigan, Columbus, Illinois, Grand, South Water, Randolph and
 others, one level at -4.9 m under the street (tools/lower.py, src/lower.js), with walls, columns, ceiling and lamps, entered by 7 of the ramps that ended in
 closed mouths. Driven by script on three routes without a hit. Left out: the bridges' lower decks (they would stand in the boats' way), service drives, 645 m
@@ -17,7 +24,7 @@ tools/audit_dips.mjs now reports 49 points: barriers that were there before (it 
 | Helicopter and boat places | MOVE | released 2026-12-26 (tools/check_spawns.mjs); left: the Grand Tour helicopter starts beside a park tree |
 | Dark strip on the far land, seen from high up | WORLD | released 2026-12-30: land past the far shadow map's depth range read as shadowed |
 | Calumet bridges and Skyway, harbours and beaches | WORLD | released 2026-12-30: see below |
-| Underground | | lower streets released; next: Red and Blue Line subways, then opening bridges |
+| Underground | | lower streets and subway stations released; next: opening bridges |
 | Action, Godot | | after that, in the order of `PLAN.md` |
 
 **Calumet, Skyway, harbours, beaches** (WORLD): four bascule bridges, seven rail or road lift bridges, the Skyway's truss on the road's own deck (23 m over the
@@ -169,7 +176,7 @@ Left: rotor tips can graze pitched roofs, hands and feet can poke into walls in 
 Trains ride end to end in all 14 directions; 136 stations, subway tunnels, parking lots, neighbourhood names. 251 mapped station parts removed, 113 became
 station houses, 50 canopies (docs/station-buildings.tsv). Station designs compared with photos; every platform outside downtown can be reached from the street.
 Streaming frame time p99.9 2.5-2.6 ms (2.3-2.5 before) when timed alone; run test_life by itself, it is timing-sensitive.
-Known limits: Purple ends at Howard and Yellow at Oakton-Skokie, underground stations stay shut, Belmont and Fullerton are plain from the street,
+Known limits: Purple ends at Howard and Yellow at Oakton-Skokie, underground stations were shut until 2026-12-31, Belmont and Fullerton are plain from the street,
 Howard's roof braces look crooked, O'Hare is only an entrance.
 
 ## Owner's notes (released 2026-12-24)

@@ -434,7 +434,7 @@ export class CameraRig {
 
     // over cars and under leaves: quickly in, slowly back
     this.eye.set(px, py, pz);
-    let lift = mode === 'interior' || g.train?.under ? 0 : this._clear(g, player);
+    let lift = mode === 'interior' || g.train?.under || g.subway?.below ? 0 : this._clear(g, player);
     if (seen) lift = Math.max(0, lift); // ducking under leaves would mean into the train
     this.lift += (lift - this.lift) * (snapped ? 1 : damp(Math.abs(lift) > Math.abs(this.lift) ? 25 : 4, dt));
     py += this.lift;

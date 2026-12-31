@@ -658,7 +658,7 @@ export class Player {
       -(wx * this.wallX + wz * this.wallZ) > 0.5 * wish) this._tryMantle(wx / wish, wz / wish, 0.55);
 
     // into the water
-    if (p.y <= WATER_Y - 0.9 && !this.riding && !(this._floor(p.x, p.z, p.y + 0.5) >= WATER_Y)) {
+    if (p.y <= WATER_Y - 0.9 && !this.riding && !this.game.subway?.below && !(this._floor(p.x, p.z, p.y + 0.5) >= WATER_Y)) {
       this.state = 'swim'; this.grounded = false; this.riding = false;
       this.dust(10, 2.5);
       v.y *= 0.35;
@@ -828,11 +828,11 @@ export class Player {
     const g = aboard || gt > gc ? gt : gc;
     let onTrain = false;
 
-    if (was && v.y <= 0 && g >= p.y - STEP && (g >= WATER_Y || g === gt)) {
+    if (was && v.y <= 0 && g >= p.y - STEP && (g >= WATER_Y || g === gt || this.game.subway?.below)) {
       // follow the ground: steps up and small ledges down, hidden by the visual offset
       if (Math.abs(g - p.y) > 0.045) this.stepOff = clamp(this.stepOff + oldY - g, -0.5, 0.5);
       p.y = g; this.grounded = true;
-    } else if (v.y <= 0 && g >= p.y && (g >= WATER_Y || g === gt)) {
+    } else if (v.y <= 0 && g >= p.y && (g >= WATER_Y || g === gt || this.game.subway?.below)) {
       const impact = -v.y;
       p.y = g; v.y = 0; this.grounded = true;
       if (!was) {

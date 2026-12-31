@@ -12,6 +12,7 @@ import { STATIONS } from '../src/cta.js';
 import { addStations } from '../src/stations.js';
 import { Train, DOOR_V, HALF_W, HALF_L, FLOOR, LEN, intoPlatform, BENCHES, BENCH_U, POLES, SEATS, STAND, CAB_V, GANG_U, CARS_PER } from '../src/train.js';
 import { build as buildKimball } from '../src/kimball.js';
+import { Subway, SUBWAY } from '../src/subway.js';
 
 let failed = 0;
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -46,6 +47,8 @@ if (part !== 'rides') {
   const regions = new Map(), loaded = new Set(), map = new Collision();
   // what a landmark module builds beside the map (src/sites.js) is solid too: Kimball's east platform
   { const job = buildKimball(); let r; while (!(r = job.next()).done); map.addTile(r.value.col); }
+  // and the underground stations (src/subway.js)
+  { const sub = new Subway({ col: map }); for (const S of SUBWAY) sub._build(S); }
   const load = async (x, z) => {
     const tx = Math.floor(x / TILE), tz = Math.floor(z / TILE);
     if (loaded.has(`${tx}_${tz}`) || !source.has(tx >> 2, tz >> 2)) return;

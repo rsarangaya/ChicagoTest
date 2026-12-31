@@ -18,6 +18,7 @@ const r = (v) => Math.round(v * 100) / 100;
 const file = new URL('../src/cta.js', import.meta.url);
 
 await open();
+for (const st of STATIONS) st.platforms = st.platforms.filter((pl) => !pl.sub); // subway.js makes its own at run time
 for (const st of STATIONS) for (const pl of st.platforms) { delete pl.guards; delete pl.posts; delete pl.benchAt; }
 
 const pointsOf = (st) => st.platforms.flatMap((pl) => [[pl.axis[0], pl.axis[1]], [pl.axis[40], pl.axis[41]], ...(pl.flights ?? []).map((f) => [f[0], f[1]])]);
