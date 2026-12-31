@@ -10,6 +10,7 @@
 // Buses and benches: player.sit({pos, yaw, interior?}) / player.stand(x?, y?, z?). seat.pos is the floor under the seat.
 import * as THREE from 'three/webgpu';
 import { personGeometry, PIVOTS, PARENTS, PARTS as P } from './body.js';
+import { skinnedModel, loadModels } from './people_body.js';
 
 export const WATER_Y = -5;
 const H = 1 / 120;
@@ -180,6 +181,10 @@ export class Player {
     this.root = new THREE.Group();
     this.root.add(mesh);
     this.game.scene?.add(this.root);
+    // the downloaded model takes over from the built one once it is in
+    if (this.game.scene && typeof window !== 'undefined') {
+      loadModels().then((m) => { mesh.geometry.dispose(); mesh.geometry = skinnedModel(m.PLAYER); });
+    }
   }
 
   _buildPuffs() {

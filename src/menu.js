@@ -325,6 +325,7 @@ export class Menu {
     const link = (text, href) => el('a', { href, target: '_blank', rel: 'noopener', textContent: text });
     return [
       el('p', {}, 'Map data: \u00a9 ', link('OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright'), ' (ODbL), ', link('Overture Maps Foundation', 'https://overturemaps.org'), '.'),
+      el('p', {}, 'People models: Quaternius (CC0).'),
       el('p', {}, 'Places: Overture Maps (CDLA Permissive 2.0), \u00a9 Foursquare Labs, Inc. (Apache 2.0), AllThePlaces. ', link('Licences', 'city/PLACES-LICENSE.txt')),
       el('p', {}, 'City of Chicago data (curbs, sidewalks, building footprints):'),
       el('p', {}, CITY_TERMS),

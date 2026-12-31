@@ -228,3 +228,9 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
   Buses and drive-throughs are still free.
 - Next: downloaded CC0 models for people (PLAN.md, "Premade models"); opening bridges; then the phone.
 
+## Released 2026-12-31: downloaded people models (owner's request)
+- Quaternius "worker" and "adventurer" (CC0, from npm @netforge/asset-library-files 0.2.0), converted by `tools/bake_people.mjs` into the game's 13 parts
+  (src/people_models.js, 89 KB gzipped, fetched after the start). Crowd: the models within 35 m (two body types), the old plain shape beyond and in shadows.
+  The player is the adventurer at 7,000 triangles.
+- No female body in that pack yet. Its soldier carries a pistol, SMG, shotgun and rifle, for the weapons step.
+

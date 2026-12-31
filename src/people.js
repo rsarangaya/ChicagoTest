@@ -14,6 +14,7 @@ import { putMatrix, addInteract, ready, clock, level, APART } from './traffic.js
 import { onRails, railsBetween, railsNear } from './rails.js';
 import { Npc } from './npc.js';
 import { earn } from './money.js';
+import { crowdModel, loadModels } from './people_body.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
 export const CROWD = 176;
@@ -143,6 +144,7 @@ function crowdMaterial() {
 }
 
 const HEALTH = 2, DEADLY = 8, BODY_STAYS = 20; // punches to kill, m/s of the player's car, s
+const CLOSE = 35; // m: nearer than this, the models
 const REACH = 1.6; // m around a person's middle: raised arms, lying down
 function upload(buffer, range, count) {
   range.count = count;
@@ -168,47 +170,64 @@ export class Figures {
     this.mesh.frustumCulled = false; this.mesh.castShadow = true; this.mesh.receiveShadow = true;
     // this mesh is what set() writes to; two twins of it are drawn, with those in view and those casting into the
     // sun's near shadow map (cull.js)
-    this.twins = !scene ? [] : [false, true].map((cast) => {
-      const g = new InstancedBufferGeometry();
-      g.setIndex(geo.index);
-      for (const n of ['position', 'normal', 'limb']) g.setAttribute(n, geo.getAttribute(n));
-      // static usage: with DynamicDrawUsage three uploads the whole buffer every frame
-      const inst = new InstancedBufferAttribute(new Float32Array(count * 4), 4), anim = new InstancedBufferAttribute(new Float32Array(count * 4), 4), look = new InstancedInterleavedBuffer(new Float32Array(count * 13), 13);
-      g.setAttribute('inst', inst);
-      g.setAttribute('anim', anim);
-      ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => g.setAttribute(n, new InterleavedBufferAttribute(look, 3, i * 3)));
-      g.setAttribute('size', new InterleavedBufferAttribute(look, 1, 12));
-      g.instanceCount = 0;
-      const mesh = new Mesh(g, this.mesh.material);
-      mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.castShadow = cast; mesh.visible = false;
-      mesh.userData.source = this.mesh;
-      if (cast) mesh.layers.set(SHADOW_LAYER);
-      scene.add(mesh);
-      return { mesh, inst, anim, look, range: [{ start: 0, count: 0 }, { start: 0, count: 0 }, { start: 0, count: 0 }] };
-    });
+    // two twins draw it: those in view and those casting into the sun's near shadow map. Close to the camera the
+    // downloaded models take over from this plain shape, two kinds of them, once they have come in.
+    this.eye = null; this.close = null;
+    this.twins = !scene ? [] : [false, true].map((cast) => this._twin(scene, geo, count, cast));
     if (scene) addCulled(this);
     this._c = new Color();
   }
+  _twin(scene, geo, count, cast) {
+    const g = new InstancedBufferGeometry();
+    g.setIndex(geo.index);
+    for (const n of ['position', 'normal', 'limb']) g.setAttribute(n, geo.getAttribute(n));
+    // static usage: with DynamicDrawUsage three uploads the whole buffer every frame
+    const inst = new InstancedBufferAttribute(new Float32Array(count * 4), 4), anim = new InstancedBufferAttribute(new Float32Array(count * 4), 4), look = new InstancedInterleavedBuffer(new Float32Array(count * 13), 13);
+    g.setAttribute('inst', inst);
+    g.setAttribute('anim', anim);
+    ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => g.setAttribute(n, new InterleavedBufferAttribute(look, 3, i * 3)));
+    g.setAttribute('size', new InterleavedBufferAttribute(look, 1, 12));
+    g.instanceCount = 0;
+    const mesh = new Mesh(g, this.mesh.material);
+    mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.castShadow = cast; mesh.visible = false;
+    mesh.userData.source = this.mesh;
+    if (cast) mesh.layers.set(SHADOW_LAYER);
+    scene.add(mesh);
+    return { mesh, inst, anim, look, range: [{ start: 0, count: 0 }, { start: 0, count: 0 }, { start: 0, count: 0 }] };
+  }
+  /** The models for those near: data from people_models.js. */
+  dress(scene, models) {
+    const count = this.inst.count;
+    this.close = [crowdModel(models.PLAIN), crowdModel(models.PACK)].map((g) => this._twin(scene, g, count, false));
+  }
   /** Fills the twins for this frame's camera and shadow box (cullAll). */
   update(viewPlanes, castPlanes) {
-    this._gather(this.twins[0], viewPlanes);
-    this._gather(this.twins[1], castPlanes);
+    const near = this.close && this.eye;
+    this._gather(this.twins[0], viewPlanes, near ? 0 : -1);
+    if (this.close) for (let k = 0; k < 2; k++) this._gather(this.close[k], viewPlanes, near ? k + 1 : -2);
+    this._gather(this.twins[1], castPlanes, -1);
   }
-  _gather(t, P) {
-    const A = this.inst.array, B = this.anim.array, L = this.look.array;
+  /** `which`: -1 everyone, 0 those far, 1 and 2 those near in body one or two, -2 nobody. */
+  _gather(t, P, which) {
+    const A = this.inst.array, B = this.anim.array, L = this.look.array, eye = this.eye;
     const a = t.inst.array, b = t.anim.array, l = t.look.array;
     let n = 0;
-    for (let i = 0, count = this.geometry.instanceCount; i < count; i++) {
+    for (let i = 0, count = which === -2 ? 0 : this.geometry.instanceCount; i < count; i++) {
       const o = i * 4, x = A[o], y = A[o + 1] + 0.9, z = A[o + 2];
       // hidden, or wholly outside one of the four sides
       if (y < -400 || P[0] * x + P[1] * y + P[2] * z + P[3] < -REACH || P[4] * x + P[5] * y + P[6] * z + P[7] < -REACH
         || P[8] * x + P[9] * y + P[10] * z + P[11] < -REACH || P[12] * x + P[13] * y + P[14] * z + P[15] < -REACH) continue;
+      if (which >= 0) {
+        const near = (x - eye.x) ** 2 + (y - eye.y) ** 2 + (z - eye.z) ** 2 < CLOSE * CLOSE;
+        if (which === 0 ? near : !near || (i % 3 === 0) !== (which === 2)) continue;
+      }
       for (let k = 0; k < 4; k++) { a[n * 4 + k] = A[o + k]; b[n * 4 + k] = B[o + k]; }
       for (let k = 0; k < 13; k++) l[n * 13 + k] = L[i * 13 + k];
       n++;
     }
     t.mesh.geometry.instanceCount = n;
-    t.mesh.visible = this.mesh.visible; // (with none it is compiled at load but not drawn)
+    // with none it is compiled at load but not drawn; the near ones have the same shader
+    t.mesh.visible = this.mesh.visible && (which !== -2 && (n > 0 || which < 1));
     if (n) { upload(t.inst, t.range[0], n * 4); upload(t.anim, t.range[1], n * 4); upload(t.look, t.range[2], n * 13); }
   }
   colour(i, skin, shirt, pants, hair, size = 1) {
@@ -234,6 +253,7 @@ export class People {
   constructor(game) {
     this.game = game;
     this.figures = new Figures(game.scene, CROWD);
+    if (game.scene && typeof window !== 'undefined') loadModels().then((m) => { this.figures.dress(game.scene, m); this.npc.figures.dress(game.scene, m); });
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
@@ -1194,6 +1214,7 @@ export class People {
     const game = this.game, focus = game.player?.focus ?? game.player?.pos;
     if (!focus) return;
     this.frame++;
+    this.figures.eye = this.npc.figures.eye = game.camera?.position ?? null;
     const fx = focus.x, fz = focus.z;
     let cx = 0, cz = 0;
     if (game.camera) { game.camera.getWorldDirection(this._dir); const l = Math.hypot(this._dir.x, this._dir.z) || 1; cx = this._dir.x / l; cz = this._dir.z / l; }
