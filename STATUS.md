@@ -2,9 +2,9 @@
 
 Updated 2026-12-31. Plan and order of work: `PLAN.md`.
 
-**Live** (https://rsarangaya.github.io/ChicagoTest/): turn signals, drive-throughs, the lakefront and Calumet landmarks included. The lower streets below are not on `main` yet.
+**Live** (https://rsarangaya.github.io/ChicagoTest/): turn signals, drive-throughs, the lakefront and Calumet landmarks and the lower streets included.
 
-**Lower streets** (Underground, part 1; built 2026-12-31, on the work branch, not yet live): about 11.5 km of Lower Wacker, Michigan, Columbus, Illinois, Grand, South Water, Randolph and
+**Lower streets** (Underground, part 1; released 2026-12-31): about 11.5 km of Lower Wacker, Michigan, Columbus, Illinois, Grand, South Water, Randolph and
 others, one level at -4.9 m under the street (tools/lower.py, src/lower.js), with walls, columns, ceiling and lamps, entered by 7 of the ramps that ended in
 closed mouths. Driven by script on three routes without a hit. Left out: the bridges' lower decks (they would stand in the boats' way), service drives, 645 m
 no ramp reaches. The three levels around Randolph are one. Seven one-way stretches end with no way on. The two Congress ramps are about 11% steep. Lower Wacker's
@@ -17,7 +17,7 @@ tools/audit_dips.mjs now reports 49 points: barriers that were there before (it 
 | Helicopter and boat places | MOVE | released 2026-12-26 (tools/check_spawns.mjs); left: the Grand Tour helicopter starts beside a park tree |
 | Dark strip on the far land, seen from high up | WORLD | released 2026-12-30: land past the far shadow map's depth range read as shadowed |
 | Calumet bridges and Skyway, harbours and beaches | WORLD | released 2026-12-30: see below |
-| Underground | | lower streets built, not yet live; next: Red and Blue Line subways, then opening bridges |
+| Underground | | lower streets released; next: Red and Blue Line subways, then opening bridges |
 | Action, Godot | | after that, in the order of `PLAN.md` |
 
 **Calumet, Skyway, harbours, beaches** (WORLD): four bascule bridges, seven rail or road lift bridges, the Skyway's truss on the road's own deck (23 m over the
