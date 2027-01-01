@@ -4,9 +4,7 @@ import {
   Mesh, BufferGeometry, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
 } from 'three/webgpu';
-import {
-  attribute, positionGeometry, normalGeometry, cameraPosition, clamp, vec3, float, uniformArray, cos, sin, max, select, varying, transformNormalToView,
-} from 'three/tsl';
+import { attribute, positionGeometry, normalGeometry, cameraPosition, clamp, vec3, float, uniformArray, cos, sin, max, select, varying, transformNormalToView, acos, atan, fract, min, mix } from 'three/tsl';
 import { PARTS, PIVOTS } from './body.js';
 import { boxes, instanced } from './bus.js';
 import { addCulled, SHADOW_LAYER } from './cull.js';
@@ -40,7 +38,7 @@ export function crowdGeometry() {
   // rings bottom to top: [y, rx, rz, cx, cz]
   const loft = (part, slot, seg, rings) => {
     const first = pos.length / 3;
-    const vert = (x, y, z) => { pos.push(x, y, z); limb.push(part, slot); return pos.length / 3 - 1; };
+    const vert = (x, y, z) => { pos.push(x, y, z); limb.push(part, slot, part, 0); return pos.length / 3 - 1; };
     for (const [y, rx, rz, cx, cz] of rings) for (let i = 0; i < seg; i++) {
       const a = (i + 0.5) / seg * Math.PI * 2;
       vert(cx + Math.cos(a) * rx, y, cz + Math.sin(a) * rz);
@@ -75,62 +73,104 @@ export function crowdGeometry() {
   geo.setIndex(flat.getIndex());
   geo.setAttribute('position', flat.getAttribute('position'));
   geo.setAttribute('normal', flat.getAttribute('normal'));
-  geo.setAttribute('limb', new BufferAttribute(new Float32Array(limb), 2));
+  geo.setAttribute('limb', new BufferAttribute(new Float32Array(limb), 4));
   return geo;
 }
 
-function crowdMaterial() {
-  const limb = attribute('limb', 'vec2'), inst = attribute('inst', 'vec4'), anim = attribute('anim', 'vec4');
-  const part = limb.x.add(0.5).floor(), slot = limb.y;
-  const is = v => part.equal(v);
-  const right = is(5).or(is(6)).or(is(9)).or(is(10)).or(is(12));
-  const isUA = is(3).or(is(5)), isFA = is(4).or(is(6)), isTh = is(7).or(is(9));
-  const isSh = is(8).or(is(10)).or(is(11)).or(is(12)), isHead = is(2);
-  const phase = anim.x, amp = anim.y, pose = anim.z, lie = anim.w;
+// The walk is worked out per vertex: each foot is planted and travels back under the hips at the walker's own pace,
+// then swings through; the knee follows from where the foot has to be. Hips dip and rise, the trunk leans into a run
+// and turns against the legs, and the arms swing opposite. A vertex near a joint goes partly with each bone.
+const L1 = 0.42, L2 = 0.41, LEG_TOP = 0.92, ANKLE = 0.09; // m, body.js's pivots
+
+function crowdMaterial(smooth = false) {
+  const limb = attribute('limb', 'vec4'), inst = attribute('inst', 'vec4'), anim = attribute('anim', 'vec4');
+  const phase = anim.x, amp = anim.y, pose = anim.z, lie = anim.w, slot = limb.y;
   const P = v => pose.greaterThan(v - 0.5).and(pose.lessThan(v + 0.5));
   const sitting = P(POSE.sit), phone = P(POSE.phone), talk = P(POSE.talk), shout = P(POSE.shout);
-  const off = select(right, float(Math.PI), float(0)), ph = phase.add(off);
   const walkAmp = select(pose.lessThan(0.5), amp, float(0));
-
-  const aTh = select(sitting, float(1.5), sin(ph).mul(walkAmp).mul(0.62));
-  const aSh = select(sitting, float(-1.5), max(float(0), cos(ph)).mul(walkAmp).mul(-1.15).sub(walkAmp.mul(0.08)));
-  let aUA = sin(ph).mul(walkAmp).mul(-0.55);
-  aUA = select(sitting, float(0.35), aUA);
-  aUA = select(phone.and(right), float(0.4), aUA);
-  aUA = select(talk.and(right), sin(phase.mul(1.3)).mul(0.3).add(0.55), aUA);
-  aUA = select(shout, sin(phase.add(off)).mul(0.35).add(2.5), aUA);
-  let aFA = walkAmp.mul(0.7).add(0.18);
-  aFA = select(sitting, float(0.75), aFA);
-  aFA = select(phone.and(right), float(1.7), aFA);
-  aFA = select(talk.and(right), sin(phase.mul(1.9)).mul(0.4).add(1.2), aFA);
-  aFA = select(shout, float(0.6), aFA);
-  const aHead = select(phone, float(-0.4), select(talk, sin(phase.mul(0.9)).mul(0.08), float(0)));
-
-  const own = select(isUA, aUA, select(isFA, aFA, select(isTh, aTh, select(isSh, aSh, select(isHead, aHead, float(0))))));
-  const parent = select(isFA, aUA, select(isSh, aTh, float(0)));
-  const pivots = uniformArray(PIVOTS.map(p => new Vector3(...p)), 'vec3');
-  const idx = part.toInt();
-  const pivot1 = pivots.element(select(is(11).or(is(12)), idx.sub(3), idx));
-  const pivot2 = pivots.element(select(isFA, idx.sub(1), select(right, float(9), float(7)).toInt()));
-
-  const rot = (p, pivot, a) => {
-    const q = p.sub(pivot), c = cos(a), s = sin(a);
-    return vec3(q.x, q.y.mul(c).sub(q.z.mul(s)), q.y.mul(s).add(q.z.mul(c))).add(pivot);
+  const going = clamp(walkAmp.div(0.5), 0, 1), run = clamp(walkAmp.sub(0.8).div(0.35), 0, 1);
+  const duty = mix(float(0.58), float(0.36), run); // of a stride that a foot is on the ground
+  // as far as the walker moves while that foot is down (people.js _walkTo turns the phase to match)
+  const travel = min(float(0.8), duty.mul(walkAmp.mul(0.44).add(0.72))).mul(going);
+  const turns = phase.div(Math.PI * 2);
+  const bob = cos(turns.sub(duty.mul(0.5)).mul(Math.PI * 4)).mul(walkAmp).mul(0.022).mul(float(1).sub(run.mul(2)));
+  const rise = bob.sub(walkAmp.mul(0.05)); // the hips, against standing
+  const hipY = rise.add(LEG_TOP);
+  const leg = shift => {
+    const u = fract(turns.add(shift)), down = u.lessThan(duty);
+    const s = clamp(u.sub(duty).div(float(1).sub(duty)), 0, 1), arc = sin(s.mul(Math.PI));
+    const ahead = select(down, float(0.5).sub(u.div(duty)), s.mul(s).mul(float(3).sub(s.mul(2))).sub(0.5)).mul(travel);
+    const lift = select(down, float(0), arc.mul(run.mul(0.12).add(0.08))).mul(going);
+    const h = hipY.sub(ANKLE).sub(lift);
+    const d = clamp(ahead.mul(ahead).add(h.mul(h)).sqrt(), 0.2, L1 + L2 - 0.001);
+    const beta = acos(clamp(d.mul(d).add(L1 * L1 - L2 * L2).div(d.mul(2 * L1)), -1, 1));
+    const knee = acos(clamp(float(L1 * L1 + L2 * L2).sub(d.mul(d)).div(2 * L1 * L2), -1, 1));
+    const thigh = atan(ahead.div(h)).add(beta), shin = knee.sub(Math.PI);
+    const toe = select(down, float(0), arc.mul(-0.45)).mul(going);
+    // arms go with the other leg: forward when this foot is behind
+    const swing = cos(u.sub(0.04).mul(Math.PI * 2)).mul(walkAmp).mul(run.mul(-0.35).add(-0.45));
+    return {
+      thigh: select(sitting, float(1.5), thigh), shin: select(sitting, float(-1.5), shin),
+      foot: select(sitting, float(0), toe.sub(thigh).sub(shin)), swing,
+    };
   };
-  const turn = p => {
-    const c = cos(inst.w), s = sin(inst.w);
+  const left = leg(0), right_ = leg(0.5);
+  const lean = walkAmp.mul(run.mul(0.16).add(0.04));
+  const twist = cos(turns.mul(Math.PI * 2)).mul(walkAmp).mul(-0.11);
+
+  const pivots = uniformArray(PIVOTS.map(p => new Vector3(...p)), 'vec3');
+  const pivot = i => pivots.element(i.toInt());
+  const rot = (p, o, a) => {
+    const q = p.sub(o), c = cos(a), s = sin(a);
+    return vec3(q.x, q.y.mul(c).sub(q.z.mul(s)), q.y.mul(s).add(q.z.mul(c))).add(o);
+  };
+  const about = (p, a) => { // round the upright axis
+    const c = cos(a), s = sin(a);
     return vec3(p.x.mul(c).add(p.z.mul(s)), p.y, p.z.mul(c).sub(p.x.mul(s)));
   };
-  const zero = vec3(0, 0, 0), ground = vec3(0, 0.12, 0);
+  const zero = vec3(0, 0, 0);
+  /** Position and normal of this vertex as the bone `part` would carry it. */
+  const bone = part => {
+    const is = v => part.equal(v);
+    const right = is(5).or(is(6)).or(is(9)).or(is(10)).or(is(12));
+    const isUA = is(3).or(is(5)), isFA = is(4).or(is(6)), isTh = is(7).or(is(9)), isSh = is(8).or(is(10)), isFt = is(11).or(is(12));
+    const isHead = is(2), upper = part.greaterThan(0.5).and(part.lessThan(6.5));
+    const thigh = select(right, right_.thigh, left.thigh), shin = select(right, right_.shin, left.shin);
+    const foot = select(right, right_.foot, left.foot), swing = select(right, right_.swing, left.swing);
+    let aUA = select(sitting, float(0.35), swing);
+    aUA = select(phone.and(right), float(0.4), aUA);
+    aUA = select(talk.and(right), sin(phase.mul(1.3)).mul(0.3).add(0.55), aUA);
+    aUA = select(shout, sin(phase.add(select(right, float(Math.PI), float(0)))).mul(0.35).add(2.5), aUA);
+    let aFA = run.mul(1.1).add(0.18).add(walkAmp.mul(0.2)).add(swing.mul(0.4));
+    aFA = select(sitting, float(0.75), aFA);
+    aFA = select(phone.and(right), float(1.7), aFA);
+    aFA = select(talk.and(right), sin(phase.mul(1.9)).mul(0.4).add(1.2), aFA);
+    aFA = select(shout, float(0.6), aFA);
+    const aHead = select(phone, float(-0.4), select(talk, sin(phase.mul(0.9)).mul(0.08), lean.mul(0.7)));
+    const own = select(isUA, aUA, select(isFA, aFA, select(isTh, thigh, select(isSh, shin, select(isFt, foot, select(isHead, aHead, float(0)))))));
+    // then what hangs from it: the fore arm on the upper arm, the shin on the thigh, the foot on shin and thigh
+    const p1 = select(isFA, select(right, float(5), float(3)), select(isSh, select(right, float(9), float(7)), select(isFt, select(right, float(10), float(8)), float(0))));
+    const a1 = select(isFA, aUA, select(isSh, thigh, select(isFt, shin, float(0))));
+    const p2 = select(right, float(9), float(7)), a2 = select(isFt, thigh, float(0));
+    // and for all above the hips, the lean and the turn of the trunk
+    const a3 = select(upper, lean.negate(), float(0)), a4 = select(upper, twist, float(0));
+    const chain = (v, o, o1, o2, o3) => about(rot(rot(rot(rot(v, o, own), o1, a1), o2, a2), o3, a3), a4);
+    return {
+      p: chain(positionGeometry, pivot(part), pivot(p1), pivot(p2), pivot(float(0))).add(vec3(0, select(sitting, float(0), rise), 0)),
+      n: chain(normalGeometry, zero, zero, zero, zero),
+    };
+  };
+  // only the models close by bend smoothly at their joints: far off, each vertex simply goes with its own bone
+  const a = bone(limb.x), other = smooth ? bone(limb.z) : a, share = smooth ? limb.w : float(0);
+
+  const turn = p => about(p, inst.w);
   const size = attribute('size', 'float');
-  let p = rot(rot(positionGeometry, pivot1, own), pivot2, parent);
-  p = rot(p, ground, lie);
+  const p = rot(smooth ? mix(a.p, other.p, share) : a.p, vec3(0, 0.12, 0), lie);
   // anyone almost in the lens is collapsed to a point (the shadow camera is far away, so shadows stay)
   const eyeY = clamp(cameraPosition.y, inst.y, inst.y.add(1.8));
   const inLens = cameraPosition.sub(vec3(inst.x, eyeY, inst.z)).length().lessThan(1.2);
   const position = select(inLens, inst.xyz, turn(p.mul(size)).add(inst.xyz));
-  let n = rot(rot(normalGeometry, zero, own), zero, parent);
-  n = turn(rot(n, zero, lie));
+  const n = turn(rot(smooth ? mix(a.n, other.n, share) : a.n, zero, lie));
 
   const m = new MeshLambertNodeMaterial();
   m.positionNode = position;
@@ -178,7 +218,7 @@ export class Figures {
     if (scene) addCulled(this);
     this._c = new Color();
   }
-  _twin(scene, geo, count, cast) {
+  _twin(scene, geo, count, cast, material = this.mesh.material) {
     const g = new InstancedBufferGeometry();
     g.setIndex(geo.index);
     for (const n of ['position', 'normal', 'limb']) g.setAttribute(n, geo.getAttribute(n));
@@ -189,17 +229,25 @@ export class Figures {
     ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => g.setAttribute(n, new InterleavedBufferAttribute(look, 3, i * 3)));
     g.setAttribute('size', new InterleavedBufferAttribute(look, 1, 12));
     g.instanceCount = 0;
-    const mesh = new Mesh(g, this.mesh.material);
+    const mesh = new Mesh(g, material);
     mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.castShadow = cast; mesh.visible = false;
     mesh.userData.source = this.mesh;
     if (cast) mesh.layers.set(SHADOW_LAYER);
     scene.add(mesh);
     return { mesh, inst, anim, look, range: [{ start: 0, count: 0 }, { start: 0, count: 0 }, { start: 0, count: 0 }] };
   }
-  /** The models for those near: data from people_models.js. */
-  dress(scene, models) {
+  /** The models for those near: data from people_models.js. Resolves when their shader is ready. */
+  dress(scene, models, renderer, camera) {
     const count = this.inst.count;
-    this.close = [crowdModel(models.PLAIN), crowdModel(models.PACK)].map((g) => this._twin(scene, g, count, false));
+    const smooth = crowdMaterial(true);
+    this.close = [crowdModel(models.PLAIN), crowdModel(models.PACK)].map((g) => this._twin(scene, g, count, false, smooth));
+    // built now, in the background, so that nothing stalls the first time someone comes close
+    return Promise.all(!renderer?.compileAsync ? [] : this.close.map((t) => {
+      t.mesh.visible = true;
+      const done = renderer.compileAsync(t.mesh, camera, scene);
+      t.mesh.visible = false;
+      return done;
+    })).catch((err) => console.warn('people shader', err));
   }
   /** Fills the twins for this frame's camera and shadow box (cullAll). */
   update(viewPlanes, castPlanes) {
@@ -228,7 +276,7 @@ export class Figures {
     }
     t.mesh.geometry.instanceCount = n;
     // with none it is compiled at load but not drawn; the near ones have the same shader
-    t.mesh.visible = this.mesh.visible && (which !== -2 && (n > 0 || which < 1));
+    t.mesh.visible = this.mesh.visible && which !== -2 && (n > 0 || which < 1); // with none it is not drawn
     if (n) { upload(t.inst, t.range[0], n * 4); upload(t.anim, t.range[1], n * 4); upload(t.look, t.range[2], n * 13); }
   }
   colour(i, skin, shirt, pants, hair, size = 1) {
@@ -241,7 +289,7 @@ export class Figures {
   set(i, x, y, z, yaw, phase, amp, pose, lie) {
     const a = this.inst.array, b = this.anim.array, o = i * 4;
     a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = yaw;
-    b[o] = phase; b[o + 1] = amp; b[o + 2] = pose; b[o + 3] = lie;
+    b[o] = phase; b[o + 1] += (amp - b[o + 1]) * 0.2; b[o + 2] = pose; b[o + 3] = lie; // the stride eases in and out
   }
   hide(i) { this.inst.array[i * 4 + 1] = -500; }
   flush() { this.inst.needsUpdate = true; this.anim.needsUpdate = true; }
@@ -254,7 +302,7 @@ export class People {
   constructor(game) {
     this.game = game;
     this.figures = new Figures(game.scene, CROWD);
-    if (game.scene && typeof window !== 'undefined') loadModels().then((m) => { this.figures.dress(game.scene, m); this.npc.figures.dress(game.scene, m); });
+    if (game.scene && typeof window !== 'undefined') loadModels().then((m) => { for (const f of [this.figures, this.npc.figures]) f.dress(game.scene, m, game.renderer, game.camera); });
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
@@ -887,7 +935,7 @@ export class People {
     }
     p.amp += (Math.min(1.15, speed * 0.55) - p.amp) * Math.min(1, dt * 8);
     // stride length grows with speed so feet match the ground
-    p.phase += step / (0.55 + speed * 0.16) * Math.PI;
+    p.phase += step / (0.72 + speed * 0.24) * Math.PI * 2;
     p.pose = 0;
     return d - step;
   }

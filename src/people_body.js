@@ -19,13 +19,13 @@ function decode(data) {
 /** An instanced body for Figures: position, normal and limb (part, colour slot). */
 export function crowdModel(data) {
   const { flat, info } = decode(data);
-  const limb = new Float32Array(info.length / 2);
-  for (let i = 0; i < info.length / 4; i++) { limb[i * 2] = info[i * 4]; limb[i * 2 + 1] = info[i * 4 + 1]; }
+  const limb = new Float32Array(info.length); // part, colour slot, second part, how much of it
+  for (let i = 0; i < info.length; i += 4) { limb[i] = info[i]; limb[i + 1] = info[i + 1]; limb[i + 2] = info[i + 2]; limb[i + 3] = info[i + 3] / 255; }
   const geo = new InstancedBufferGeometry();
   geo.setIndex(flat.getIndex());
   geo.setAttribute('position', flat.getAttribute('position'));
   geo.setAttribute('normal', flat.getAttribute('normal'));
-  geo.setAttribute('limb', new BufferAttribute(limb, 2));
+  geo.setAttribute('limb', new BufferAttribute(limb, 4));
   return geo;
 }
 

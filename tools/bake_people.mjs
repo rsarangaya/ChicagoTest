@@ -59,7 +59,8 @@ async function read(name) {
         : /Shirt|_Body/.test(mat) || /_Body/.test(mesh) ? SHIRT : /Pants|_Legs/.test(mat) || /_Legs/.test(mesh) ? PANTS
           : /_Head/.test(mesh) ? HAIR : DARK;
       // long trousers: the worker model wears shorts
-      const covered = slot === SKIN && (a[0] === P.shinL || a[0] === P.shinR) ? PANTS : slot;
+      const leg = a[0] === P.shinL || a[0] === P.shinR || a[0] === P.thighL || a[0] === P.thighR;
+      const covered = leg && slot !== DARK ? PANTS : slot;
       verts.push({ p: turn(v), part: a[0], other: b?.[0] ?? a[0], blend: b ? b[1] / (a[1] + b[1]) : 0, slot: covered });
     }
     const idx = o.geometry.index;

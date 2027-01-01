@@ -244,3 +244,8 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
 ## Branches (owner, 2027-01-01)
 - `A`: a frozen save of build 0594696, perhaps the base map for a separate fighting game later. Don't push to it.
 - `B`: the live branch. A push to B deploys (.github/workflows/pages.yml). `main` no longer deploys.
+
+## Released 2027-01-01: pedestrian walk fixed (owner: "legs look broken, movement cleaner like Apex")
+- The right foot turned about the hip instead of the knee, and the downloaded models had one bone per vertex. New walk and run in people.js
+  `crowdMaterial`: planted feet with solved knees, level soles, hip bob, lean and counter-turn, opposite arm swing, eased starts and stops;
+  joints blend on the close-up models (precompiled when they arrive). Branch `A` still has the old walk.
