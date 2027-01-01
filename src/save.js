@@ -1,6 +1,7 @@
 // Saves and options in localStorage. Everything read back is checked: storage may be blocked, edited or old.
 // No three.js here, so tools/test_save.mjs can run it in node.
 export const VERSION = 1;
+const START_MONEY = 20; // money.js's: this file is run without three.js
 export const SLOTS = ['auto', '1', '2', '3'];
 export const DEFAULT_OPTIONS = { fullscreen: true, ctrlSlide: false, invertY: false, rawMouse: true, voice: true };
 const KEY = (id) => `chicago.save.${id}`;
@@ -22,16 +23,12 @@ export function validate(raw, inCity = () => true) {
   const vehicle = v && TYPES.includes(v.type) && spot(v)
     ? { type: v.type, x: v.x, y: height(v.y), z: v.z, yaw: yaw(v.yaw), color: num(v.color, 0, 0xffffff) ? v.color : undefined,
       kind: v.kind === 1 || v.kind === 2 || v.kind === 3 || v.kind === 4 ? v.kind : 0 } : null; // saves from before kinds: a sedan
-  const best = {};
-  if (raw.best && typeof raw.best === 'object') {
-    for (const [id, t] of Object.entries(raw.best)) if (/^\w{1,20}$/.test(id) && num(t, 0.01, 1e6)) best[id] = t;
-  }
   return {
     v: VERSION, date: raw.date, play: num(raw.play, 0, 1e9) ? raw.play : 0, place: str(raw.place, 60) || 'Chicago',
     x: here ? raw.x : null, y: here ? height(raw.y) : undefined, z: here ? raw.z : null, yaw: yaw(raw.yaw),
     vehicle, inVehicle: !!vehicle && here && raw.inVehicle === true && vehicle.type !== 'boat',
     visited: Array.isArray(raw.visited) ? [...new Set(raw.visited.filter((n) => typeof n === 'string' && n.length < 80))].slice(0, 2000) : [],
-    best,
+    money: num(raw.money, 0, 1e9) ? raw.money : START_MONEY,
   };
 }
 
@@ -131,10 +128,9 @@ export function capture(game, now = Date.now()) {
     // a flying helicopter comes back standing where the player does
     if (vehicle && !settled(car)) vehicle = { ...vehicle, x: x + 4, y, z };
   }
-  const best = { ...(game.missions?.best ?? {}) };
   return {
     v: VERSION, date: now, play: Math.round(game.playTime ?? 0), place: game.hud?.placeName?.(x, z, y) ?? 'Chicago',
-    x, y, z, yaw, vehicle, inVehicle, visited: [...(game.hud?.visited ?? [])], best,
+    x, y, z, yaw, vehicle, inVehicle, visited: [...(game.hud?.visited ?? [])], money: game.money ?? START_MONEY,
   };
 }
 
@@ -164,7 +160,7 @@ function pieces(city, x, z) {
   return `${have} of ${want} pieces at ${Math.round(x)}, ${Math.round(z)}`;
 }
 
-/** Puts the run into the state of `data` (validated, or newRun()). Missions and rides end; settings stay. */
+/** Puts the run into the state of `data` (validated, or newRun()). Rides end; settings stay. */
 export async function restore(game, data) {
   const { player: P, vehicles: veh } = game, spawn = game.spawn;
   const lost = data.x === null;
@@ -179,7 +175,6 @@ export async function restore(game, data) {
   for (const v of [veh?.lastUsed, game.startCar]) if (v) veh.release?.(v);
   game.startCar = null;
   P.reset(x, z, lost ? undefined : data.y, yaw);
-  game.missions?.reset?.(P.pos);
   const s = data.vehicle;
   if (veh && s && Math.hypot(s.x - x, s.z - z) < 2400) {
     const v = veh.spawn(s.type, s.x, s.z, s.yaw, s.color, s.kind);
@@ -198,18 +193,14 @@ export async function restore(game, data) {
   game.cam?.snap?.(yaw);
   game.playTime = data.play;
   game.hud?.setVisited?.(data.visited);
-  for (const [id, t] of Object.entries(data.best ?? {})) {
-    const best = game.missions?.best;
-    if (!best || best[id] <= t) continue;
-    best[id] = t;
-    try { globalThis.localStorage?.setItem(`chicago.best.${id}`, t.toFixed(2)); } catch { /* private mode */ }
-  }
+  game.money = data.money ?? START_MONEY;
+  if (game.combat) { game.health = 100; game.combat.down = 0; game.combat.refill(); }
   return !lost;
 }
 
 export function newRun(spawn) {
   return {
-    fresh: true, play: 0, x: spawn.x, z: spawn.z, yaw: spawn.yaw, visited: [], best: {}, inVehicle: false,
+    fresh: true, play: 0, x: spawn.x, z: spawn.z, yaw: spawn.yaw, visited: [], money: START_MONEY, inVehicle: false,
     // a car to take, on the plaza beside the sidewalk, out of the traffic
     vehicle: { type: 'car', x: 147, z: 57, yaw: spawn.yaw },
   };

@@ -1,5 +1,5 @@
 // Pedestrians: one instanced draw, limbs animated in the vertex shader from body.js pivots.
-// States: walk, wait at crossing, chat, sit, phone, run, knocked, angry driver, and on the CTA: wait, board, ride, leave.
+// States: walk, wait at crossing, chat, sit, phone, run, knocked, fight, dead, angry driver, and on the CTA: wait, board, ride, leave.
 import {
   Mesh, BufferGeometry, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
@@ -13,6 +13,8 @@ import { addCulled, SHADOW_LAYER } from './cull.js';
 import { putMatrix, addInteract, ready, clock, level, APART } from './traffic.js';
 import { onRails, railsBetween, railsNear } from './rails.js';
 import { Npc } from './npc.js';
+import { earn } from './money.js';
+import { crowdModel, loadModels } from './people_body.js';
 
 export const POSE = { walk: 0, sit: 1, phone: 2, talk: 3, shout: 4 };
 export const CROWD = 176;
@@ -141,6 +143,9 @@ function crowdMaterial() {
   return m;
 }
 
+const HEALTH = 100, DEADLY = 8, BODY_STAYS = 20; // two punches' worth, m/s of the player's car, s
+const FIGHTERS = 0.35; // of those hurt, how many hit back
+const CLOSE = 35; // m: nearer than this, the models
 const REACH = 1.6; // m around a person's middle: raised arms, lying down
 function upload(buffer, range, count) {
   range.count = count;
@@ -166,47 +171,64 @@ export class Figures {
     this.mesh.frustumCulled = false; this.mesh.castShadow = true; this.mesh.receiveShadow = true;
     // this mesh is what set() writes to; two twins of it are drawn, with those in view and those casting into the
     // sun's near shadow map (cull.js)
-    this.twins = !scene ? [] : [false, true].map((cast) => {
-      const g = new InstancedBufferGeometry();
-      g.setIndex(geo.index);
-      for (const n of ['position', 'normal', 'limb']) g.setAttribute(n, geo.getAttribute(n));
-      // static usage: with DynamicDrawUsage three uploads the whole buffer every frame
-      const inst = new InstancedBufferAttribute(new Float32Array(count * 4), 4), anim = new InstancedBufferAttribute(new Float32Array(count * 4), 4), look = new InstancedInterleavedBuffer(new Float32Array(count * 13), 13);
-      g.setAttribute('inst', inst);
-      g.setAttribute('anim', anim);
-      ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => g.setAttribute(n, new InterleavedBufferAttribute(look, 3, i * 3)));
-      g.setAttribute('size', new InterleavedBufferAttribute(look, 1, 12));
-      g.instanceCount = 0;
-      const mesh = new Mesh(g, this.mesh.material);
-      mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.castShadow = cast; mesh.visible = false;
-      mesh.userData.source = this.mesh;
-      if (cast) mesh.layers.set(SHADOW_LAYER);
-      scene.add(mesh);
-      return { mesh, inst, anim, look, range: [{ start: 0, count: 0 }, { start: 0, count: 0 }, { start: 0, count: 0 }] };
-    });
+    // two twins draw it: those in view and those casting into the sun's near shadow map. Close to the camera the
+    // downloaded models take over from this plain shape, two kinds of them, once they have come in.
+    this.eye = null; this.close = null;
+    this.twins = !scene ? [] : [false, true].map((cast) => this._twin(scene, geo, count, cast));
     if (scene) addCulled(this);
     this._c = new Color();
   }
+  _twin(scene, geo, count, cast) {
+    const g = new InstancedBufferGeometry();
+    g.setIndex(geo.index);
+    for (const n of ['position', 'normal', 'limb']) g.setAttribute(n, geo.getAttribute(n));
+    // static usage: with DynamicDrawUsage three uploads the whole buffer every frame
+    const inst = new InstancedBufferAttribute(new Float32Array(count * 4), 4), anim = new InstancedBufferAttribute(new Float32Array(count * 4), 4), look = new InstancedInterleavedBuffer(new Float32Array(count * 13), 13);
+    g.setAttribute('inst', inst);
+    g.setAttribute('anim', anim);
+    ['cSkin', 'cShirt', 'cPants', 'cHair'].forEach((n, i) => g.setAttribute(n, new InterleavedBufferAttribute(look, 3, i * 3)));
+    g.setAttribute('size', new InterleavedBufferAttribute(look, 1, 12));
+    g.instanceCount = 0;
+    const mesh = new Mesh(g, this.mesh.material);
+    mesh.frustumCulled = false; mesh.receiveShadow = true; mesh.castShadow = cast; mesh.visible = false;
+    mesh.userData.source = this.mesh;
+    if (cast) mesh.layers.set(SHADOW_LAYER);
+    scene.add(mesh);
+    return { mesh, inst, anim, look, range: [{ start: 0, count: 0 }, { start: 0, count: 0 }, { start: 0, count: 0 }] };
+  }
+  /** The models for those near: data from people_models.js. */
+  dress(scene, models) {
+    const count = this.inst.count;
+    this.close = [crowdModel(models.PLAIN), crowdModel(models.PACK)].map((g) => this._twin(scene, g, count, false));
+  }
   /** Fills the twins for this frame's camera and shadow box (cullAll). */
   update(viewPlanes, castPlanes) {
-    this._gather(this.twins[0], viewPlanes);
-    this._gather(this.twins[1], castPlanes);
+    const near = this.close && this.eye;
+    this._gather(this.twins[0], viewPlanes, near ? 0 : -1);
+    if (this.close) for (let k = 0; k < 2; k++) this._gather(this.close[k], viewPlanes, near ? k + 1 : -2);
+    this._gather(this.twins[1], castPlanes, -1);
   }
-  _gather(t, P) {
-    const A = this.inst.array, B = this.anim.array, L = this.look.array;
+  /** `which`: -1 everyone, 0 those far, 1 and 2 those near in body one or two, -2 nobody. */
+  _gather(t, P, which) {
+    const A = this.inst.array, B = this.anim.array, L = this.look.array, eye = this.eye;
     const a = t.inst.array, b = t.anim.array, l = t.look.array;
     let n = 0;
-    for (let i = 0, count = this.geometry.instanceCount; i < count; i++) {
+    for (let i = 0, count = which === -2 ? 0 : this.geometry.instanceCount; i < count; i++) {
       const o = i * 4, x = A[o], y = A[o + 1] + 0.9, z = A[o + 2];
       // hidden, or wholly outside one of the four sides
       if (y < -400 || P[0] * x + P[1] * y + P[2] * z + P[3] < -REACH || P[4] * x + P[5] * y + P[6] * z + P[7] < -REACH
         || P[8] * x + P[9] * y + P[10] * z + P[11] < -REACH || P[12] * x + P[13] * y + P[14] * z + P[15] < -REACH) continue;
+      if (which >= 0) {
+        const near = (x - eye.x) ** 2 + (y - eye.y) ** 2 + (z - eye.z) ** 2 < CLOSE * CLOSE;
+        if (which === 0 ? near : !near || (i % 3 === 0) !== (which === 2)) continue;
+      }
       for (let k = 0; k < 4; k++) { a[n * 4 + k] = A[o + k]; b[n * 4 + k] = B[o + k]; }
       for (let k = 0; k < 13; k++) l[n * 13 + k] = L[i * 13 + k];
       n++;
     }
     t.mesh.geometry.instanceCount = n;
-    t.mesh.visible = this.mesh.visible; // (with none it is compiled at load but not drawn)
+    // with none it is compiled at load but not drawn; the near ones have the same shader
+    t.mesh.visible = this.mesh.visible && (which !== -2 && (n > 0 || which < 1));
     if (n) { upload(t.inst, t.range[0], n * 4); upload(t.anim, t.range[1], n * 4); upload(t.look, t.range[2], n * 13); }
   }
   colour(i, skin, shirt, pants, hair, size = 1) {
@@ -232,10 +254,11 @@ export class People {
   constructor(game) {
     this.game = game;
     this.figures = new Figures(game.scene, CROWD);
+    if (game.scene && typeof window !== 'undefined') loadModels().then((m) => { this.figures.dress(game.scene, m); this.npc.figures.dress(game.scene, m); });
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
-        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false });
+        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false, hp: HEALTH, ground: 0, benched: false, foe: false });
       this.figures.hide(i);
     }
     const bench = boxes([
@@ -447,7 +470,7 @@ export class People {
 
   /** Whoever would be inside someone or something is drawn (and stays) a step aside until the way is clear. */
   _avoid(dt, p) {
-    if (p.state === 'ride' || p.state === 'alight' || p.state === 'knocked' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
+    if (p.state === 'ride' || p.state === 'alight' || p.state === 'knocked' || p.state === 'dead' || p.state === 'sit' || (p.state === 'board' && p.leg)) { p.ox = p.oz = 0; return; }
     if (p.ox || p.oz) {
       const ease = Math.exp(-0.9 * dt);
       p.ox *= ease; p.oz *= ease;
@@ -685,13 +708,14 @@ export class People {
 
   _reset(p, state) {
     p.ox = p.oz = 0; p.walled = false;
+    p.hp = HEALTH; p.foe = false;
     p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null; p.seat = p.door = 0;
     p.phase = this.rand() * 6.28;
     this._dress(p);
   }
 
   remove(p) {
-    if (p.state === 'sit') { this.benches.instanceMatrix.array.fill(0, p.i * 16, p.i * 16 + 16); this.benches.instanceMatrix.needsUpdate = true; }
+    if (p.state === 'sit' || p.benched) { this.benches.instanceMatrix.array.fill(0, p.i * 16, p.i * 16 + 16); this.benches.instanceMatrix.needsUpdate = true; p.benched = false; }
     p.state = null;
     p.search = null;
     this.figures.hide(p.i);
@@ -906,11 +930,79 @@ export class People {
     if (this.rand() < dt * 0.004 && !p.crossing && this._paved(p.x, p.z)) { p.state = 'phone'; p.t = 4 + this.rand() * 8; }
   }
 
+  /** The player's blow from (x, y, z) towards (dx, dz): whoever is nearest in front takes it. */
+  punch(x, y, z, dx, dz, hurt = 50, reach = 1.9) {
+    let best = null, bd = reach;
+    for (const p of this.list) {
+      if (!this._target(p) || Math.abs(p.y - y) > 1.2) continue;
+      const ex = p.x - x, ez = p.z - z, d = Math.hypot(ex, ez);
+      if (d >= bd || (d > 0.8 && (ex * dx + ez * dz) / d < 0.5)) continue;
+      best = p; bd = d;
+    }
+    if (best) this.damage(best, hurt, dx, dz);
+    return best;
+  }
+
+  _target(p) { return !!p.state && p.state !== 'dead' && p.state !== 'ride' && p.state !== 'alight'; }
+
+  /** The first person on the ray (o, unit d) within max: { person, t, head }, or null. */
+  aimed(o, d, max) {
+    let best = null, bt = max, high = false;
+    const flat = d.x * d.x + d.z * d.z || 1;
+    for (const p of this.list) {
+      if (!this._target(p)) continue;
+      // nearest the upright line through them, then whether the bullet passes between their feet and head
+      const t = ((p.x - o.x) * d.x + (p.z - o.z) * d.z) / flat;
+      if (t < 0 || t >= bt || Math.hypot(o.x + d.x * t - p.x, o.z + d.z * t - p.z) > 0.38) continue;
+      const h = o.y + d.y * t - p.y;
+      const top = p.state === 'knocked' ? 0.8 : p.state === 'sit' ? 1.4 : 1.85;
+      if (h < 0 || h > top) continue;
+      best = p; bt = t; high = top > 1 && h > top - 0.33;
+    }
+    return best ? { person: best, t: bt, head: high } : null;
+  }
+
+  /** Harm to one of them, pushed towards (dx, dz). Some who live through it come for the player. */
+  damage(p, n, dx, dz) {
+    if ((p.hp -= n) <= 0) { this.kill(p, dx * 3, dz * 3); return; }
+    if (p.plat || p.train || p.state === 'leave' || p.y >= 2) return; // on a platform they only take it
+    if (p.state === 'sit') p.benched = true;
+    if (p.state !== 'fight') p.foe = this.rand() < FIGHTERS;
+    p.state = 'knocked'; p.t = 0; p.vx = dx * 3; p.vz = dz * 3; p.vy = 2;
+    p.yaw = Math.atan2(dx, dz);
+  }
+
+  /** A shot at (x, z): everyone on the street within r makes off. */
+  panic(x, z, r) {
+    for (const p of this.list) {
+      if (p.state !== 'walk' && p.state !== 'chat' && p.state !== 'phone' && p.state !== 'sit' && p.state !== 'run') continue;
+      if (p.plat || p.y >= 2) continue;
+      const ex = p.x - x, ez = p.z - z, d = Math.hypot(ex, ez);
+      if (d > r) continue;
+      if (p.state === 'sit') p.benched = true;
+      if (p.buddy) { p.buddy.buddy = null; p.buddy.t = 0; p.buddy = null; }
+      p.state = 'run'; p.t = 2 + this.rand() * 2; p.vx = ex / (d || 1) * 6; p.vz = ez / (d || 1) * 6; p.vy = 0;
+    }
+  }
+
+  /** Dead where they are (thrown at vx, vz), and their money is the player's. */
+  kill(p, vx, vz) {
+    if (p.state === 'sit') p.benched = true;
+    if (p.buddy) { p.buddy.buddy = null; p.buddy.t = 0; p.buddy = null; }
+    // the floor under them: knocked down, they may be in the air
+    p.ground = p.state === 'knocked' || p.state === 'run' ? p.ty ?? 0.12 : p.y;
+    p.state = 'dead'; p.t = 0; p.vx = vx; p.vz = vz; p.vy = 2; p.amp = 0; p.pose = 0; p.search = null;
+    const n = 5 + Math.floor(this.rand() * 36);
+    earn(this.game, n);
+    this.game.hud?.toast?.(`+$${n}`);
+    this.game.audio?.chime?.('check');
+  }
+
   /** Jump clear of cars and a sprinting player; get knocked down if a car arrives anyway. */
   _danger(p) {
-    if (p.y > 2 || p.state === 'knocked') return;
+    if (p.y > 2 || p.state === 'knocked' || p.state === 'dead') return;
     const tr = this.game.traffic, P = this.game.player;
-    let ax = 0, az = 0, hit = 0, hvx = 0, hvz = 0;
+    let ax = 0, az = 0, hit = 0, hvx = 0, hvz = 0, mine = false;
     const test = (x, z, vx, vz, reach) => {
       const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz), v = Math.hypot(vx, vz);
       if (v < 2.5) return;
@@ -930,14 +1022,22 @@ export class People {
     }
     if (P) {
       const v = P.mode === 'car' ? P.vehicle : null;
-      if (v) { if (Math.abs(v.pos.y - p.y) < APART) test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6); }
+      if (v) {
+        if (Math.abs(v.pos.y - p.y) < APART) {
+          const before = hit;
+          hit = 0;
+          test(v.pos.x, v.pos.z, v.vel.x, v.vel.z, 2.6);
+          if (hit) mine = true; else hit = before;
+        }
+      }
       else if (P.mode === 'foot' && Math.abs(P.pos.y - p.y) < 1.5 && Math.hypot(P.vel.x, P.vel.z) > 8) {
         const dx = p.x - P.pos.x, dz = p.z - P.pos.z, d = Math.hypot(dx, dz);
         if (d < 2.2 && dx * P.vel.x + dz * P.vel.z > 0) { ax = dx / (d || 1); az = dz / (d || 1); }
       }
     }
     if (p.state === 'sit') this.benches.instanceMatrix.needsUpdate = true;
-    if (hit) {
+    if (mine && hit >= DEADLY) this.kill(p, hvx * 0.6, hvz * 0.6);
+    else if (hit) {
       p.state = 'knocked'; p.t = 0; p.vx = hvx * 0.6; p.vz = hvz * 0.6; p.vy = 3;
       p.yaw = Math.atan2(-hvx, -hvz) + Math.PI;
     } else if ((ax || az) && p.state !== 'run') {
@@ -972,9 +1072,30 @@ export class People {
         p.y = Math.max(p.ty ?? 0.12, p.y + p.vy * dt);
         p.yaw += wrap(Math.atan2(-p.vx, -p.vz) - p.yaw) * Math.min(1, dt * 14);
         p.amp = 1.15; p.pose = 0; p.phase += dt * 13;
-        p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt);
+        if (p.t < 1) { p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt); }
         if (p.t <= 0) this._rejoin(p);
         break;
+      case 'dead': {
+        p.t += dt;
+        const drag = Math.exp(-3 * dt);
+        p.x += p.vx * dt; p.z += p.vz * dt; p.vx *= drag; p.vz *= drag;
+        p.vy -= 16 * dt;
+        p.y = Math.max(p.ground, p.y + p.vy * dt);
+        p.lie = Math.min(1.5, p.t * 6);
+        if (p.t > BODY_STAYS) this.remove(p);
+        break;
+      }
+      case 'fight': {
+        const P = this.game.player;
+        p.t -= dt; p.cool -= dt;
+        const d = P ? Math.hypot(P.pos.x - p.x, P.pos.z - p.z) : Infinity;
+        if (p.t <= 0 || d > 30 || P.mode !== 'foot' || Math.abs(P.pos.y - p.y) > 1.5) { p.foe = false; p.pose = 0; this._rejoin(p); break; }
+        if (d > 1.1) { p.pose = 0; this._walkTo(p, P.pos.x, P.pos.z, 3.6, dt); break; }
+        p.amp = 0; p.pose = POSE.shout; p.phase += dt * 11;
+        p.yaw = Math.atan2(-(P.pos.x - p.x), -(P.pos.z - p.z));
+        if (p.cool <= 0) { p.cool = 1; this.game.combat?.hurt(7); this.game.audio?.burst?.(200, 1, 0.09, 0.3, 'lowpass'); }
+        break;
+      }
       case 'knocked': {
         p.t += dt;
         const drag = Math.exp(-3 * dt);
@@ -983,7 +1104,10 @@ export class People {
         p.y = Math.max(p.y > 0.05 ? 0.02 : p.y, p.y + p.vy * dt);
         p.lie = p.t < 2.6 ? Math.min(1.5, p.t * 6) : Math.max(0, 1.5 - (p.t - 2.6) * 1.8);
         p.amp = 0.3 * Math.max(0, 1 - p.t); p.pose = 0;
-        if (p.t > 3.6) { p.lie = 0; this._rejoin(p); }
+        if (p.t > 3.6) {
+          p.lie = 0;
+          if (p.foe) { p.state = 'fight'; p.t = 15; p.cool = 0.5; } else this._rejoin(p);
+        }
         break;
       }
       case 'pwait':
@@ -1141,6 +1265,7 @@ export class People {
     const game = this.game, focus = game.player?.focus ?? game.player?.pos;
     if (!focus) return;
     this.frame++;
+    this.figures.eye = this.npc.figures.eye = game.camera?.position ?? null;
     const fx = focus.x, fz = focus.z;
     let cx = 0, cz = 0;
     if (game.camera) { game.camera.getWorldDirection(this._dir); const l = Math.hypot(this._dir.x, this._dir.z) || 1; cx = this._dir.x / l; cz = this._dir.z / l; }
@@ -1167,7 +1292,7 @@ export class People {
       if (p.state !== 'ride' && p.state !== 'alight' && ((this.frame + i) & 1) === 0) this._danger(p);
       const x0 = p.x, z0 = p.z, s0 = p.s, e0 = p.e;
       this._step(p, dt);
-      if (tracks?.nearby(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked') this._tracks(tracks, p, x0, z0, s0, e0, dt);
+      if (tracks?.nearby(p.x, p.z) && p.y < 2 && p.state && p.state !== 'ride' && p.state !== 'alight' && p.state !== 'knocked' && p.state !== 'dead') this._tracks(tracks, p, x0, z0, s0, e0, dt);
     }
     const head = this.head, next = this.next;
     head.fill(-1);

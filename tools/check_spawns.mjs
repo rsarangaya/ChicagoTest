@@ -11,7 +11,6 @@ import { SITES, clearedRing } from '../src/sites.js';
 import { Vehicles, HARBOURS, PADS, START_PAD, PAD_REACH } from '../src/vehicles.js';
 import { WATER_Y } from '../src/player.js';
 import { FIELDS } from '../src/airports_data.js';
-import { Missions, MISSIONS } from '../src/missions.js';
 
 const arg = (n) => process.argv.find((a) => a.startsWith(`--${n}`))?.split('=')[1] ?? (process.argv.includes(`--${n}`) ? '' : undefined);
 const realFetch = globalThis.fetch;
@@ -273,23 +272,6 @@ for (const a of anchors) {
   console.log(`${bad.length ? 'FAIL' : 'ok  '} ${a.name} at ${a.x.toFixed(0)},${a.z.toFixed(0)}${spots[0] ? ` -> ${spots[0].x.toFixed(1)},${spots[0].z.toFixed(1)}` : ''}`);
   for (const b of bad) console.log(`       ${b}`);
   if (bad.length && arg('find') !== undefined) console.log(`       suggestion: ${await suggest(a)}`);
-}
-// the boats and helicopters the missions bring: placed by the mission code, with the player already aboard
-for (const [id, type, from, to] of [['river', 'boat', (m) => m.vehicleAt, (m) => m.points[0]], ['sky', 'heli', (m) => m.start, (m) => m.points[0]],
-  ['grand', 'boat', (m) => m.points[5], (m) => m.points[6]], ['grand', 'heli', (m) => m.points[8], (m) => m.points[10]]]) {
-  const name = `mission ${id} ${type}`, i = MISSIONS.findIndex((m) => m.id === id);
-  if (only !== undefined && name !== only) continue;
-  const a = { ...from(MISSIONS[i]) }, W = await world(a.x, a.z), V = vehicles(W.col);
-  const game = { scene: V.game.scene, col: W.col, city: V.game.city, player: V.game.player, vehicles: V };
-  const M = new Missions(game);
-  M.active = i;
-  const v = M._board(type, a, to(MISSIONS[i]), false), at = { x: v.pos.x, z: v.pos.z, yaw: v.yaw };
-  V.release(v);
-  // nobody has to walk to these
-  const bad = (type === 'boat' ? checkBoat : checkHeli)(W, V, at).filter((why) => !/bank|on foot/.test(why));
-  if (bad.length) failed++;
-  console.log(`${bad.length ? 'FAIL' : 'ok  '} ${name} at ${at.x.toFixed(1)},${at.z.toFixed(1)}`);
-  for (const b of bad) console.log(`       ${b}`);
 }
 console.log(failed ? `${failed} places are wrong` : 'every boat and helicopter place is good');
 process.exit(failed ? 1 : 0);

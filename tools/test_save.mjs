@@ -8,12 +8,12 @@ const memory = (init = {}) => {
   const m = new Map(Object.entries(init));
   return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); }, map: m };
 };
-const good = { v: VERSION, date: 1000, play: 90, place: 'Navy Pier', x: 100, y: 0.1, z: 50, yaw: 1, vehicle: { type: 'car', x: 110, y: 0, z: 50, yaw: 2 }, inVehicle: true, visited: ['Navy Pier'], best: { plaza: 40 } };
+const good = { v: VERSION, date: 1000, play: 90, place: 'Navy Pier', x: 100, y: 0.1, z: 50, yaw: 1, vehicle: { type: 'car', x: 110, y: 0, z: 50, yaw: 2 }, inVehicle: true, visited: ['Navy Pier'], money: 75 };
 const inCity = (x, z) => Math.abs(x) < 5000 && Math.abs(z) < 5000;
 
 {
   const d = validate(good, inCity);
-  check('a good save reads back', d.x === 100 && d.vehicle.type === 'car' && d.inVehicle && d.visited[0] === 'Navy Pier' && d.best.plaza === 40);
+  check('a good save reads back', d.x === 100 && d.vehicle.type === 'car' && d.inVehicle && d.visited[0] === 'Navy Pier' && d.money === 75);
   check('old or unknown version refused', validate({ ...good, v: 0 }) === null && validate({ ...good, v: 2 }) === null);
   check('junk refused', [null, 5, 'x', [], {}, { v: 1 }].every((r) => validate(r) === null));
   const nan = validate({ ...good, x: NaN, yaw: 'north', play: -4, y: 1e9 }, inCity);
@@ -21,7 +21,7 @@ const inCity = (x, z) => Math.abs(x) < 5000 && Math.abs(z) < 5000;
   const far = validate({ ...good, x: 9000, vehicle: { type: 'car', x: 9000, z: 0 } }, inCity);
   check('out of the city: no spot, no vehicle', far.x === null && far.vehicle === null);
   check('unknown vehicle dropped', validate({ ...good, vehicle: { type: 'tank', x: 0, z: 0 } }).vehicle === null);
-  check('bad lists and times cleaned', (() => { const r = validate({ ...good, visited: [1, 'a', 'a', null], best: { plaza: -1, 'a b': 3, fare: 'x', river: 12 } }); return r.visited.join() === 'a' && Object.keys(r.best).join() === 'river'; })());
+  check('bad lists and money cleaned', (() => { const r = validate({ ...good, visited: [1, 'a', 'a', null], money: -5 }); return r.visited.join() === 'a' && r.money === 20; })());
 }
 {
   const s = memory({ 'chicago.save.1': '{not json', 'chicago.save.2': JSON.stringify(good), 'chicago.save.auto': JSON.stringify({ ...good, date: 2000 }) });
@@ -64,7 +64,7 @@ function mock() {
     spawn: { x: 141.9, z: 42, yaw: -0.18 }, player, vehicles, playTime: 61.4,
     city: { prefetch: () => Promise.resolve(), ready: () => true },
     train: { riding: null }, traffic: { buses: { riding: null, near: null } },
-    missions: { best: { plaza: 50 }, reset: () => calls.push(['missions']) },
+    money: 50,
     hud: { visited: new Set(['Uptown']), placeName: () => 'Uptown', reset() {}, setVisited(v) { this.visited = new Set(v); } },
   };
   return { game, player, vehicles, calls };
@@ -73,7 +73,7 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
 {
   const { game, player, vehicles } = mock();
   let d = roundTrip(game);
-  check('on foot: where you stand', d.x === 10 && d.z === 20 && d.yaw === 0.5 && d.vehicle === null && d.play === 61 && d.place === 'Uptown' && d.visited[0] === 'Uptown' && d.best.plaza === 50);
+  check('on foot: where you stand', d.x === 10 && d.z === 20 && d.yaw === 0.5 && d.vehicle === null && d.play === 61 && d.place === 'Uptown' && d.visited[0] === 'Uptown' && d.money === 50);
   for (const [what, set] of [['swimming', { state: 'swim', grounded: false }], ['in the air', { state: 'air', grounded: false }], ['on a train', { riding: true }], ['seated', { sitting: {} }]]) {
     const m = mock();
     Object.assign(m.player, set);
@@ -106,15 +106,13 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   vehicles.enter(old);
   game.train.riding = {}; game.traffic.buses.riding = {};
   const ok = await restore(game, validate(good));
-  check('load: rides and missions end', ok && !game.train.riding && !game.traffic.buses.riding && calls.some((c) => c[0] === 'missions'));
+  check('load: rides end', ok && !game.train.riding && !game.traffic.buses.riding);
   check('load: place, car, progress', calls.find((c) => c[0] === 'reset')[1] === 100 && vehicles.current?.pos.x === 110 && !vehicles.list.includes(old) && game.playTime === 90 && game.hud.visited.has('Navy Pier'));
-  check('load keeps the better time', game.missions.best.plaza === 40);
-  await restore(game, validate({ ...good, best: { plaza: 99 } }));
-  check('never a worse one', game.missions.best.plaza === 40);
+  check('load brings the money back', game.money === 75);
   const found = await restore(game, validate({ ...good, x: NaN }));
   check('a lost spot goes to the start', !found && calls.filter((c) => c[0] === 'reset').at(-1)[1] === 141.9);
   await restore(game, newRun(game.spawn));
-  check('new game: start spot, parked car, progress cleared, best kept', game.playTime === 0 && !vehicles.current && game.startCar?.pos.x === 147 && game.hud.visited.size === 0 && game.missions.best.plaza === 40);
+  check('new game: start spot, parked car, progress and money cleared', game.playTime === 0 && !vehicles.current && game.startCar?.pos.x === 147 && game.hud.visited.size === 0 && game.money === 20);
   game.city.prefetch = () => Promise.reject(new Error('offline'));
   check('a map that will not load is an error, not a move', await restore(game, validate(good)).then(() => false, () => true));
 }

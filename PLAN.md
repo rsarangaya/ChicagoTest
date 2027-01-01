@@ -63,6 +63,9 @@ paying for the train, bus, taxis and such.
 5. **Military:** soldiers, vehicles and a guarded site or two; same local reaction as the police.
 All within the budgets below: instanced people, combat logic only near the player, sounds made in code.
 
+**Premade models (owner, 2026-12-31):** use downloaded models for the people and weapons. This replaces "no model files" for those two only:
+CC0 licence, shrunk and packed, people still drawn instanced, loaded after the first screen. Textures and sounds stay generated in code.
+
 Open questions for the owner (ask before building step 1):
 - How does the player earn money without quests? (Suggestion: optional taxi or delivery work from the phone, found money, robberies.)
 - Do the missions already in the game (`src/missions.js`) stay, or go?

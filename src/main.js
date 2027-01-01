@@ -30,7 +30,7 @@ const start = view ? { x: view[0] || 0, z: view[2] || 0 } : SPAWN;
 
 // optional modules of the other owners; view mode works without them
 const modules = import.meta.glob(['./input.js', './camera.js', './player.js', './vehicles.js', './traffic.js', './people.js',
-  './train.js', './missions.js', './hud.js', './audio.js', './landmarks.js', './body.js', './subway.js']);
+  './train.js', './money.js', './combat.js', './hud.js', './audio.js', './landmarks.js', './body.js', './subway.js']);
 const load = (name) => {
   const f = modules[`./${name}.js`];
   if (!f) { console.warn(`module ${name}.js is missing`); return Promise.resolve({}); }
@@ -38,8 +38,8 @@ const load = (name) => {
 };
 
 const SYSTEMS = [['input', 'input', 'Input'], ['subway', 'subway', 'Subway'], ['player', 'player', 'Player'], ['vehicles', 'vehicles', 'Vehicles'],
-  ['traffic', 'traffic', 'Traffic'], ['people', 'people', 'People'], ['train', 'train', 'Train'],
-  ['missions', 'missions', 'Missions'], ['cam', 'camera', 'CameraRig'], ['hud', 'hud', 'Hud'], ['audio', 'audio', 'Audio']];
+  ['traffic', 'traffic', 'Traffic'], ['people', 'people', 'People'], ['train', 'train', 'Train'], ['combat', 'combat', 'Combat'],
+  ['fares', 'money', 'Fares'], ['cam', 'camera', 'CameraRig'], ['hud', 'hud', 'Hud'], ['audio', 'audio', 'Audio']];
 
 // a turn for the worker's messages and the streamer's timer
 const breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -54,7 +54,7 @@ async function main() {
   const materials = createMaterials(farShadow);
   const game = {
     scene, camera, renderer: null, city: null, col: new Collision(), input: null, cam: null, player: null, vehicles: null,
-    traffic: null, people: null, train: null, missions: null, hud: null, audio: null, time: 0, dt: 0, paused: !view, spawn: SPAWN, menu: null,
+    traffic: null, people: null, train: null, fares: null, money: undefined, hud: null, audio: null, time: 0, dt: 0, paused: !view, spawn: SPAWN, menu: null,
   };
   window.__game = game;
 

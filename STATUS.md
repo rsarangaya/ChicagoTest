@@ -219,3 +219,24 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
 
 ## Run it
 `npm install`, then `npm run dev` and open the printed address. `?webgl` forces WebGL2, F3 shows FPS.
+
+## Released 2026-12-31: money, killing, turnstiles (owner's request)
+- The five missions are gone (the named characters stay, with tips). Cash on the HUD, kept in the save; a new game starts with $20.
+- Left click or Q (gamepad LB) punches: two kill. The player's car at 8 m/s or more kills. A death pays $5 to $40; the body goes after 20 s.
+  Riders inside trains and the named characters cannot be hurt. No police yet.
+- Turnstiles at the foot of every street stair and at subway entrances (src/money.js): $2.50 to go in, free to come out, no entry without it.
+  Buses and drive-throughs are still free.
+- Next: downloaded CC0 models for people (PLAN.md, "Premade models"); opening bridges; then the phone.
+
+## Released 2026-12-31: downloaded people models (owner's request)
+- Quaternius "worker" and "adventurer" (CC0, from npm @netforge/asset-library-files 0.2.0), converted by `tools/bake_people.mjs` into the game's 13 parts
+  (src/people_models.js, 89 KB gzipped, fetched after the start). Crowd: the models within 35 m (two body types), the old plain shape beyond and in shadows.
+  The player is the adventurer at 7,000 triangles.
+- No female body in that pack yet. Its soldier carries a pistol, SMG, shotgun and rifle, for the weapons step.
+
+## Released 2026-12-31: weapons and combat (owner: gun feel like Apex Legends)
+- Fists, knife, pistol, SMG, shotgun (src/combat.js; models from the same CC0 soldier, `tools/bake_weapons.mjs`, fetched after the start).
+- Hold right button to aim (zoom, tighter, slower), recoil that climbs in a pattern and settles, spread bloom shown by the crosshair, magazines and reload (R),
+  hit markers, stacking damage numbers, head shots, tracers, muzzle flash, sparks. 100 health for everyone; yours comes back after 8 s unharmed.
+- Gunfire sends people running; some of those hurt hit back. Cars stop bullets and are not damaged yet. Not yet: ammo pickups or buying, gamepad aiming.
+

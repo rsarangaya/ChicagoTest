@@ -10,6 +10,7 @@
 // Buses and benches: player.sit({pos, yaw, interior?}) / player.stand(x?, y?, z?). seat.pos is the floor under the seat.
 import * as THREE from 'three/webgpu';
 import { personGeometry, PIVOTS, PARENTS, PARTS as P } from './body.js';
+import { skinnedModel, loadModels } from './people_body.js';
 
 export const WATER_Y = -5;
 const H = 1 / 120;
@@ -180,6 +181,10 @@ export class Player {
     this.root = new THREE.Group();
     this.root.add(mesh);
     this.game.scene?.add(this.root);
+    // the downloaded model takes over from the built one once it is in
+    if (this.game.scene && typeof window !== 'undefined') {
+      loadModels().then((m) => { mesh.geometry.dispose(); mesh.geometry = skinnedModel(m.PLAYER); });
+    }
   }
 
   _buildPuffs() {
@@ -332,6 +337,7 @@ export class Player {
 
   hitBy(vx, vz) {
     if (this.mode !== 'foot' || this.state === 'knocked' || this.sitting || this.riding) return; // nor inside a train
+    this.game.combat?.hurt(Math.hypot(vx, vz) * 3);
     this.state = 'knocked'; this.knockT = 0; this.grounded = false;
     this.v.set(vx * 0.7, Math.min(7, 3 + Math.hypot(vx, vz) * 0.25), vz * 0.7);
   }
@@ -516,6 +522,7 @@ export class Player {
       return;
     }
     this._ease(dt);
+    this.punchT = Math.max(0, (this.punchT ?? 0) - dt);
     if ((this.seatLook -= dt) <= 0) {
       this.seatLook = 0.1;
       this.seatFound = this.grounded && this.state === 'ground' ? this._findSeat() : null;
@@ -588,7 +595,7 @@ export class Player {
     // sprint builds up while you keep moving
     if (wish > 0.5 && (speed > 5 || !this.grounded)) this.moveTime += h;
     else if (wish < 0.1 || speed < 4) this.moveTime = 0;
-    const run = RUN + (SPRINT - RUN) * clamp((this.moveTime - 0.6) / 0.5, 0, 1);
+    const run = this.aiming ? RUN * 0.55 : RUN + (SPRINT - RUN) * clamp((this.moveTime - 0.6) / 0.5, 0, 1); // slower while aiming
 
     if (this.dashReq) {
       this.dashReq = false;
@@ -987,6 +994,10 @@ export class Player {
         this._set(P.hips, 0, sw * 0.12 * w, 0);
         this._set(P.chest, -w * (0.06 + 0.02 * s) - this.lean + breathe * 0.015, -sw * 0.24 * w, 0);
         this._set(P.head, w * (0.04 + 0.016 * s) + this.lean * 0.6, sw * 0.12 * w, 0);
+        if (this.punchT > 0.15) { // the right arm straight out
+          this._arms(-sw * amp, 0.12, el, 1.55, 0.05, 0.05);
+          this._set(P.chest, -0.1, 0.35, 0);
+        }
         break;
       }
       case 'jump':
@@ -1116,7 +1127,8 @@ export class Player {
         let want = null;
         if (this.state === 'dash') want = Math.atan2(-this.dashX, -this.dashZ);
         else if (s > 0.8 && (this.wishX || this.wishZ || this.state === 'slide')) want = Math.atan2(-v.x, -v.z);
-        if (want !== null) this.yaw = wrap(this.yaw + wrap(want - this.yaw) * damp(18, dt));
+        if (this.gunUp) this.yaw = this.aimYaw;
+        else if (want !== null) this.yaw = wrap(this.yaw + wrap(want - this.yaw) * damp(18, dt));
       }
       const turn = wrap(this.yaw - this.prevYaw) / dt;
       const acc = (s - this.prevSpeed) / dt;
@@ -1127,6 +1139,11 @@ export class Player {
     this.prevYaw = this.yaw; this.prevSpeed = s;
 
     const id = this._pose(dt);
+    if (this.gunUp && this.mode === 'foot') { // both arms to the gun, up or down with the aim
+      const up = 1.57 + this.aimPitch + (this.armKick ?? 0);
+      this._set(P.upperArmR, up - 0.12, 0, -0.05); this._set(P.foreArmR, 0.12);
+      this._set(P.upperArmL, up - 0.45, 0, 0.55); this._set(P.foreArmL, 0.55);
+    }
     if (id !== this.poseId) {
       this.from.set(this.cur);
       this.fade = this.poseId ? 0 : 1;

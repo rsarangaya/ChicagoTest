@@ -1,7 +1,7 @@
 # Chicago
 
 An open-world, third-person browser game on a true-scale, low-poly downtown Chicago. Run, dash and slide, drive cars,
-sail boats, fly helicopters, ride the L and the buses, talk to characters and play timed missions. Desktop only,
+sail boats, fly helicopters, ride the L and the buses, talk to characters, fight and shoot for cash and pay fares. Desktop only,
 keyboard and mouse (a standard gamepad also works).
 
 **Play:** https://rsarangaya.github.io/ChicagoTest/

@@ -10,7 +10,10 @@ const CONTROLS = [
   ['Driving', 'W gas, S brake and reverse, A / D steer, C cruise control, Space handbrake, H horn, Z / X left and right turn signal, G hazard lights, R reset vehicle'],
   ['Drive-through', 'Stop at the menu board and order with 1-3 (gamepad d-pad up), then stop at the window'],
   ['Helicopter', 'Space up, C down, Q / E strafe'],
-  ['Map and missions', 'M city map, Enter retry, Backspace quit mission'],
+  ['Map', 'M city map'],
+  ['Attack', 'left click or Q (gamepad LB)'],
+  ['Weapons', '1-5 or the wheel (gamepad d-pad down), hold right button to aim'],
+  ['Reload', 'R'],
   ['Game', 'Esc pause (hold Esc to leave fullscreen), F3 statistics'],
   ['Gamepad', 'Left stick move, right stick look, triggers throttle, A jump, B slide / cruise, X dash, Y enter, right stick press train view, d-pad left / right turn signals and down hazard lights, Start pause'],
 ];
@@ -73,7 +76,6 @@ export class Menu {
     addEventListener('blur', () => { if (!game.input?.entering?.()) this.pause(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) { this.pause(); this.autosave(); } });
     addEventListener('pagehide', () => this.autosave());
-    game.missions?.onResult?.(() => this.autosave());
   }
 
   // ---------- state ----------
@@ -150,7 +152,6 @@ export class Menu {
   quitToMenu() {
     const game = this.game;
     this.autosave();
-    game.missions?.quit?.();
     game.hud?.reset?.();
     game.running = false;
     game.paused = true;
@@ -235,10 +236,8 @@ export class Menu {
 
   _pause() {
     this.title.textContent = 'Paused';
-    const missions = this.game.missions;
     return [
       this._button('Resume', () => this.resume(), { id: 'menu-resume' }),
-      missions?.active != null && this._button('Restart mission', () => { this.resume(); missions.restart(); }, { id: 'menu-restart' }),
       this._button('Save Game', this._go('save'), { id: 'menu-save' }),
       this._button('Load Game', this._go('load'), { id: 'menu-load', disabled: !this.store.any() }),
       this._button('Options', this._go('options'), { id: 'menu-options' }),
@@ -267,9 +266,7 @@ export class Menu {
 
   _save() {
     this.title.textContent = 'Save Game';
-    const note = el('p', {}, this.game.missions?.active != null
-      ? 'The mission you are on is not saved: loading puts you here without it.'
-      : 'Missions in progress are not saved. In a train, bus, boat or in the air you come back on the nearest pavement.');
+    const note = el('p', {}, 'In a train, bus, boat or in the air you come back on the nearest pavement.');
     const rows = SLOTS.slice(1).map((id) => {
       const slot = this.store.read(id);
       const write = () => {
@@ -331,6 +328,7 @@ export class Menu {
     const link = (text, href) => el('a', { href, target: '_blank', rel: 'noopener', textContent: text });
     return [
       el('p', {}, 'Map data: \u00a9 ', link('OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright'), ' (ODbL), ', link('Overture Maps Foundation', 'https://overturemaps.org'), '.'),
+      el('p', {}, 'People and weapon models: Quaternius (CC0).'),
       el('p', {}, 'Places: Overture Maps (CDLA Permissive 2.0), \u00a9 Foursquare Labs, Inc. (Apache 2.0), AllThePlaces. ', link('Licences', 'city/PLACES-LICENSE.txt')),
       el('p', {}, 'City of Chicago data (curbs, sidewalks, building footprints):'),
       el('p', {}, CITY_TERMS),
