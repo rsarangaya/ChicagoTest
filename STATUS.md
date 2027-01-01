@@ -240,3 +240,7 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
   hit markers, stacking damage numbers, head shots, tracers, muzzle flash, sparks. 100 health for everyone; yours comes back after 8 s unharmed.
 - Gunfire sends people running; some of those hurt hit back. Cars stop bullets and are not damaged yet. Not yet: ammo pickups or buying, gamepad aiming.
 
+
+## Branches (owner, 2027-01-01)
+- `A`: a frozen save of build 0594696, perhaps the base map for a separate fighting game later. Don't push to it.
+- `B`: the live branch. A push to B deploys (.github/workflows/pages.yml). `main` no longer deploys.

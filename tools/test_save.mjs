@@ -258,6 +258,22 @@ const roundTrip = (game) => validate(JSON.parse(JSON.stringify(capture(game, 123
   check('sixty moves of nothing are', !input.heldRaw && !input.rawMouse && calls === 1);
   performance.now = now;
 }
+// ---------------------------------------------------------------- what the game asks of the screen is there
+{
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { Hud } = await import('../src/hud.js');
+  const src = new URL('../src/', import.meta.url), asked = new Set(['reset']);
+  for (const f of readdirSync(src)) if (f.endsWith('.js')) for (const m of readFileSync(new URL(f, src), 'utf8').matchAll(/\bhud\??\.([a-zA-Z_]+)(?:\?\.)?\(/g)) asked.add(m[1]);
+  for (const m of readFileSync(new URL('hud.js', src), 'utf8').matchAll(/\bthis\.([a-zA-Z_]+)\(/g)) asked.add(m[1]);
+  const missing = [...asked].filter((n) => typeof Hud.prototype[n] !== 'function');
+  check('the screen has everything that is called on it', !missing.length, missing.join(' '));
+  // New Game and Load Game start by clearing it
+  const hud = Object.assign(Object.create(Hud.prototype), { toasts: [], el: { talk: {} }, cache: new Map(), _open() {} });
+  let cleared = true;
+  try { hud.reset(); } catch (err) { cleared = err.message; }
+  check('and it can be cleared for a new game', cleared === true, cleared === true ? '' : cleared);
+}
+
 // ---------------------------------------------------------------- the credits page
 {
   const { Menu } = await import('../src/menu.js');
