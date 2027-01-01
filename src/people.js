@@ -1,5 +1,5 @@
 // Pedestrians: one instanced draw, limbs animated in the vertex shader from body.js pivots.
-// States: walk, wait at crossing, chat, sit, phone, run, knocked, fight, dead, angry driver, and on the CTA: wait, board, ride, leave.
+// States: walk, wait at crossing, chat, sit, phone, run, knocked, dead, angry driver, and on the CTA: wait, board, ride, leave.
 import {
   Mesh, BufferGeometry, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute, InstancedInterleavedBuffer,
   InterleavedBufferAttribute, DynamicDrawUsage, MeshLambertNodeMaterial, Vector3, Color,
@@ -143,8 +143,7 @@ function crowdMaterial() {
   return m;
 }
 
-const HEALTH = 100, DEADLY = 8, BODY_STAYS = 20; // two punches' worth, m/s of the player's car, s
-const FIGHTERS = 0.35; // of those hurt, how many hit back
+const HEALTH = 2, DEADLY = 8, BODY_STAYS = 20; // punches to kill, m/s of the player's car, s
 const CLOSE = 35; // m: nearer than this, the models
 const REACH = 1.6; // m around a person's middle: raised arms, lying down
 function upload(buffer, range, count) {
@@ -258,7 +257,7 @@ export class People {
     this.list = [];
     for (let i = 0; i < CROWD; i++) {
       this.list.push({ i, state: null, x: 0, y: 0, z: 0, yaw: 0, vy: 0, vx: 0, vz: 0, phase: 0, amp: 0, pose: 0, lie: 0, size: 1,
-        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false, hp: HEALTH, ground: 0, benched: false, foe: false });
+        crossing: false, ty: undefined, e: 0, side: 1, s: 0, dir: 1, speed: 1.4, t: 0, tx: 0, tz: 0, node: -1, train: null, car: null, u: 0, v: 0, seat: 0, door: 0, plat: null, leg: 0, buddy: null, xw: null, end: 0, cool: 0, ox: 0, oz: 0, walled: false, hp: HEALTH, ground: 0, benched: false });
       this.figures.hide(i);
     }
     const bench = boxes([
@@ -708,7 +707,7 @@ export class People {
 
   _reset(p, state) {
     p.ox = p.oz = 0; p.walled = false;
-    p.hp = HEALTH; p.foe = false;
+    p.hp = HEALTH;
     p.state = state; p.crossing = false; p.ty = undefined; p.t = 0; p.lie = 0; p.pose = 0; p.amp = 0; p.vx = p.vz = p.vy = 0; p.train = p.car = p.plat = null; p.buddy = null; p.seat = p.door = 0;
     p.phase = this.rand() * 6.28;
     this._dress(p);
@@ -930,59 +929,23 @@ export class People {
     if (this.rand() < dt * 0.004 && !p.crossing && this._paved(p.x, p.z)) { p.state = 'phone'; p.t = 4 + this.rand() * 8; }
   }
 
-  /** The player's blow from (x, y, z) towards (dx, dz): whoever is nearest in front takes it. */
-  punch(x, y, z, dx, dz, hurt = 50, reach = 1.9) {
-    let best = null, bd = reach;
+  /** The player's punch from (x, y, z) towards (dx, dz): whoever is nearest in front takes it. */
+  punch(x, y, z, dx, dz) {
+    let best = null, bd = 1.9;
     for (const p of this.list) {
-      if (!this._target(p) || Math.abs(p.y - y) > 1.2) continue;
+      if (!p.state || p.state === 'dead' || p.state === 'ride' || p.state === 'alight' || Math.abs(p.y - y) > 1.2) continue;
       const ex = p.x - x, ez = p.z - z, d = Math.hypot(ex, ez);
       if (d >= bd || (d > 0.8 && (ex * dx + ez * dz) / d < 0.5)) continue;
       best = p; bd = d;
     }
-    if (best) this.damage(best, hurt, dx, dz);
+    if (!best) return null;
+    if (--best.hp <= 0) this.kill(best, dx * 3, dz * 3);
+    else if (!best.plat && !best.train && best.state !== 'leave' && best.y < 2) { // on a platform they only take it
+      if (best.state === 'sit') best.benched = true;
+      best.state = 'knocked'; best.t = 0; best.vx = dx * 3; best.vz = dz * 3; best.vy = 2;
+      best.yaw = Math.atan2(dx, dz);
+    }
     return best;
-  }
-
-  _target(p) { return !!p.state && p.state !== 'dead' && p.state !== 'ride' && p.state !== 'alight'; }
-
-  /** The first person on the ray (o, unit d) within max: { person, t, head }, or null. */
-  aimed(o, d, max) {
-    let best = null, bt = max, high = false;
-    const flat = d.x * d.x + d.z * d.z || 1;
-    for (const p of this.list) {
-      if (!this._target(p)) continue;
-      // nearest the upright line through them, then whether the bullet passes between their feet and head
-      const t = ((p.x - o.x) * d.x + (p.z - o.z) * d.z) / flat;
-      if (t < 0 || t >= bt || Math.hypot(o.x + d.x * t - p.x, o.z + d.z * t - p.z) > 0.38) continue;
-      const h = o.y + d.y * t - p.y;
-      const top = p.state === 'knocked' ? 0.8 : p.state === 'sit' ? 1.4 : 1.85;
-      if (h < 0 || h > top) continue;
-      best = p; bt = t; high = top > 1 && h > top - 0.33;
-    }
-    return best ? { person: best, t: bt, head: high } : null;
-  }
-
-  /** Harm to one of them, pushed towards (dx, dz). Some who live through it come for the player. */
-  damage(p, n, dx, dz) {
-    if ((p.hp -= n) <= 0) { this.kill(p, dx * 3, dz * 3); return; }
-    if (p.plat || p.train || p.state === 'leave' || p.y >= 2) return; // on a platform they only take it
-    if (p.state === 'sit') p.benched = true;
-    if (p.state !== 'fight') p.foe = this.rand() < FIGHTERS;
-    p.state = 'knocked'; p.t = 0; p.vx = dx * 3; p.vz = dz * 3; p.vy = 2;
-    p.yaw = Math.atan2(dx, dz);
-  }
-
-  /** A shot at (x, z): everyone on the street within r makes off. */
-  panic(x, z, r) {
-    for (const p of this.list) {
-      if (p.state !== 'walk' && p.state !== 'chat' && p.state !== 'phone' && p.state !== 'sit' && p.state !== 'run') continue;
-      if (p.plat || p.y >= 2) continue;
-      const ex = p.x - x, ez = p.z - z, d = Math.hypot(ex, ez);
-      if (d > r) continue;
-      if (p.state === 'sit') p.benched = true;
-      if (p.buddy) { p.buddy.buddy = null; p.buddy.t = 0; p.buddy = null; }
-      p.state = 'run'; p.t = 2 + this.rand() * 2; p.vx = ex / (d || 1) * 6; p.vz = ez / (d || 1) * 6; p.vy = 0;
-    }
   }
 
   /** Dead where they are (thrown at vx, vz), and their money is the player's. */
@@ -1072,7 +1035,7 @@ export class People {
         p.y = Math.max(p.ty ?? 0.12, p.y + p.vy * dt);
         p.yaw += wrap(Math.atan2(-p.vx, -p.vz) - p.yaw) * Math.min(1, dt * 14);
         p.amp = 1.15; p.pose = 0; p.phase += dt * 13;
-        if (p.t < 1) { p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt); }
+        p.vx *= Math.exp(-1.5 * dt); p.vz *= Math.exp(-1.5 * dt);
         if (p.t <= 0) this._rejoin(p);
         break;
       case 'dead': {
@@ -1085,17 +1048,6 @@ export class People {
         if (p.t > BODY_STAYS) this.remove(p);
         break;
       }
-      case 'fight': {
-        const P = this.game.player;
-        p.t -= dt; p.cool -= dt;
-        const d = P ? Math.hypot(P.pos.x - p.x, P.pos.z - p.z) : Infinity;
-        if (p.t <= 0 || d > 30 || P.mode !== 'foot' || Math.abs(P.pos.y - p.y) > 1.5) { p.foe = false; p.pose = 0; this._rejoin(p); break; }
-        if (d > 1.1) { p.pose = 0; this._walkTo(p, P.pos.x, P.pos.z, 3.6, dt); break; }
-        p.amp = 0; p.pose = POSE.shout; p.phase += dt * 11;
-        p.yaw = Math.atan2(-(P.pos.x - p.x), -(P.pos.z - p.z));
-        if (p.cool <= 0) { p.cool = 1; this.game.combat?.hurt(7); this.game.audio?.burst?.(200, 1, 0.09, 0.3, 'lowpass'); }
-        break;
-      }
       case 'knocked': {
         p.t += dt;
         const drag = Math.exp(-3 * dt);
@@ -1104,10 +1056,7 @@ export class People {
         p.y = Math.max(p.y > 0.05 ? 0.02 : p.y, p.y + p.vy * dt);
         p.lie = p.t < 2.6 ? Math.min(1.5, p.t * 6) : Math.max(0, 1.5 - (p.t - 2.6) * 1.8);
         p.amp = 0.3 * Math.max(0, 1 - p.t); p.pose = 0;
-        if (p.t > 3.6) {
-          p.lie = 0;
-          if (p.foe) { p.state = 'fight'; p.t = 15; p.cool = 0.5; } else this._rejoin(p);
-        }
+        if (p.t > 3.6) { p.lie = 0; this._rejoin(p); }
         break;
       }
       case 'pwait':

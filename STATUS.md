@@ -234,9 +234,3 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
   The player is the adventurer at 7,000 triangles.
 - No female body in that pack yet. Its soldier carries a pistol, SMG, shotgun and rifle, for the weapons step.
 
-## Released 2026-12-31: weapons and combat (owner: gun feel like Apex Legends)
-- Fists, knife, pistol, SMG, shotgun (src/combat.js; models from the same CC0 soldier, `tools/bake_weapons.mjs`, fetched after the start).
-- Hold right button to aim (zoom, tighter, slower), recoil that climbs in a pattern and settles, spread bloom shown by the crosshair, magazines and reload (R),
-  hit markers, stacking damage numbers, head shots, tracers, muzzle flash, sparks. 100 health for everyone; yours comes back after 8 s unharmed.
-- Gunfire sends people running; some of those hurt hit back. Cars stop bullets and are not damaged yet. Not yet: ammo pickups or buying, gamepad aiming.
-

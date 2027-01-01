@@ -8,7 +8,6 @@ import { pointAt, FLOOR, HALF_L, HALF_W, LEN } from './train.js';
 // dist behind, pivot height above the focus, shoulder offset to the right, fov, pivot follow rate
 const PROFILES = {
   foot: { dist: 4.2, height: 1.6, shoulder: 0.6, fov: 70, k: 24 },
-  aim: { dist: 2.3, height: 1.65, shoulder: 0.75, fov: 54, k: 30 }, // the right button, with a gun
   car: { dist: 6.6, height: 1.75, shoulder: 0, fov: 68, k: 16 },
   boat: { dist: 9.5, height: 2.3, shoulder: 0, fov: 70, k: 12 },
   heli: { dist: 14, height: 2.6, shoulder: 0, fov: 70, k: 10 },
@@ -287,7 +286,7 @@ export class CameraRig {
     if (seen && this.tunnelView && !tunnel) this.dist = PROFILES.foot.dist; // out of the tunnel: the same
     this.tunnelView = seen && tunnel;
     this.mode = mode;
-    let want = mode === 'foot' && player.aiming ? PROFILES.aim : PROFILES[mode] ?? PROFILES.foot;
+    let want = PROFILES[mode] ?? PROFILES.foot;
     const p = this.p;
     if (mode === 'car' && player.vehicle) {
       // further back and higher for a long or tall car, closer and lower for a low one
@@ -296,15 +295,13 @@ export class CameraRig {
       want.dist = PROFILES.car.dist + (k.length - 4.5) * 0.9;
       want.height = PROFILES.car.height + (k.height - 1.45) * 0.8;
     }
-    if (player.gunUp) this.aimT = 0.3; else if (this.aimT > 0) this.aimT -= dt;
-    const a = this.ready ? damp(this.aimT > 0 ? 16 : mode === 'interior' ? 9 : 5, dt) : 1; // in and out of the sights fast
+    const a = this.ready ? damp(mode === 'interior' ? 9 : 5, dt) : 1;
     for (let i = 0; i < KEYS.length; i++) { const key = KEYS[i]; p[key] += (want[key] - p[key]) * a; }
 
     // look: no smoothing at all
     const mx = input?.mx ?? 0, my = input?.my ?? 0;
-    const sens = this.sensitivity * (player.aiming ? 0.7 : 1); // finer while aiming
-    this.yaw = wrap(this.yaw - mx * sens);
-    this.pitch = clamp(this.pitch - my * sens * (this.invertY ? -1 : 1), -1.35, 1.2);
+    this.yaw = wrap(this.yaw - mx * this.sensitivity);
+    this.pitch = clamp(this.pitch - my * this.sensitivity * (this.invertY ? -1 : 1), -1.35, 1.2);
 
     // In a vehicle and in the train view the look turns with what is ridden and keeps the angle the mouse gave it:
     // it never comes back by itself. Only on getting in does it settle behind, until the mouse is moved.

@@ -182,7 +182,6 @@ export async function restore(game, data) {
   game.playTime = data.play;
   game.hud?.setVisited?.(data.visited);
   game.money = data.money ?? START_MONEY;
-  if (game.combat) { game.health = 100; game.combat.down = 0; game.combat.refill(); }
   return !lost;
 }
 
