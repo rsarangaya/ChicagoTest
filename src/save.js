@@ -145,7 +145,19 @@ async function load(city, x, z) {
     if (failed) throw failed;
     if (done && (city?.ready?.(x, z) ?? true)) return;
   }
-  throw new Error('the map did not load');
+  throw new Error(`the map did not load (${pieces(city, x, z)}${city?.lastError ? `; ${city.lastError}` : ''})`);
+}
+
+// how much of what prefetch waits for is there: the full-detail tiles within 200 m
+function pieces(city, x, z) {
+  let have = 0, want = 0;
+  for (let tz = Math.floor((z - 200) / 512); tz * 512 <= z + 200; tz++) {
+    for (let tx = Math.floor((x - 200) / 512); tx * 512 <= x + 200; tx++) {
+      want++;
+      if (city?.tiles?.get(`${tx}_${tz}`)?.lod === 0) have++;
+    }
+  }
+  return `${have} of ${want} pieces at ${Math.round(x)}, ${Math.round(z)}`;
 }
 
 /** Puts the run into the state of `data` (validated, or newRun()). Rides end; settings stay. */

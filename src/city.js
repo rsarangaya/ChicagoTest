@@ -424,6 +424,7 @@ export class City {
       const job = msg.job;
       if (job.type === 'init') { this.onError?.(msg.message); return; }
       console.warn('streaming job failed', msg.message);
+      this.lastError = String(msg.message).split('\n')[0].slice(0, 140); // shown if a save cannot load
       const key = job.type === 'region' ? `r${job.rx}_${job.rz}` : `t${job.key}`;
       this._busy.delete(key);
       this._failed.set(key, performance.now() + 5000);

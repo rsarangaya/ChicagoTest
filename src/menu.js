@@ -134,7 +134,8 @@ export class Menu {
       game.input?.release?.();
       this.stack.length = 0;
       this.open(game.running ? 'pause' : 'start');
-      this.hint.textContent = 'Could not load the map there. Check your connection and try again.';
+      // the reason itself, so that a picture of this screen says what went wrong
+      this.hint.textContent = `Could not load that save: ${String(err?.message || err).slice(0, 220)}. Reload the page (Ctrl+F5) and try again.`;
     }
     game.loading = false;
     this.fade.hidden = true;
