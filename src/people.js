@@ -96,6 +96,8 @@ function crowdMaterial(smooth = false) {
   const bob = cos(turns.sub(duty.mul(0.5)).mul(Math.PI * 4)).mul(walkAmp).mul(0.022).mul(float(1).sub(run.mul(2)));
   const rise = bob.sub(walkAmp.mul(0.05)); // the hips, against standing
   const hipY = rise.add(LEG_TOP);
+  const rightSide = part => { const is = v => part.equal(v); return is(5).or(is(6)).or(is(9)).or(is(10)).or(is(12)); };
+  const right = smooth ? rightSide(limb.x).or(rightSide(limb.z)) : rightSide(limb.x);
   const leg = shift => {
     const u = fract(turns.add(shift)), down = u.lessThan(duty);
     const s = clamp(u.sub(duty).div(float(1).sub(duty)), 0, 1), arc = sin(s.mul(Math.PI));
@@ -114,29 +116,27 @@ function crowdMaterial(smooth = false) {
       foot: select(sitting, float(0), toe.sub(thigh).sub(shin)), swing,
     };
   };
-  const left = leg(0), right_ = leg(0.5);
+  const mine = leg(select(right, float(0.5), float(0)));
   const lean = walkAmp.mul(run.mul(0.16).add(0.04));
   const twist = cos(turns.mul(Math.PI * 2)).mul(walkAmp).mul(-0.11);
 
   const pivots = uniformArray(PIVOTS.map(p => new Vector3(...p)), 'vec3');
   const pivot = i => pivots.element(i.toInt());
-  const rot = (p, o, a) => {
-    const q = p.sub(o), c = cos(a), s = sin(a);
+  const trig = a => [cos(a), sin(a)];
+  const rot = (p, o, [c, s]) => {
+    const q = p.sub(o);
     return vec3(q.x, q.y.mul(c).sub(q.z.mul(s)), q.y.mul(s).add(q.z.mul(c))).add(o);
   };
-  const about = (p, a) => { // round the upright axis
-    const c = cos(a), s = sin(a);
+  const about = (p, [c, s]) => { // round the upright axis
     return vec3(p.x.mul(c).add(p.z.mul(s)), p.y, p.z.mul(c).sub(p.x.mul(s)));
   };
   const zero = vec3(0, 0, 0);
   /** Position and normal of this vertex as the bone `part` would carry it. */
   const bone = part => {
     const is = v => part.equal(v);
-    const right = is(5).or(is(6)).or(is(9)).or(is(10)).or(is(12));
     const isUA = is(3).or(is(5)), isFA = is(4).or(is(6)), isTh = is(7).or(is(9)), isSh = is(8).or(is(10)), isFt = is(11).or(is(12));
     const isHead = is(2), upper = part.greaterThan(0.5).and(part.lessThan(6.5));
-    const thigh = select(right, right_.thigh, left.thigh), shin = select(right, right_.shin, left.shin);
-    const foot = select(right, right_.foot, left.foot), swing = select(right, right_.swing, left.swing);
+    const { thigh, shin, foot, swing } = mine;
     let aUA = select(sitting, float(0.35), swing);
     aUA = select(phone.and(right), float(0.4), aUA);
     aUA = select(talk.and(right), sin(phase.mul(1.3)).mul(0.3).add(0.55), aUA);
@@ -154,7 +154,8 @@ function crowdMaterial(smooth = false) {
     const p2 = select(right, float(9), float(7)), a2 = select(isFt, thigh, float(0));
     // and for all above the hips, the lean and the turn of the trunk
     const a3 = select(upper, lean.negate(), float(0)), a4 = select(upper, twist, float(0));
-    const chain = (v, o, o1, o2, o3) => about(rot(rot(rot(rot(v, o, own), o1, a1), o2, a2), o3, a3), a4);
+    const t0 = trig(own), t1 = trig(a1), t2 = trig(a2), t3 = trig(a3), t4 = trig(a4);
+    const chain = (v, o, o1, o2, o3) => about(rot(rot(rot(rot(v, o, t0), o1, t1), o2, t2), o3, t3), t4);
     return {
       p: chain(positionGeometry, pivot(part), pivot(p1), pivot(p2), pivot(float(0))).add(vec3(0, select(sitting, float(0), rise), 0)),
       n: chain(normalGeometry, zero, zero, zero, zero),
@@ -163,14 +164,15 @@ function crowdMaterial(smooth = false) {
   // only the models close by bend smoothly at their joints: far off, each vertex simply goes with its own bone
   const a = bone(limb.x), other = smooth ? bone(limb.z) : a, share = smooth ? limb.w : float(0);
 
-  const turn = p => about(p, inst.w);
+  const heading = trig(inst.w), down = trig(lie);
+  const turn = p => about(p, heading);
   const size = attribute('size', 'float');
-  const p = rot(smooth ? mix(a.p, other.p, share) : a.p, vec3(0, 0.12, 0), lie);
+  const p = rot(smooth ? mix(a.p, other.p, share) : a.p, vec3(0, 0.12, 0), down);
   // anyone almost in the lens is collapsed to a point (the shadow camera is far away, so shadows stay)
   const eyeY = clamp(cameraPosition.y, inst.y, inst.y.add(1.8));
   const inLens = cameraPosition.sub(vec3(inst.x, eyeY, inst.z)).length().lessThan(1.2);
   const position = select(inLens, inst.xyz, turn(p.mul(size)).add(inst.xyz));
-  const n = turn(rot(smooth ? mix(a.n, other.n, share) : a.n, zero, lie));
+  const n = turn(rot(smooth ? mix(a.n, other.n, share) : a.n, zero, down));
 
   const m = new MeshLambertNodeMaterial();
   m.positionNode = position;

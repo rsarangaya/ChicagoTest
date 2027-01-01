@@ -249,3 +249,4 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
 - The right foot turned about the hip instead of the knee, and the downloaded models had one bone per vertex. New walk and run in people.js
   `crowdMaterial`: planted feet with solved knees, level soles, hip bob, lean and counter-turn, opposite arm swing, eased starts and stops;
   joints blend on the close-up models (precompiled when they arrive). Branch `A` still has the old walk.
+  Optimised: one leg solved per vertex, sines and cosines computed once, far figures and shadows skip joint blending.
