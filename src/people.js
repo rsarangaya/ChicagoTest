@@ -93,8 +93,10 @@ function crowdMaterial(smooth = false) {
   // as far as the walker moves while that foot is down (people.js _walkTo turns the phase to match)
   const travel = min(float(0.8), duty.mul(walkAmp.mul(0.44).add(0.72))).mul(going);
   const turns = phase.div(Math.PI * 2);
-  const bob = cos(turns.sub(duty.mul(0.5)).mul(Math.PI * 4)).mul(walkAmp).mul(0.022).mul(float(1).sub(run.mul(2)));
-  const rise = bob.sub(walkAmp.mul(0.05)); // the hips, against standing
+  // The hips: a walker vaults over a straight leg, highest as it passes underneath and lowest with both feet down; a
+  // runner is lowest there instead. A few centimetres too low shows as a crouch, the legs being nearly straight.
+  const low = float(1).sub(cos(turns.sub(duty.mul(0.5)).mul(Math.PI * 4))).mul(0.5); // 0 mid-stance, 1 between
+  const rise = mix(low.mul(-0.056).sub(0.004), low.mul(0.02).sub(0.025), run).mul(going);
   const hipY = rise.add(LEG_TOP);
   const rightSide = part => { const is = v => part.equal(v); return is(5).or(is(6)).or(is(9)).or(is(10)).or(is(12)); };
   const right = smooth ? rightSide(limb.x).or(rightSide(limb.z)) : rightSide(limb.x);
@@ -117,7 +119,7 @@ function crowdMaterial(smooth = false) {
     };
   };
   const mine = leg(select(right, float(0.5), float(0)));
-  const lean = walkAmp.mul(run.mul(0.16).add(0.04));
+  const lean = walkAmp.mul(run.mul(0.08).add(0.03));
   const twist = cos(turns.mul(Math.PI * 2)).mul(walkAmp).mul(-0.11);
 
   const pivots = uniformArray(PIVOTS.map(p => new Vector3(...p)), 'vec3');
@@ -137,11 +139,11 @@ function crowdMaterial(smooth = false) {
     const isUA = is(3).or(is(5)), isFA = is(4).or(is(6)), isTh = is(7).or(is(9)), isSh = is(8).or(is(10)), isFt = is(11).or(is(12));
     const isHead = is(2), upper = part.greaterThan(0.5).and(part.lessThan(6.5));
     const { thigh, shin, foot, swing } = mine;
-    let aUA = select(sitting, float(0.35), swing);
+    let aUA = select(sitting, float(0.35), swing.sub(run.mul(0.2))); // running, the elbows go back
     aUA = select(phone.and(right), float(0.4), aUA);
     aUA = select(talk.and(right), sin(phase.mul(1.3)).mul(0.3).add(0.55), aUA);
     aUA = select(shout, sin(phase.add(select(right, float(Math.PI), float(0)))).mul(0.35).add(2.5), aUA);
-    let aFA = run.mul(1.1).add(0.18).add(walkAmp.mul(0.2)).add(swing.mul(0.4));
+    let aFA = run.mul(0.9).add(0.18).add(walkAmp.mul(0.2)).add(swing.mul(0.4));
     aFA = select(sitting, float(0.75), aFA);
     aFA = select(phone.and(right), float(1.7), aFA);
     aFA = select(talk.and(right), sin(phase.mul(1.9)).mul(0.4).add(1.2), aFA);
@@ -181,7 +183,7 @@ function crowdMaterial(smooth = false) {
   m.colorNode = select(s.lessThan(0.5), attribute('cSkin', 'vec3'),
     select(s.lessThan(1.5), attribute('cShirt', 'vec3'),
       select(s.lessThan(2.5), attribute('cPants', 'vec3'),
-        select(s.lessThan(3.5), attribute('cHair', 'vec3'), vec3(0.12, 0.1, 0.09)))));
+        select(s.lessThan(3.5), attribute('cHair', 'vec3'), vec3(0.025, 0.022, 0.02))))); // shoes
   return m;
 }
 

@@ -98,8 +98,11 @@ function pose({ joints, verts }) {
     seg(P[`upperArm${s}`], J[`UpperArm${s}`], J[`LowerArm${s}`], piv('upperArm'), piv('foreArm'));
     seg(P[`foreArm${s}`], J[`LowerArm${s}`], wrist, piv('foreArm'), new Vector3(0.253 * x, 0.88, 0));
     seg(P[`thigh${s}`], J[`UpperLeg${s}`], J[`LowerLeg${s}`], piv('thigh'), piv('shin'));
-    seg(P[`shin${s}`], J[`LowerLeg${s}`], J[`Foot${s}`], piv('shin'), piv('foot'));
-    limbs.set(P[`foot${s}`], { a: J[`Foot${s}`], to: piv('foot') });
+    // these models' foot bone lies on the floor (an IK handle), not at the ankle: the ankle is above it, and the
+    // shoe keeps its height, moved only sideways and along
+    const foot = J[`Foot${s}`], ankle = new Vector3(foot.x, piv('foot').y, foot.z);
+    seg(P[`shin${s}`], J[`LowerLeg${s}`], ankle, piv('shin'), piv('foot'));
+    limbs.set(P[`foot${s}`], { a: ankle, to: piv('foot') });
   }
   const move = (part, p) => {
     const l = limbs.get(part);

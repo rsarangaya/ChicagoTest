@@ -250,3 +250,7 @@ On the owner's laptop (RTX A3000): 120 FPS, 115 draw calls, 2.08 M triangles, pl
   `crowdMaterial`: planted feet with solved knees, level soles, hip bob, lean and counter-turn, opposite arm swing, eased starts and stops;
   joints blend on the close-up models (precompiled when they arrive). Branch `A` still has the old walk.
   Optimised: one leg solved per vertex, sines and cosines computed once, far figures and shadows skip joint blending.
+
+## Released 2027-01-01: pedestrians stand upright (owner: "looks worse")
+- The first new walk crouched (hips a few cm low: 26 degrees of knee bend where it should be nearly straight) and the converted models floated
+  7 cm with their shoes flattened (their foot bone lies on the floor, not at the ankle). Both fixed; checked in WebGL2 only (no WebGPU here).
