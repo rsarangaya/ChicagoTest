@@ -438,6 +438,21 @@ export class Hud {
     this.toasts.push({ el, key, t: 4.5 });
     if (this.toasts.length > 3) this.toasts.shift().el.remove();
   }
+  /** The conversation box: who speaks, what they say and the numbered answers; with no name it closes. */
+  dialogue(name, text, choices) {
+    this.talking = !!name;
+    this._set(this.el.talk, 'hidden', !name);
+    if (!name) return;
+    this.el.talkName.textContent = name;
+    this.el.talkText.textContent = text;
+    this.el.talkList.replaceChildren(...choices.map((c, i) => {
+      const row = document.createElement('div'), k = document.createElement('kbd');
+      k.textContent = i + 1;
+      row.append(k, c);
+      return row;
+    }));
+  }
+
   update(dt) {
     const game = this.game, P = game.player;
     if (!P) return;
